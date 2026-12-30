@@ -97,7 +97,8 @@ one version (OQ-P2).
   ([dimensions.md](dimensions.md)).
 - A limit for the machine under the quotas, from a percentage of usage that
   the program gives, and a report for a balancer
-  ([machine-limit.md](machine-limit.md)). Planned, not built yet.
+  ([machine-limit.md](machine-limit.md)). The machine alone is built, not yet
+  one check for both.
 - Several allocators, as a ring or as a tree
   ([hierarchy.md](hierarchy.md)). Planned, not built yet.
 - The simulation with its judges and its oracle.

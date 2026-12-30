@@ -29,8 +29,8 @@ mod aliases;
 pub mod prelude;
 
 pub use aliases::{
-    Allocator, Client, ClientConfig, Grant, Lease, Request, ResourceConfig, ResourceRequest,
-    ResourceStatus, Response,
+    Allocator, Client, ClientConfig, Grant, Lease, Machine, MachineReport, Request, ResourceConfig,
+    ResourceRequest, ResourceStatus, Response,
 };
 /// All of `sonnette-core`, where every type has all its parameters.
 ///

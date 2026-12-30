@@ -273,7 +273,8 @@ another one, and when the clients of a tenant have different mixes (OQ-S31).
 
 ## I10. A refusal charges neither side
 
-Planned: #87 to #89. After an acquire on the quotas and the machine together
+The machine alone is built and tested (#87). Planned: both together (#88) and
+the simulation (#89). After an acquire on the quotas and the machine together
 ([machine-limit.md](machine-limit.md)) that is refused, for any reason, every
 token bucket of the client and of the machine is as if the call had not been
 made. After one that is admitted, each quota has lost its amount and, while the
@@ -287,7 +288,7 @@ The reason is the first one that applies in the order of the design. So
 
 ## I11. The machine only takes away
 
-Planned: #87 to #89.
+The machine alone is built and tested, for 2 to 5 (#87). Planned: #88 and #89.
 
 1. A machine never admits what a quota refuses. So I2, I4 and I5 hold with a
    machine as without one, and I1, I3, I6, I7 and I9 do not see it: they are
@@ -300,7 +301,8 @@ Planned: #87 to #89.
    it, a higher usage in that report gives no tenant a higher cap.
 5. For a steady demand `D` on a machine that can do `M`, both in units of cost
    per second, the rate admitted is at most `M` after `ceil(log2(D / M))`
-   reports at the limit, the first one included, but for the rounding. The
+   reports at the limit, the first one included, but for the rounding and for
+   what the buckets still hold, one second of the budget at most. The
    limitation goes on until the usage is under the limit less the margin.
 
 I7 is about what clients hold, so a tenant that its machine refuses still holds

@@ -1,7 +1,7 @@
 # A machine limit under the tenant quota
 
-Planned for v0.1, not built yet: #87 (the machine alone), #88 (one acquire
-for both, the example), #89 (the simulation).
+The machine alone is built (#87). Planned for v0.1, not built yet: #88 (one
+acquire for both, the example) and #89 (the simulation).
 
 A tenant can be within its quota while the machine that serves it is full,
 because several busy tenants landed there. Pierre asked for both limits
@@ -52,7 +52,9 @@ it measures does not matter: CPU, disk, a rate over a maximum.
 - **At regular intervals, longer than the measure takes to react.** Each call
   ends a **period**, over which the machine counts. With an average over one
   second that is seen half a second late, two seconds is a good interval.
-- A call whose time is not after that of the last one changes nothing.
+- A call whose time is not after that of the last one changes nothing. The
+  first period starts when the machine is created, so the same holds for a
+  first call at that very time: there is no period to count over.
 
 ## The thresholds
 
@@ -99,7 +101,10 @@ machine only counts what each tenant asks for.
   has room to grow, and one that was not seen before gets a cap in the same
   way when it first asks.
 - A token bucket enforces each cap, with one second of burst (OQ-S8), empty
-  when the limitation starts (OQ-S23).
+  when the limitation starts (OQ-S23). A tenant that first asks later finds
+  the bucket as if it had been there since then, not an empty one: a tenant
+  that asks rarely would otherwise be refused each time.
+- Rates are in whole units per second, rounded down.
 
 A cap is never below the tenant's equal part of the budget, for its weight.
 The tenants that ask for the same as in the last period get the budget at
@@ -111,12 +116,19 @@ It is `FairShare` and not any `Algorithm`, because the cap rests on max-min
 fairness: with ProportionalShare a tenant that "wants everything" would take
 the shares of the others.
 
+The code does not call `FairShare` for each tenant, which would sort all the
+demands each time. It sorts them once per report, and each cap is then a binary
+search. The result is that of `FairShare` but for the rounding, and a test
+compares the two.
+
 ### The cost of a piece of work
 
 The caller gives it as one amount, beside what the work takes from the quotas.
 A machine serves work that uses several resources, so no quota has the right
 unit. Only the ratio between two pieces of work matters: 1 for each request is
-a fair start, bytes are better when sizes differ. A wrong cost skews the split
+a fair start, bytes are better when sizes differ. When tenants do about one
+piece of work per second or less, count more units for each, 1000 for example,
+because rates are rounded. A wrong cost skews the split
 between tenants, and does not stop the machine from limiting.
 
 ### Promises, and what is not promised
