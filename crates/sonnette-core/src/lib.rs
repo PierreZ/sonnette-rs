@@ -8,6 +8,7 @@
 //! `docs/design/deviations.md` or `docs/design/open-questions.md`.
 
 mod algorithm;
+mod allocator;
 mod config;
 mod id;
 mod limit;
@@ -20,6 +21,7 @@ mod time;
 mod weights;
 
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
+pub use allocator::{Allocator, ResourceStatus};
 pub use config::{ConfigError, ResourceConfig};
 pub use id::Id;
 pub use limit::Limit;
