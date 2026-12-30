@@ -77,15 +77,28 @@ by paraphrase; each item was returned by two separate readings.
 
 Not in the paper (so sonnette takes these from Doorman): how a share is
 computed, the length of a token's life, what a router does when GAC cannot
-be reached, how the hash ring is used.
+be reached. How the hash ring is used is not there either: sonnette takes it
+from Dynamo (OQ-S50).
 
 The brief says "GAC servers with in-memory state". The paper's word, by
 paraphrase, is that the state is ephemeral and computed from client
 requests. The meaning for sonnette is the same: nothing is stored durably.
 
-## Dynamo (DeCandia et al., SOSP 2007), §6.5
+## Dynamo (DeCandia et al., SOSP 2007)
 
 `https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/dynamo.pdf`.
+
+For the ring ([ring.md](ring.md)):
+
+| Section | What it contributes |
+|---|---|
+| §4.1 | The key is hashed with MD5 to a number of 128 bits |
+| §4.2 | Consistent hashing: a key belongs to the first node after it on the ring, so a node that joins or leaves only affects its neighbours. Virtual nodes: each node has several positions, which spreads its load over all the others when it leaves, and a larger machine gets more |
+| §4.3 | Replicas on the next nodes. Not used (D31) |
+| §4.8.1 | An administrator adds and removes nodes; a short outage changes nothing in the ring. Nodes draw their tokens at random and spread them by gossip. Not used: D12, D30 |
+| §4.9 | Data moves when a node joins or leaves. Not used (D31) |
+| §6.2 | Three ways to place the tokens. The first is the one of §4.2; the third, equal parts that are shared out, is the most even and needs coordination (OQ-S51) |
+
 Section 6.5, "Balancing background vs. foreground tasks". Background tasks
 (replica synchronization, data handoff) reserve time slices of a shared
 resource from an admission controller. A feedback loop watches foreground
@@ -94,7 +107,7 @@ a percentile over a trailing window with a threshold (the example is the
 99th percentile of read latency over 60 s against 50 ms), and changes the
 number of slices that background work gets.
 
-Contribution to sonnette: none to v0.1. It is the model for a later
+Contribution of §6.5 to sonnette: none to v0.1. It is the model for a later
 `LocalLimiter` or capacity source that follows measured latency
 ([api.md](api.md), "Later work").
 

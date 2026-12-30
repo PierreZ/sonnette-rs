@@ -79,6 +79,7 @@ the `testing` feature.
 | `FallbackPolicy` | What a client does when a lease expires | pessimistic, optimistic, safe capacity | design.md:283-291 | generic |
 | `RefreshPolicy` | When a client asks again | Doorman's timing | client.go:380-395; design.md:386-391 | generic |
 | `LocalLimiter` | How a client enforces a grant | token bucket | ATC'22 §4.2; ratelimiter.go is another one | generic (hot path) |
+| `RingKey` (planned, #72) | Which bytes place an identifier on a ring | strings and integers of a fixed size | Dynamo §4.1; OQ-S52 | generic |
 
 ### `Timestamp` and `Duration`
 
@@ -381,6 +382,54 @@ A node has no `Weights`: only the root splits between tenants. `NodeConfig` has
 the refresh policy, the request timeout, the drift bound and the first `seq`, as
 `ClientConfig`, and no fallback and no limiter. A node of the middle is a client
 of the same type `C` as a machine, because an allocator can serve both.
+
+## A ring (planned: #72, #73)
+
+[ring.md](ring.md) has the behaviour. The shape, to be settled by the code:
+
+```rust
+/// The bytes that place an identifier on the ring: the same on every machine and in
+/// every version. Resources of one group give the same bytes.
+pub trait RingKey { fn ring_key(&self) -> impl AsRef<[u8]>; }
+
+/// A list of allocators and its version.
+pub struct Ring<A> { … }
+
+impl<A: Id + RingKey> Ring<A> {
+    /// Each allocator with its weight. The order does not matter.
+    pub fn new(version: u64, allocators: impl IntoIterator<Item = (A, NonZeroU32)>) -> Self;
+    pub fn version(&self) -> u64;
+    /// `None` when the list is empty.
+    pub fn owner<R: RingKey>(&self, resource: &R) -> Option<&A>;
+    /// Of these resources, which ones `me` gains and gives up with `next`.
+    pub fn moves<R: RingKey>(&self, next: &Self, me: &A, resources: impl IntoIterator<Item = R>)
+        -> Moves<R>;
+}
+pub struct Moves<R> { pub gained: Vec<R>, pub given_up: Vec<R> }
+
+/// A `Client` of several allocators.
+pub struct RingClient<A, C, T, R, Q, I, F, P, L> { … }
+
+impl RingClient {
+    pub fn new(id: C, config: ClientConfig<D, F, P, L>, ring: Ring<A>) -> Self;
+    /// False, with no change, if the version is not above the current one.
+    pub fn set_ring(&mut self, now: I, ring: Ring<A>) -> bool;
+    /// A request that is due, and where to send it. Call it until it gives `None`.
+    pub fn poll(&mut self, now: I) -> Option<(A, Request)>;
+    pub fn remove(&mut self, now: I, tenant: &T, resource: &R) -> Option<(A, Release)>;
+    // All the rest as `Client`: a response is matched by its `seq`.
+}
+```
+
+`RingKey` is a trait because `std::hash::Hash` may give other values on another
+platform or in another version. The hash itself is not a choice: every process must
+have the same one. An allocator needs no type of its own for a ring: the program calls
+`moves` when it has a new list, and adds and gives up resources with the methods of
+#66.
+
+`Client` does not change. One way to build `RingClient` is a `Client` per allocator, which
+gives up an entry with its lease and its limiter to another one, where it counts as
+added.
 
 ## The client
 
