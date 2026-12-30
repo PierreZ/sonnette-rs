@@ -226,19 +226,29 @@ means.
 ## The allocator
 
 ```rust
+pub struct Allocator<C, T, R, Q, I, W = EqualWeights, S = MemoryStore<(T, C), Q, I>> { … }
+
 impl Allocator {
     /// A new allocator. Every resource is in learning mode, counted from `now`.
     pub fn new(now: I, weights: W) -> Self;
     /// Adds or replaces the configuration of a resource.
+    /// Keeps the leases of a resource that exists. For a store with `Default`.
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>);
+    /// The same for any store. `store` is called only for a new resource.
+    pub fn set_resource_with_store(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
+                                   store: impl FnOnce() -> S);
     pub fn remove_resource(&mut self, resource: &R);
     pub fn on_request(&mut self, now: I, request: &Request) -> Response;
     pub fn on_release(&mut self, now: I, release: &Release);
     /// Removes expired leases of every resource. Optional: `on_request`
     /// cleans the resources it touches.
     pub fn on_tick(&mut self, now: I);
-    pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus>;
+    pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus<Q>>;
 }
+
+/// The sums are in units, as in `LeaseStore`. Expired leases do not count.
+pub struct ResourceStatus<Q> { pub sum_has: u128, pub sum_wants: u128, pub leases: usize,
+                               pub capacity: Q, pub in_learning_mode: bool }
 
 impl ResourceConfig<Q, D> {
     pub fn new(capacity: Q, algorithm: Box<dyn Algorithm<Q>>, lease_length: D, refresh_interval: D)
