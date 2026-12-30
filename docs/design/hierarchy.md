@@ -1,8 +1,8 @@
 # Several allocators
 
 Planned for v0.1, not built yet: the ring in issues #71 to #75, the tree in
-#76 to #80, both together in #81. This file compares them. The design of the
-tree is in [tree.md](tree.md); the one of the ring comes in #71.
+#76 to #80, both together in #81. This file compares them. The designs are in
+[ring.md](ring.md) and [tree.md](tree.md).
 
 One allocator handles every client of its resources. Doorman plans for
 about 8,000 clients per server at one request per client every 8 s
@@ -33,18 +33,20 @@ The whole design is in [tree.md](tree.md). In short:
 Source: ATC'22 §4.2.
 
 The GAC servers form a hash ring of their own. Each server tracks one or
-more token buckets, and can be stopped and restarted without impact. The
-paper does not say how the ring is used. The usual reading is that the ring
-assigns each bucket (each table) to a server, so that the load of many
-tables spreads over many servers. That reading is **not confirmed** by the
-text.
+more token buckets, and can be stopped and restarted without impact.
 
-Under that reading a ring does not split one resource between servers. It
-decides which allocator owns which resource. The program knows the list of
-allocators and carries the requests; the library says who owns a resource,
-and moves it when the list changes. When a resource moves to another server,
-the new owner starts with no state for it and must go through learning mode
-([failover.md](failover.md)).
+The whole design is in [ring.md](ring.md). In short:
+
+- A ring does not split one resource. It decides which allocator owns which
+  resource, by consistent hashing with virtual nodes (Dynamo §4.2). The paper
+  on DynamoDB does not say how its ring is used (OQ-S50).
+- The program knows the list of allocators and carries the requests. Each
+  process computes the owners from the list alone.
+- When a resource moves, its new owner has no state for it and goes through
+  learning mode ([failover.md](failover.md)). The clients keep their leases.
+- The price is a time in which two processes have different lists. If it is
+  longer than about a lease less a refresh interval, a capacity can be granted
+  twice.
 
 ## The choice (OQ-S11)
 
@@ -61,6 +63,6 @@ Both are built in the library, at Pierre's request of 2026-12-30.
 
 - For the tree: a capacity that can change at any time, a weight per claim, and
   grants that carry durations.
-- Learning mode is per resource and starts when the `Allocator` value is
-  created; a later change can start it per resource when a ring moves a
-  resource.
+- For the ring: learning mode is per resource, and an entry without a grant
+  leaves the lease of the client as it is. Learning mode counts from the creation
+  of the `Allocator` value today; #66 lets it start per resource.
