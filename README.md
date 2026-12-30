@@ -49,6 +49,13 @@ cargo run -p sonnette --example machine_limit
 Two tenants within their quotas, on a machine that is too small for both: what
 each one is refused, and what a balancer is told.
 
+```sh
+cargo run -p sonnette --example multi_resource
+```
+
+Writes that use writes per second and bytes per second at once: what two
+tenants get when the two are shared apart, then together.
+
 ## Build and test
 
 ```sh
