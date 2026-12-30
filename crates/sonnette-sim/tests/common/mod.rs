@@ -3,6 +3,7 @@
 use sonnette_sim::event::Event;
 use sonnette_sim::judge::Measures;
 use sonnette_sim::system::Judge;
+use sonnette_sim::tree::convergence;
 use sonnette_sim::workload::Plan;
 
 pub const JUDGES: &[Judge] = &[Judge {
@@ -35,7 +36,12 @@ fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     let lease = resources().map(|it| it.lease_length.0).max();
     let is_calm = plan.faults.is_zero() && plan.ring.is_none();
     let retry = if is_calm { 0 } else { RETRY };
-    let rounds = slowest(3 * refresh.unwrap_or(0) + retry) + MARGIN;
+    let rounds = if let Some(tree) = &plan.tree {
+        let all = resources().map(|it| convergence(it.refresh_interval, tree.depth()));
+        all.max().unwrap_or(0) + slowest(retry) + MARGIN
+    } else {
+        slowest(3 * refresh.unwrap_or(0) + retry) + MARGIN
+    };
     let wait = slowest(3 * lease.unwrap_or(0));
     let in_rounds = measures.in_rounds.unwrap_or(0);
     let to_fair = measures.to_fair.unwrap_or(0);

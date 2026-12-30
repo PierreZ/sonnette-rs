@@ -17,7 +17,7 @@ pub struct Demand {
     pub weight: u64,
 }
 
-fn whole(units: u64) -> BigRational {
+pub(super) fn whole(units: u64) -> BigRational {
     BigRational::from_integer(units.into())
 }
 
@@ -180,7 +180,7 @@ pub fn group_ideals(
 /// share, `r` the largest ratio between what one of them wants of two
 /// resources, and `s` the smallest wants above zero
 /// (`docs/design/dimensions.md`, "In integers").
-fn rounding(tenants: &[Demand], clients: &[Demand]) -> BigRational {
+pub(super) fn rounding(tenants: &[Demand], clients: &[Demand]) -> BigRational {
     let wanted = |demand: &Demand| {
         let wants = demand.wants.iter().copied().filter(|wants| *wants > 0);
         Some((wants.clone().min()?, wants.max()?))

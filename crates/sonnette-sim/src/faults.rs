@@ -7,8 +7,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, RebootKind, SimulationResult};
 
-use crate::event::{Claim, ClientId, HEALED, LONG_SPLIT, Registry, SPLIT, What};
+use crate::event::{
+    AllocatorId, Claim, ClientId, HEALED, LONG_SPLIT, NODE_CUT, Registry, SPLIT, What,
+};
 use crate::judge::slowest;
+use crate::tree::TreePlan;
 use crate::workload::Plan;
 use crate::{allocator, client};
 
@@ -57,7 +60,15 @@ impl FaultInjector for Splits {
         while wait(ctx, SECOND..lease).await? {
             let allocators = ctx.ips_in_group(allocator::GROUP);
             let allocator = &allocators[ctx.random().random_range(0..allocators.len())];
-            let mut clients = ctx.ips_in_group(client::GROUP);
+            // In a tree a node is cut off from its parent, and everybody from who
+            // asks them.
+            let mut clients = match &plan.tree {
+                Some(tree) => tree_neighbours(ctx, tree, allocator, &allocators),
+                None => ctx.ips_in_group(client::GROUP),
+            };
+            if clients.is_empty() {
+                continue;
+            }
             let part = [0.3, 0.6, 1.0][ctx.random().random_range(0..3)];
             let one = ctx.random().random_range(0..clients.len());
             let one = clients.swap_remove(one);
@@ -67,6 +78,9 @@ impl FaultInjector for Splits {
                 ctx.partition(allocator, client)?;
             }
             registry.record(What::Count(SPLIT));
+            if clients.iter().any(|it| allocators.contains(it)) {
+                registry.record(What::Count(NODE_CUT));
+            }
             // Half of them last until every lease has expired.
             let is_long = ctx.random().random_bool(0.5);
             let time = if is_long {
@@ -86,6 +100,33 @@ impl FaultInjector for Splits {
         }
         Ok(())
     }
+}
+
+/// The machines of those that talk to `allocator` in a tree: on half of the calls
+/// only its parent, if it has one, and else all that is directly below.
+fn tree_neighbours(
+    ctx: &FaultContext,
+    tree: &TreePlan,
+    allocator: &str,
+    allocators: &[String],
+) -> Vec<String> {
+    let place = allocators.iter().position(|it| it == allocator);
+    let id = place.expect("one of them") as AllocatorId;
+    let address = |id: AllocatorId| {
+        let place = usize::try_from(id).expect("a few allocators");
+        allocators[place].clone()
+    };
+    if let Some(parent) = tree.parents.get(&id)
+        && ctx.random().random_bool(0.5)
+    {
+        return vec![address(*parent)];
+    }
+    let machines = ctx.ips_in_group(client::GROUP);
+    let own = (0..).zip(machines);
+    let own = own.filter(|(client, _)| tree.server_of(*client) == Some(id));
+    let nodes = tree.parents.iter().filter(|(_, parent)| **parent == id);
+    let nodes = nodes.map(|(node, _)| address(*node));
+    own.map(|(_, ip)| ip).chain(nodes).collect()
 }
 
 /// Restarts an allocator, often again while it is in learning mode, and

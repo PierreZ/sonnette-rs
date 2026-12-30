@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ring::{Lists, Moved, moved, two_owners};
+use super::tree::{TreeMeasures, larger};
 use super::{Grants, Resource, Resources, SECOND, red, slowest};
 use crate::event::{AllocatorId, ClientId, Event, Key, Member, ResourceId, TenantId, What};
-use crate::oracle::{group_ideals, ideals};
+use crate::oracle::{Rule, TreeIdeals, group_ideals, ideals, tree_group_ideals, tree_ideals};
+use crate::tree::{ROOT, TreePlan, node_of, own_entry};
 use crate::workload::Plan;
 
-/// After so many rounds each client holds its share.
+/// After so many rounds each client holds its share, for each level of a tree.
 const ROUNDS: u32 = 3;
 
 /// The shortest time between two requests, whatever the grants say
@@ -79,6 +81,11 @@ pub struct Measures {
     pub slowest_safe: Option<u64>,
     /// The shortest one where that went wrong.
     pub fastest_unsafe: Option<u64>,
+    /// The part of the capacity that was held on average, or of what was wanted if
+    /// that is less, once the first resource was settled: in thousandths.
+    pub used: Option<u64>,
+    /// The numbers of a tree.
+    pub tree: TreeMeasures,
 }
 
 impl Measures {
@@ -92,6 +99,12 @@ impl Measures {
                 break;
             }
         }
+        run.demand_changed();
+        let mut tree = TreeMeasures::of(events, plan);
+        if let Some(planned) = &plan.tree {
+            tree.held[usize::from(planned.depth() > 2)] = run.peak;
+        }
+        let needed = run.needed;
         let mut shares = run.shares.values();
         let moves = moved(events, plan);
         let of = |went_well: bool| {
@@ -102,25 +115,26 @@ impl Measures {
             two_owners: two_owners(events, plan),
             slowest_safe: of(true).max(),
             fastest_unsafe: of(false).min(),
+            used: run.used.permille(),
+            tree,
             peak: run.peak,
             to_fair: run.to_fair,
             in_rounds: run.in_rounds,
             rounding: run.rounding,
             judged: (plan.resources.keys()).all(|it| run.shares.contains_key(&run.place_of(*it)))
                 && !plan.resources.is_empty()
-                && shares.all(|it| it.rounds >= ROUNDS || it.ideals.is_empty()),
+                && shares.all(|it| it.rounds >= needed || it.ideals.is_empty()),
         }
     }
 
     /// The worst of both.
     #[must_use]
     pub fn or_worse(self, other: Self) -> Self {
-        let peaks = self.peak.into_iter().chain(other.peak);
+        let used = self.used.into_iter().chain(other.used);
         Self {
-            peak: peaks.max_by(|a, b| {
-                let left = a.held * u128::from(b.capacity);
-                left.cmp(&(b.held * u128::from(a.capacity)))
-            }),
+            peak: larger(self.peak, other.peak),
+            used: used.min(),
+            tree: self.tree.or_worse(other.tree),
             to_fair: self.to_fair.max(other.to_fair),
             in_rounds: self.in_rounds.max(other.in_rounds),
             rounding: self.rounding.max(other.rounding),
@@ -136,6 +150,32 @@ impl Measures {
     }
 }
 
+/// An average over time.
+#[derive(Default)]
+struct Used {
+    /// The time of the last event that counted.
+    at: Option<u64>,
+    held: u128,
+    most: u128,
+}
+
+impl Used {
+    /// `held` of `most` was held since the last call. Nothing counts before
+    /// `settled`.
+    fn add(&mut self, at: u64, settled: u64, held: u128, most: u128) {
+        let since = self.at.replace(at).unwrap_or(at).max(settled);
+        let time = u128::from(at.saturating_sub(since));
+        // In units × microseconds, so that the sums fit.
+        self.held += held.min(most) * time / 1_000;
+        self.most += most * time / 1_000;
+    }
+
+    fn permille(&self) -> Option<u64> {
+        let permille = (self.held * 1_000).checked_div(self.most)?;
+        u64::try_from(permille).ok()
+    }
+}
+
 /// The way to fair shares of what is shared together: one resource, or a group
 /// (I9).
 #[derive(Default)]
@@ -144,6 +184,8 @@ struct Shares {
     ideals: BTreeMap<Key, (u64, u64)>,
     /// The same for all of them together, for a resource alone.
     total: Option<(u128, u128)>,
+    /// The same for the machines of each tenant together, in a tree.
+    tenants: BTreeMap<(TenantId, ResourceId), (u128, u128)>,
     /// See [`Measures::rounding`]. `None` for a resource alone.
     rounding: Option<u64>,
     /// When the demand, the clients or the capacity last changed.
@@ -206,6 +248,18 @@ impl Asker {
     }
 }
 
+/// Who has to ask in a round: each client, and each node above one.
+fn everybody(ideals: &BTreeMap<Key, (u64, u64)>, tree: Option<&TreePlan>) -> BTreeSet<Key> {
+    let nodes = |key: &Key| {
+        let key = *key;
+        let entries = tree.into_iter().flat_map(move |it| it.entries_above(key));
+        entries.map(|(_, entry)| entry)
+    };
+    let mut all: BTreeSet<_> = ideals.keys().copied().collect();
+    all.extend(ideals.keys().flat_map(nodes));
+    all
+}
+
 /// Did the demand double, halve, or change from or to zero (OQ-S5)?
 fn is_large(before: u64, now: u64) -> bool {
     let (small, large) = (before.min(now), before.max(now));
@@ -224,8 +278,17 @@ struct Run<'a> {
     down: BTreeSet<AllocatorId>,
     grants: Grants,
     demand: BTreeMap<Key, u64>,
+    /// The last change of the demand of each resource, until the next event of
+    /// another kind.
+    delayed: BTreeMap<ResourceId, (usize, Event)>,
     /// The keys with a lease in the books of each allocator.
     booked: BTreeSet<(AllocatorId, Key)>,
+    /// The entries in the books of each allocator of a tree, also those that hold
+    /// and want nothing.
+    children: BTreeSet<(AllocatorId, Key)>,
+    /// How many rounds it takes to fair shares.
+    needed: u32,
+    used: Used,
     held: BTreeMap<Key, u64>,
     /// The latest time at which each of these leases is in use. A frozen client
     /// drops it later.
@@ -266,7 +329,11 @@ impl<'a> Run<'a> {
             down: BTreeSet::new(),
             grants: Grants::default(),
             demand: BTreeMap::new(),
+            delayed: BTreeMap::new(),
             booked: BTreeSet::new(),
+            children: BTreeSet::new(),
+            needed: ROUNDS * plan.tree.as_ref().map_or(1, TreePlan::depth),
+            used: Used::default(),
             held: BTreeMap::new(),
             in_use: BTreeMap::new(),
             sent: BTreeMap::new(),
@@ -286,23 +353,35 @@ impl<'a> Run<'a> {
     }
 
     fn follow(&mut self, place: usize, event: &Event) -> Result<(), String> {
-        // There are many of them, and a machine changes no lease: a client that
-        // its machine refuses holds its share all the same.
-        if let What::Clock { .. } | What::Needed { .. } | What::Answered { .. } = event.what {
+        // There are many of them, and work changes no lease: a client that its
+        // machine refuses holds its share all the same.
+        if let What::Clock { .. }
+        | What::Needed { .. }
+        | What::Answered { .. }
+        | What::Admitted { .. }
+        | What::Refused { .. } = event.what
+        {
             return Ok(());
+        }
+        if !matches!(event.what, What::DemandChanged { .. }) {
+            self.demand_changed();
         }
         self.in_time(event)?;
         self.resources.follow(event, self.plan)?;
         self.lists.follow(event);
         self.grants.follow(event, &self.resources)?;
         self.follow_requests(place, event);
+        self.follow_used(event);
         // The resource whose leases changed.
         let mut touched = None;
         self.follow_allocators(place, event);
         match event.what {
             What::ResourceConfigured {
-                resource, capacity, ..
-            } => {
+                allocator,
+                resource,
+                capacity,
+                ..
+            } if self.is_configured_by(allocator) => {
                 if self.ceilings.get(&resource).is_none_or(|it| *it < capacity) {
                     self.ceilings.insert(resource, capacity);
                 }
@@ -313,7 +392,7 @@ impl<'a> Run<'a> {
                     Some(wants) => self.demand.insert(key, wants),
                     None => self.demand.remove(&key),
                 };
-                self.change(place, event, key.resource);
+                self.delayed.insert(key.resource, (place, *event));
             }
             What::ClientBooted { client } => {
                 self.held.retain(|key, _| key.client != client);
@@ -337,7 +416,14 @@ impl<'a> Run<'a> {
             }
             What::RequestSent { client, seq, .. } => {
                 let told = self.lies.extract_if(.., |key| key.client == client);
-                self.told_lies.extend(told.map(|key| (key, seq)));
+                let told: Vec<_> = told.collect();
+                // In a tree it also counts at a node that has no lease yet, and goes
+                // up from there.
+                if self.plan.tree.is_some() {
+                    self.forged.extend(told.iter().map(|key| key.resource));
+                }
+                self.told_lies
+                    .extend(told.into_iter().map(|key| (key, seq)));
             }
             What::ResponseApplied {
                 key,
@@ -345,6 +431,10 @@ impl<'a> Run<'a> {
                 capacity,
                 expires_in,
             } => {
+                if node_of(key.client).is_some() {
+                    self.refreshed(place, key, seq);
+                    return Ok(());
+                }
                 self.held.insert(key, capacity);
                 self.in_use.insert(key, event.at + slowest(expires_in));
                 self.refreshed(place, key, seq);
@@ -360,6 +450,14 @@ impl<'a> Run<'a> {
         match touched {
             Some(resource) => self.look(event, resource),
             None => Ok(()),
+        }
+    }
+
+    /// The shares are others after the changes of the demand. Many come at once,
+    /// and only the last one counts.
+    fn demand_changed(&mut self) {
+        for (resource, (place, event)) in std::mem::take(&mut self.delayed) {
+            self.change(place, &event, resource);
         }
     }
 
@@ -400,11 +498,24 @@ impl<'a> Run<'a> {
                 if learning && self.told_lies.contains(&(key, seq)) {
                     self.forged.insert(key.resource);
                 }
+                if let Some(node) = node_of(key.client) {
+                    self.follow_node(place, event, node, (allocator, key), seq);
+                    return;
+                }
                 self.booked.insert((allocator, key));
                 // The allocator does not know the demand yet.
-                if self.lists.newest_owner(key.resource) == Some(allocator)
-                    && self.demand.get(&key) != Some(&wants)
-                {
+                if self.is_server(allocator, key) && self.demand.get(&key) != Some(&wants) {
+                    self.restart(place, event, key.resource);
+                }
+            }
+            What::Waited {
+                allocator,
+                key,
+                wants,
+                ..
+            } => {
+                self.booked.insert((allocator, key));
+                if node_of(key.client).is_none() && self.demand.get(&key) != Some(&wants) {
                     self.restart(place, event, key.resource);
                 }
             }
@@ -417,13 +528,100 @@ impl<'a> Run<'a> {
                 self.booked.remove(&(allocator, key));
                 // A late release of somebody who is back: the allocator has
                 // forgotten what it wants (OQ-S27).
-                let is_owner = self.lists.newest_owner(key.resource) == Some(allocator);
-                if released && is_owner && self.demand.contains_key(&key) {
+                if released && self.is_server(allocator, key) && self.demand.contains_key(&key) {
                     self.restart(place, event, key.resource);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Whether a configuration of `allocator` says how much there is: not that of a
+    /// node of a tree.
+    fn is_configured_by(&self, allocator: AllocatorId) -> bool {
+        self.plan.tree.is_none() || allocator == ROOT
+    }
+
+    /// Whether `allocator` serves the client of `key`, by the newest list.
+    fn is_server(&self, allocator: AllocatorId, key: Key) -> bool {
+        match &self.plan.tree {
+            Some(tree) => tree.server_of(key.client) == Some(allocator),
+            None => self.lists.newest_owner(key.resource) == Some(allocator),
+        }
+    }
+
+    /// What the machines below `node` want of what `key` names, together.
+    fn wanted_below(&self, node: AllocatorId, key: Key) -> Option<u64> {
+        let tree = self.plan.tree.as_ref()?;
+        let same = self.demand.iter().filter(|(it, _)| {
+            (it.tenant, it.resource) == (key.tenant, key.resource) && tree.is_below(it.client, node)
+        });
+        same.map(|(_, wants)| *wants).reduce(u64::saturating_add)
+    }
+
+    /// An allocator granted something to `node`.
+    ///
+    /// The rounds count from the demand on, and learning it from below is a part of
+    /// them. But a request that was late brings back an old demand. And an entry
+    /// that nobody uses any more counts as long as there is something in it. With
+    /// `ProportionalShare` it does until it expires, because a claim that wants
+    /// nothing has its weight there, and a node sends no release.
+    fn follow_node(
+        &mut self,
+        place: usize,
+        event: &Event,
+        node: AllocatorId,
+        booked: (AllocatorId, Key),
+        seq: u64,
+    ) {
+        let What::Granted {
+            key,
+            wants,
+            capacity,
+            ..
+        } = event.what
+        else {
+            return;
+        };
+        let rule = self.plan.resources.get(&key.resource).map(|it| it.rule);
+        if wants > 0 || capacity > 0 || rule == Some(Rule::ProportionalShare) {
+            self.booked.insert(booked);
+        } else {
+            self.booked.remove(&booked);
+        }
+        let last = self.sent.range((key.client, 0)..=(key.client, u64::MAX));
+        let is_late = last.last().is_some_and(|((_, last), _)| *last > seq);
+        if is_late && self.wanted_below(node, key) != Some(wants) {
+            self.restart(place, event, key.resource);
+        }
+    }
+
+    /// Adds what was held since the last event to the average.
+    fn follow_used(&mut self, event: &Event) {
+        let Some((&resource, planned)) = self.plan.resources.first_key_value() else {
+            return;
+        };
+        if self.plan.tree.is_none() {
+            return;
+        }
+        if !matches!(
+            event.what,
+            What::ResponseApplied { .. }
+                | What::LeaseDropped { .. }
+                | What::ClientStopped { .. }
+                | What::DemandChanged { .. }
+                | What::ResourceConfigured { .. }
+        ) {
+            return;
+        }
+        let of = |all: &BTreeMap<Key, u64>| -> u128 {
+            let same = all.iter().filter(|(key, _)| key.resource == resource);
+            same.map(|(_, units)| u128::from(*units)).sum()
+        };
+        let capacity = self.ceilings.get(&resource).copied().unwrap_or(0);
+        let most = of(&self.demand).min(capacity.into());
+        let settled = slowest(3 * planned.lease_length.0);
+        self.used.add(event.at, settled, of(&self.held), most);
     }
 
     /// Each client that uses something asks in time, or no round would end.
@@ -449,6 +647,19 @@ impl<'a> Run<'a> {
 
     fn follow_requests(&mut self, place: usize, event: &Event) {
         match event.what {
+            // What a node asks for ends with the last child that uses it.
+            What::Freed { allocator, key, .. } if self.plan.tree.is_some() => {
+                self.children.remove(&(allocator, key));
+                self.forget_unused(allocator, key);
+            }
+            What::Granted { allocator, key, .. } | What::Waited { allocator, key, .. }
+                if self.plan.tree.is_some() =>
+            {
+                self.children.insert((allocator, key));
+            }
+            What::AllocatorBooted { allocator } => {
+                self.children.retain(|(it, _)| *it != allocator);
+            }
             What::ClientBooted { client } => {
                 self.askers.retain(|(it, _), _| *it != client);
             }
@@ -483,9 +694,19 @@ impl<'a> Run<'a> {
                 // The judge `lease` refuses a lease that nobody granted.
                 let granted = self.grants.matching(key, seq, capacity).next();
                 let interval = granted.map(|it| it.refresh_interval);
+                // Nobody tells a node what it wants: it has the entries that its
+                // parent answers.
+                let node = node_of(key.client);
+                if node.is_some_and(|node| !self.is_used_below(node, key)) {
+                    return;
+                }
                 let Some(asker) = self.asker(key) else {
                     return;
                 };
+                if node.is_some() {
+                    asker.told.entry(key).or_insert((0, event.at));
+                    asker.asked.insert(key, 0);
+                }
                 asker.answered = Some(event.at);
                 if let Some(interval) = interval {
                     asker.intervals.insert(key, interval);
@@ -509,12 +730,36 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `node` has a child in its books that uses what `key` names. That is
+    /// what it knows: a machine may want it, with no request that arrived yet.
+    fn is_used_below(&self, node: AllocatorId, key: Key) -> bool {
+        self.children
+            .iter()
+            .any(|(by, it)| *by == node && (it.tenant, it.resource) == (key.tenant, key.resource))
+    }
+
+    /// A child of `allocator` has left its books. A node with no other one asks
+    /// for nothing more.
+    fn forget_unused(&mut self, allocator: AllocatorId, key: Key) {
+        if allocator == ROOT || self.is_used_below(allocator, key) {
+            return;
+        }
+        let entry = own_entry(allocator, key);
+        if let Some(asker) = self.asker(entry) {
+            asker.told.remove(&entry);
+            asker.intervals.remove(&entry);
+        }
+    }
+
     /// The requests of the client of `key` to the owner of its resource, by the
     /// list of the client.
     fn asker(&mut self, key: Key) -> Option<&mut Asker> {
-        let owner = self
-            .lists
-            .owner_by(Member::Client(key.client), key.resource)?;
+        let owner = match &self.plan.tree {
+            Some(tree) => tree.server_of(key.client)?,
+            None => self
+                .lists
+                .owner_by(Member::Client(key.client), key.resource)?,
+        };
         Some(self.askers.entry((key.client, owner)).or_default())
     }
 
@@ -590,10 +835,21 @@ impl<'a> Run<'a> {
         });
         let demand = demand.map(|(key, wants)| (*key, *wants)).collect();
         let weight = |tenant| self.weights.get(&tenant).copied().unwrap_or(1);
-        let (ideals, total) = if self.group.contains(&resource) {
-            let members = self.group.iter();
-            let capacity = |it: &_| Some((*it, self.current(*it)?.capacity));
-            let capacities = members.filter_map(capacity).collect();
+        let is_group = self.group.contains(&resource);
+        let members = self.group.iter();
+        let capacity = |it: &_| Some((*it, self.current(*it)?.capacity));
+        let capacities = members.filter_map(capacity).collect();
+        let mut tenants = BTreeMap::new();
+        let (ideals, total) = if let Some(tree) = &self.plan.tree {
+            let (rule, capacity) = (configured.rule, configured.capacity);
+            let all: TreeIdeals = if is_group {
+                tree_group_ideals(tree, &capacities, &demand, weight)
+            } else {
+                tree_ideals(tree, rule, capacity, &demand, weight)
+            };
+            tenants = all.tenants;
+            (all.clients, None)
+        } else if is_group {
             let ideals = group_ideals(&capacities, &demand, weight).into_iter();
             let ideals = ideals.map(|(key, it)| (key, (it.least, it.most)));
             (ideals.collect::<BTreeMap<_, _>>(), None)
@@ -608,11 +864,11 @@ impl<'a> Run<'a> {
             let permille = (u128::from(most - least) * 1_000).div_ceil(wants);
             u64::try_from(permille).expect("at most all that it wants")
         };
-        let is_group = self.group.contains(&resource);
         let shares = Shares {
             rounding: ideals.iter().filter(|_| is_group).map(apart).max(),
             ideals,
             total,
+            tenants,
             changed: event.at,
             ..Shares::default()
         };
@@ -623,11 +879,32 @@ impl<'a> Run<'a> {
     /// Counts the rounds of `resource` and its group from the next event on.
     fn restart(&mut self, place: usize, event: &Event, resource: ResourceId) {
         let leader = self.place_of(resource);
+        let tree = self.plan.tree.as_ref();
         if let Some(shares) = self.shares.get_mut(&leader) {
             shares.counted = event.at;
             shares.rounds = 0;
             shares.from = place + 1;
-            shares.waiting = shares.ideals.keys().copied().collect();
+            shares.waiting = everybody(&shares.ideals, tree);
+        }
+    }
+
+    /// Whether the owner of a resource has stopped, or any allocator of a tree.
+    fn is_down(&self, owner: Option<AllocatorId>) -> bool {
+        if self.plan.tree.is_some() {
+            return !self.down.is_empty();
+        }
+        owner.is_some_and(|owner| self.down.contains(&owner))
+    }
+
+    /// In a tree, every node has to run and to be settled too.
+    fn is_settled(&self, resource: ResourceId, at: u64) -> bool {
+        let is_settled = |allocator: AllocatorId| {
+            let known = self.resources.known.get(&(allocator, resource));
+            !self.down.contains(&allocator) && known.is_some_and(|it| it.settled <= at)
+        };
+        match &self.plan.tree {
+            Some(tree) => tree.parents.keys().chain([&ROOT]).all(|it| is_settled(*it)),
+            None => self.current(resource).is_some_and(|it| it.settled <= at),
         }
     }
 
@@ -639,15 +916,19 @@ impl<'a> Run<'a> {
         let unsettled = resources.filter(|resource| {
             let owner = self.lists.newest_owner(**resource);
             // Its shares are new when it is back.
-            if owner.is_some_and(|owner| self.down.contains(&owner)) {
+            if self.is_down(owner) {
                 return false;
             }
             let mut booked = self.booked.iter();
             let gone = |(by, key): &(AllocatorId, Key)| {
-                (Some(*by), key.resource) == (owner, **resource) && !self.demand.contains_key(key)
+                let is_wanted = match node_of(key.client) {
+                    Some(node) => self.wanted_below(node, *key).is_some(),
+                    None => self.demand.contains_key(key),
+                };
+                let is_here = self.plan.tree.is_some() || Some(*by) == owner;
+                is_here && key.resource == **resource && !is_wanted
             };
-            let settled = self.current(**resource).map(|it| it.settled);
-            !agree || settled.is_none_or(|settled| event.at < settled) || booked.any(gone)
+            !agree || !self.is_settled(**resource, event.at) || booked.any(gone)
         });
         let unsettled: Vec<_> = unsettled.copied().collect();
         for resource in unsettled {
@@ -670,14 +951,14 @@ impl<'a> Run<'a> {
             }
             shares.rounds += 1;
             shares.from = place + 1;
-            shares.waiting = shares.ideals.keys().copied().collect();
+            shares.waiting = everybody(&shares.ideals, self.plan.tree.as_ref());
         }
     }
 
     /// Compares what is held with the ideal.
     fn look(&mut self, event: &Event, resource: ResourceId) -> Result<(), String> {
         self.measure(event, resource);
-        if self.current(resource).is_none() {
+        if self.current(resource).is_none() || self.is_down(None) {
             return Ok(());
         }
         let leader = self.place_of(resource);
@@ -686,9 +967,11 @@ impl<'a> Run<'a> {
         };
         let mut wrong = None;
         let mut sum = 0;
+        let mut of_tenants: BTreeMap<(TenantId, ResourceId), u128> = BTreeMap::new();
         for (key, (least, most)) in &shares.ideals {
             let held = self.held.get(key).copied().unwrap_or(0);
             sum += u128::from(held);
+            *of_tenants.entry((key.tenant, key.resource)).or_default() += u128::from(held);
             if held < *least || held > *most {
                 wrong = Some(format!(
                     "{key:?} holds {held}, and its share is {least} to {most}"
@@ -703,7 +986,15 @@ impl<'a> Run<'a> {
                 "{sum} is held of resource {resource}, not {least} to {most}"
             ));
         }
-        let is_judged = shares.rounds >= ROUNDS;
+        for (&(tenant, resource), (least, most)) in &shares.tenants {
+            let sum = of_tenants.get(&(tenant, resource)).copied().unwrap_or(0);
+            if wrong.is_none() && (sum < *least || sum > *most) {
+                wrong = Some(format!(
+                    "tenant {tenant} holds {sum} of resource {resource}, not {least} to {most}"
+                ));
+            }
+        }
+        let is_judged = shares.rounds >= self.needed;
         let Some(wrong) = wrong else {
             let since = *shares.fair_since.get_or_insert(event.at);
             if is_judged {
@@ -735,7 +1026,7 @@ impl<'a> Run<'a> {
         let held = held.filter(|(key, _)| event.at <= self.in_use[key]);
         let held = held.map(|(_, held)| u128::from(*held)).sum();
         let current = self.current(resource).copied();
-        if let Some(current) = current.filter(|it| event.at >= it.settled)
+        if let Some(current) = current.filter(|_| self.is_settled(resource, event.at))
             && self.lists.clients_agree()
         {
             self.ceilings.insert(resource, current.capacity);

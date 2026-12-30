@@ -8,6 +8,8 @@
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`level`]: the faults of a campaign.
 //! - [`moves`]: what a run did.
+//! - `node`: the process of a node of a tree, an allocator with a parent.
+//! - [`tree`]: the tree of allocators, and Doorman's own scenario.
 //! - [`ring`]: the lists of allocators, and when each process gets them.
 //! - `quotas`: the client of one allocator, or that of a ring.
 //! - [`oracle`]: the ideal shares, by rules written a second time.
@@ -24,11 +26,13 @@ pub mod judge;
 pub mod level;
 mod machine;
 pub mod moves;
+mod node;
 pub mod oracle;
 mod quotas;
 pub mod ring;
 pub mod script;
 pub mod system;
+pub mod tree;
 mod wire;
 pub mod workload;
 
@@ -88,5 +92,19 @@ pub fn must_reach(level: Level) -> Vec<&'static str> {
 pub fn must_reach_on_ring(level: Level) -> Vec<&'static str> {
     let mut names = must_reach(level);
     names.extend(moves::RING);
+    names
+}
+
+/// The same for a campaign of [`Shape::Tree`](workload::Shape).
+#[must_use]
+pub fn must_reach_on_tree(level: Level) -> Vec<&'static str> {
+    let mut names = must_reach(level);
+    names.extend(moves::TREE);
+    if matches!(level, Level::Network | Level::Top) {
+        names.extend([event::NODE_CUT, moves::NODE_EXPIRED]);
+    }
+    if matches!(level, Level::Restarts | Level::Top) {
+        names.extend(moves::TREE_RESTARTS);
+    }
     names
 }

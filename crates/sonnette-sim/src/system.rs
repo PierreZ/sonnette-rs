@@ -160,26 +160,39 @@ impl Report {
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} seeds, {} red", self.seeds, self.red.len())?;
-        if let Some(peak) = self.measures.peak {
+        let tree = self.measures.tree;
+        let peaks = [
+            ("largest held / capacity", self.measures.peak),
+            ("in a tree of two levels", tree.held[0]),
+            ("in a tree of three levels", tree.held[1]),
+            ("largest shortfall below the root", tree.shortfall[0]),
+            ("largest shortfall one level lower", tree.shortfall[1]),
+        ];
+        for (name, peak) in peaks {
+            let Some(peak) = peak else { continue };
             let (percent, tenth) = (peak.permille() / 10, peak.permille() % 10);
-            write!(f, "\nlargest held / capacity: {percent}.{tenth} %")?;
+            write!(f, "\n{name}: {percent}.{tenth} %")?;
             write!(f, " ({} of {})", peak.held, peak.capacity)?;
         }
+        if let Some(permille) = self.measures.used {
+            write!(f, "\nused on average, in the worst run: ")?;
+            write!(f, "{}.{} %", permille / 10, permille % 10)?;
+        }
         let times = [
-            ("last change", self.measures.to_fair),
-            ("start of the rounds", self.measures.in_rounds),
+            ("from the last change to fair shares", self.measures.to_fair),
+            (
+                "from the start of the rounds to fair shares",
+                self.measures.in_rounds,
+            ),
+            ("with two owners that clients ask", self.measures.two_owners),
+            ("of a shortfall below the root", tree.longest[0]),
+            ("of a shortfall one level lower", tree.longest[1]),
         ];
-        for (from, time) in times {
+        for (name, time) in times {
             let Some(time) = time else { continue };
             let millis = time.div_ceil(1_000_000);
             let (seconds, millis) = (millis / 1_000, millis % 1_000);
-            write!(f, "\nlongest time from the {from} to fair shares: ")?;
-            write!(f, "{seconds}.{millis:03} s")?;
-        }
-        if let Some(time) = self.measures.two_owners {
-            let millis = time.div_ceil(1_000_000);
-            write!(f, "\nlongest time with two owners that clients ask: ")?;
-            write!(f, "{}.{:03} s", millis / 1_000, millis % 1_000)?;
+            write!(f, "\nlongest time {name}: {seconds}.{millis:03} s")?;
         }
         let spreads = [
             ("slowest list that did no harm", self.measures.slowest_safe),

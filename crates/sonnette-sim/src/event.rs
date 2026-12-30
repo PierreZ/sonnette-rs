@@ -16,7 +16,9 @@ use sonnette::{FallbackPolicy, Optimistic, Pessimistic, Refusal, SafeCapacity};
 use crate::script::Move;
 use crate::workload::{Plan, TenantWeights};
 
-/// The rank of a client in its group. It keeps it when it restarts.
+/// The rank of a client in its group. It keeps it when it restarts. A node of a
+/// tree is a client of its parent, under
+/// [an identifier of its own](crate::tree::as_client).
 pub type ClientId = u64;
 /// The rank of an allocator in its group. It keeps it when it restarts.
 pub type AllocatorId = u64;
@@ -153,7 +155,8 @@ pub enum What {
         allocator: AllocatorId,
         /// The resource.
         resource: ResourceId,
-        /// The capacity to share.
+        /// The capacity to share. Zero for a node of a tree: its capacity is
+        /// what it holds from its parent.
         capacity: u64,
         /// How long a lease lasts, on the clock of the allocator.
         lease_length: u64,
@@ -176,12 +179,31 @@ pub enum What {
         has: Option<u64>,
         /// What it got.
         capacity: u64,
+        /// How long the lease lasts, on the clock of the allocator. In a tree, a
+        /// node has not always the configured one to give.
+        lease_length: u64,
+        /// How long the client waits before it asks again.
+        refresh_interval: u64,
         /// The safe capacity that the response names.
         safe_capacity: Option<u64>,
         /// Whether the resource was in learning mode.
         learning: bool,
         /// The sum of the leases of the resource right after this grant.
         books: u128,
+    },
+    /// A node of a tree got a request for something of which it has no lease
+    /// itself, and gave no grant (`docs/design/tree.md`, "A node without a
+    /// lease").
+    Waited {
+        /// Which node.
+        allocator: AllocatorId,
+        /// Who asked, and for what.
+        key: Key,
+        /// What the request asked for.
+        wants: u64,
+        /// What the books have for the client: an older lease, or its claim in
+        /// learning mode.
+        booked: u64,
     },
     /// The allocator freed a lease.
     Freed {
@@ -232,6 +254,14 @@ pub enum What {
         capacity: u64,
         /// The time left until the lease expires, on the clock of the client.
         expires_in: u64,
+    },
+    /// A client got a grant that had expired already, so it has no lease now. What
+    /// else the grant says counts.
+    ResponseExpired {
+        /// Whose, and of what.
+        key: Key,
+        /// The request that it answers.
+        seq: u64,
     },
     /// The lease of a client expired on its own clock.
     LeaseDropped {
@@ -285,8 +315,8 @@ pub enum What {
         /// Whether it held a lease.
         leased: bool,
     },
-    /// The clock of a client that has a machine. The next events of this
-    /// client happen at that time of its clock.
+    /// The clock of a client that has a machine, or of a node of a tree. The next
+    /// events of this client happen at that time of its clock.
     Clock {
         /// Which one.
         client: ClientId,
@@ -401,6 +431,8 @@ pub const SPLIT: &str = "network split";
 pub const HEALED: &str = "split healed";
 /// The split lasted longer than any lease.
 pub const LONG_SPLIT: &str = "split longer than a lease";
+/// An allocator of a tree was cut off from another one.
+pub const NODE_CUT: &str = "split between two allocators";
 /// A usage was measured and never reached sonnette.
 pub const USAGE_LOST: &str = "usage lost";
 /// Sonnette got an old usage again instead of the new one.
@@ -422,6 +454,7 @@ impl What {
             Self::ResourceConfigured { .. } => "resource configured",
             Self::Granted { learning: true, .. } => "granted in learning mode",
             Self::Granted { .. } => "granted",
+            Self::Waited { .. } => "no grant without a lease",
             Self::Freed { released: true, .. } => "lease released",
             Self::Freed { .. } => "lease cleaned",
             Self::ClientBooted { .. } => "client booted",
@@ -429,6 +462,7 @@ impl What {
             Self::RequestSent { .. } => "request sent",
             Self::ResponseArrived { .. } => "response arrived",
             Self::ResponseApplied { .. } => "response applied",
+            Self::ResponseExpired { .. } => "response expired on its way",
             Self::LeaseDropped { .. } => "lease dropped",
             Self::FallbackEntered { .. } => "fallback entered",
             Self::ReleaseSent { .. } => "release sent",
@@ -685,6 +719,12 @@ impl Registry {
     #[must_use]
     pub fn is_off(&self, allocator: AllocatorId) -> bool {
         let shared = self.lock();
+        let tree = shared.plan.as_ref().and_then(|plan| plan.tree.as_ref());
+        let mut outages = tree.into_iter().flat_map(|tree| &tree.outages);
+        let since = shared.now() - shared.started;
+        if outages.any(|it| it.allocator == allocator && (it.from.0..it.until.0).contains(&since)) {
+            return true;
+        }
         let ring = shared.plan.as_ref().and_then(|plan| plan.ring.as_ref());
         let mut off = ring.into_iter().flat_map(|ring| &ring.off);
         off.any(|off| {
