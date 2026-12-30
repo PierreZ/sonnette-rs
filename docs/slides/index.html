@@ -599,8 +599,10 @@ let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1);</pre>
 <li><b>Let the clients remember.</b> The server can then lose everything.</li>
 <li><b>Keep a second guard</b> close to the resource.</li>
 </ol>
+<h3>Planned for v0.1, not built yet</h3>
+<p>Fairness across several resources at once, such as writes and bytes: Dominant Resource Fairness.</p>
 <h3>Not in v0.1</h3>
-<p>Fairness across several resources at once, such as writes and bytes (Dominant Resource Fairness, planned for v0.2). Trees of allocators. Guards based on latency, as in Dynamo or Bouncer.</p>
+<p>Trees of allocators. Guards based on latency, as in Dynamo or Bouncer.</p>
 </div>
 <div class="zone stackd"><h3>Sources</h3>
 <p><a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/dynamo.pdf">Dynamo: Amazon's Highly Available Key-value Store</a>, DeCandia et al., SOSP 2007, section 6.5</p>
