@@ -23,10 +23,10 @@
 <tr><td>How shares are computed</td><td>Not described</td><td>None, Static, Proportional, Fair</td><td><b>The same four</b>, with exact max-min for FairShare</td></tr>
 <tr><td>How a grant ends</td><td>Tokens expire, length not given</td><td>Lease with an expiry time</td><td><b>Lease</b>, given as a duration</td></tr>
 <tr><td>Server unreachable</td><td>Not described</td><td>Pessimistic, optimistic, safe</td><td><b>All three</b>, safe capacity by default</td></tr>
-<tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b></td></tr>
+<tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b>, or leases saved in your own storage</td></tr>
 <tr><td>Fair between</td><td>Routers of one table</td><td>Clients</td><td><b>Tenants</b>, then the machines of each</td></tr>
 <tr><td>A full machine</td><td>A bucket for the storage node, under those of its partitions</td><td>Not covered</td><td><b>A machine limit</b> under the quotas, from a usage percentage. The rule is our own</td></tr>
-<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>One allocator</b> today. Both are planned for v0.1</td></tr>
+<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>Both</b>, but not together yet</td></tr>
 </tbody></table></div>
 <p class="note">Dynamo's feedback loop is not in the table: it answers another question, how much one node can take. It can be added later as a local guard.</p>
 <p class="src">Source: docs/design/sources.md, deviations.md</p>
@@ -73,13 +73,18 @@ let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1).is_ok();</pre>
 </div>
 <p class="src">Source: crates/sonnette/README.md, "Quick start"</p>
 </section>
+<section id="grow">
+<h2>To grow: a ring for many resources, a tree for a big one</h2>
+<ul>
+<li><b>A hash ring</b> of allocators, as in <a href="dynamodb.html#why">DynamoDB</a>, spreads many resources over several servers. The paper does not say which server has which bucket, so the mapping follows Dynamo. When a resource moves, clients keep their leases, and the new owner starts in learning mode.</li>
+<li><b>A tree</b> of allocators, as in <a href="doorman.html#tree">Doorman</a>, is for one resource with more clients than one server can handle. Doorman sends one sum per resource to the server above. sonnette sends one per tenant, so that a tenant gets no more by using more servers.</li>
+</ul>
+<p class="src">Source: docs/design/ring.md, tree.md</p>
+</section>
 <section id="later">
 <h2>What comes later</h2>
 <h3>Planned for v0.1, not built yet</h3>
-<ul>
-<li>A hash ring of allocators, as in <a href="dynamodb.html#why">DynamoDB</a>, to spread many resources over several servers.</li>
-<li>A tree of allocators, as in <a href="doorman.html#tree">Doorman</a>, for one resource with more clients than one server can handle.</li>
-</ul>
+<p>The ring and the tree used together, and the examples and simulations of each.</p>
 <h3>Not in v0.1</h3>
 <p>Guards based on latency, as in Dynamo or Bouncer.</p>
 
