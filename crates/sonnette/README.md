@@ -275,7 +275,7 @@ tenant that is new in a leaf has no grant, and the client asks again by itself.
 machines are behind it. So a tree pays off when a tenant has many machines on the
 same leaf. If each tenant has one machine only, it saves almost nothing. If you have
 many resources with few clients each, give each allocator some of the resources
-instead. The two go together: when the roots are the allocators of a `Ring`, a leaf is a
+instead, with [a ring](#many-resources-many-allocators). The two go together: when the roots are the allocators of a `Ring`, a leaf is a
 `RingNode`, which asks the root of each resource.
 
 **What it costs.**
@@ -313,10 +313,111 @@ stays reserved for longer.
 has two regions, and a tenant with machines in both that gets one share. The rules are
 in [tree.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md).
 
+## Many resources, many allocators
+
+When one allocator has too many resources, spread them over several with a `Ring`.
+Each resource has one owner. Every process finds it alone, from the same list of
+allocators, without a message. Each machine has a `RingClient`, which asks the owner of
+each resource.
+
+```rust
+use sonnette::prelude::*;
+use sonnette::{Ring, RingClient, SavedResource};
+use std::num::NonZeroU16;
+
+// Every allocator knows all the resources, because it could own any of them.
+const RESOURCES: [&str; 3] = ["orders", "users", "carts"];
+# let now = Nanos::from_secs(0);
+# let config = || {
+#     let (lease, refresh) = (NanosDuration::from_secs(60), NanosDuration::from_secs(10));
+#     ResourceConfig::new(100, Box::new(FairShare), lease, refresh)
+# };
+# let mut allocator: Allocator<&str, &str, &str> = Allocator::new(now, EqualWeights);
+
+// The same lists everywhere: a version, and the allocators with their weights.
+let one = NonZeroU16::MIN;
+let ring = Ring::new(1, [("a1", one), ("a2", one), ("a3", one)]);
+let next = Ring::new(2, [("a1", one), ("a3", one)]);
+# let mut client: RingClient<&str, &str, &str, &str> =
+#     RingClient::new("machine-1", ClientConfig::default(), ring.clone());
+
+// On the allocator `a1`, when the next list arrives. First give up, then take over.
+if let Some(moves) = ring.moves(&next, &"a1", RESOURCES) {
+    for resource in &moves.given_up {
+        allocator.give_up(resource);
+    }
+    for resource in moves.gained {
+        allocator.take_over(now, resource, config()?, SavedResource::default());
+    }
+}
+
+// On each machine, a little later. It keeps its leases, and work goes on.
+client.set_ring(now, next);
+while let Some((owner, request)) = client.poll(now) {
+    // Send the request to `owner`. The answer goes to `on_response`.
+}
+# Ok::<(), sonnette::ConfigError>(())
+```
+
+**When it helps.** You have many resources, for example one for each table or each
+customer. When an allocator joins or leaves, only the resources that it gains or had
+move.
+
+**When it does not.** One very large resource stays on one allocator, whatever the ring
+does: use [a tree](#one-resource-many-allocators) for it. With few resources the split is
+uneven: three allocators can well have six, two and none of eight. And a client sends a
+request to each allocator that owns something it uses. So if every client uses many
+resources, each allocator gets as many messages as before, only shorter ones.
+
+**What your program provides.** The library does not find out that an allocator is dead,
+and tells nobody. You decide who is in the list, and bring it to every process:
+
+1. **The version goes up by exactly one with each new list**, and one version is one
+   list. An allocator that sees a gap has missed a list, and starts all its resources
+   again, in learning mode. So do not use a number that also counts other changes.
+2. **A new allocator runs, and has the list, before the clients get it.** In general
+   give a list to the allocators first, then to the clients.
+3. **A new list reaches every process within a limit**, counted from the first one that
+   has it. The limit depends on the lease length and the refresh interval:
+
+   | Lease length | Refresh interval | Every process has the list within |
+   |---|---|---|
+   | 60 s | 10 s | 32 s |
+   | 60 s | 16 s | 21 s |
+   | 60 s | 20 s | 13 s |
+   | 120 s | 30 s | 46 s |
+
+   Beyond it, two allocators can each grant the whole capacity of the same resource, and
+   clients can lose their leases for a while.
+4. **An allocator that cannot learn the current list stops.** One that is cut off from your
+   lists, but not from its clients, would go on granting what it no longer owns.
+5. **An allocator that leaves stops after it has the new list, or before anybody has it.**
+   Do not take one out for a short outage: if it is back within the lease length, that
+   costs less than two moves.
+6. **Every allocator has the same configuration of every resource**, for the day it
+   becomes the owner. An allocator that starts gets the current list first, and calls
+   `take_over` for each resource of which `Ring::owner` says that it is the owner.
+
+**What a move costs.** The new owner is in learning mode for one lease length. The
+machines that have a lease keep it, and a new one gets nothing until then. To avoid that,
+save the leases, as in [Leases that survive a restart](#leases-that-survive-a-restart). On a `StoredAllocator` the
+order for a new list is `give_up`, then `set_list_version`, then `set_resource` for what
+is gained, then `load`.
+
+An identifier of your own type implements `RingKey`, which gives its bytes. The resources
+of a group (`set_group`) must have the same ring key, because one allocator has to decide
+on all of them.
+
+[`examples/ring.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/ring.rs)
+has three allocators, and one that leaves. The rules, and how the limits come about, are
+in [ring.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/ring.md).
+
 ## What it does not do
 
 - **No transport.** You send the messages. The feature `serde` makes them
   serializable.
+- **No membership.** You decide which allocators are in a ring, and bring the list to
+  every process.
 - **No election.** You make sure that at most one allocator is active for a
   resource, and you create a new `Allocator` each time a process becomes the
   active one. See

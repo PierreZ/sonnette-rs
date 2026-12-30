@@ -56,6 +56,13 @@ cargo run -p sonnette --example multi_resource
 Writes that use writes per second and bytes per second at once: what two
 tenants get when the two are shared apart, then together.
 
+```sh
+cargo run -p sonnette --example ring
+```
+
+Six resources on a ring of three allocators, and one allocator that leaves: which
+resources move, and what the machines notice.
+
 ## Build and test
 
 ```sh

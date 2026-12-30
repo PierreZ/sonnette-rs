@@ -1,9 +1,9 @@
 # A ring of allocators
 
 Built: which allocator owns a resource (`Ring`, #72), the client of several
-allocators (`RingClient`, #73), and the simulation of both (#75,
-[simulation.md](simulation.md)). Planned for v0.1: an example in #74. This file is the
-design of all of it.
+allocators (`RingClient`, #73), the simulation of both (#75,
+[simulation.md](simulation.md)), and an example (#74),
+`crates/sonnette/examples/ring.rs`. This file is the design of all of it.
 
 A ring spreads **many resources** over many allocators. It never splits one
 resource: each resource has one owner. One resource with too many clients for one

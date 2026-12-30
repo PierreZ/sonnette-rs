@@ -64,6 +64,8 @@ jobs:
         run: nix develop --command cargo run -p sonnette --example stored_leases
       - name: Example of a tree of allocators
         run: nix develop --command cargo run -p sonnette --example tree
+      - name: Example of a ring of allocators
+        run: nix develop --command cargo run -p sonnette --example ring
       # Threads and a real clock, for a few seconds.
       - name: Example of a service
         run: nix develop --command cargo run -p sonnette --example service
