@@ -10,6 +10,7 @@ use crate::{
     RefreshPolicy, RefreshState, Refusal, Release, Request, ResourceRequest, Response,
     SafeCapacity, Timestamp, TokenBucket, Weights,
 };
+use core::num::NonZeroU64;
 use entry::Entry;
 use std::collections::BTreeMap;
 
@@ -216,6 +217,7 @@ where
                     resource: resource.clone(),
                     wants: entry.wants,
                     has: entry.lease.map(|lease| lease.capacity),
+                    clients: NonZeroU64::MIN,
                 });
             }
         }

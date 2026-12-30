@@ -30,7 +30,7 @@ mod time;
 mod weights;
 
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
-pub use allocator::{Allocator, ResourceStatus};
+pub use allocator::{Allocator, ParentLease, ResourceStatus};
 pub use books::StoredLease;
 pub use client::{Client, ClientConfig, Lease};
 pub use config::{ConfigError, ResourceConfig};

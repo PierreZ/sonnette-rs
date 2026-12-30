@@ -7,6 +7,7 @@ use crate::{
 };
 use core::num::NonZeroU64;
 use group::{Group, GroupClaims, Groups};
+use parent::{ParentLeases, Terms};
 use std::collections::BTreeMap;
 
 /// Splits the capacity of each resource between the clients that ask for it.
@@ -32,6 +33,10 @@ use std::collections::BTreeMap;
 /// unless [`set_group`](Self::set_group) says that several are decided
 /// together.
 ///
+/// The capacity of a resource is in its configuration, or it is a lease from
+/// another allocator, above this one: see
+/// [`set_parent_lease`](Self::set_parent_lease).
+///
 /// Source: Doorman server.go:726-811 and resource.go:27-113; design.md:536-542;
 /// `docs/design/lease-protocol.md`, "What the allocator does with a request";
 /// `docs/design/deviations.md`, D1, D7 and D9.
@@ -55,6 +60,8 @@ where
 struct Resource<C, T, Q: Quantity, I: Timestamp> {
     config: ResourceConfig<Q, I::Duration>,
     books: Books<(T, C), Q, I>,
+    /// Empty unless the capacity comes from a parent.
+    parent: ParentLeases<T, Q, I>,
     /// The last point of learning mode, or `None` if there is none.
     learning_until: Option<I>,
     /// Whether the changes say that learning mode is over.
@@ -99,7 +106,8 @@ pub struct ResourceStatus<Q> {
     /// The number of leases, one per (tenant, client). Doorman
     /// resource.go:179-180; `docs/design/open-questions.md`, OQ-S15.
     pub leases: usize,
-    /// The configured capacity. Doorman resource.go:177-178.
+    /// The configured capacity or, if it comes from a parent, the sum of the
+    /// leases from there that are valid. Doorman resource.go:177-178.
     pub capacity: Q,
     /// Whether the resource is in learning mode. Doorman
     /// resource.go:181-183.
@@ -149,6 +157,9 @@ where
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, I::Duration>) {
         self.advance(now);
         if let Some(known) = self.resources.get_mut(&resource) {
+            if !config.capacity_is_from_parent() {
+                known.parent = ParentLeases::new();
+            }
             known.config = config;
         } else {
             let duration = config.learning_mode_duration();
@@ -165,6 +176,7 @@ where
             let added = Resource {
                 config,
                 books: Books::new(),
+                parent: ParentLeases::new(),
                 learning_until,
                 learned: learning_until.is_none(),
             };
@@ -189,6 +201,10 @@ where
     ///
     /// Without a storage, `SavedResource::default()` is right for a resource that
     /// moves between allocators.
+    ///
+    /// The leases that this allocator has from a parent are not in `saved`. So a
+    /// resource whose capacity comes from there gets no grant until the next
+    /// [`set_parent_lease`](Self::set_parent_lease).
     ///
     /// Source: Doorman server.go:439-456 (a new master); `docs/design/failover.md`,
     /// "Stored leases" and "A resource that moves in a ring";
@@ -228,6 +244,7 @@ where
         let taken = Resource {
             config,
             books,
+            parent: ParentLeases::new(),
             learning_until: (!saved.complete).then(|| now.saturating_add(learning)),
             learned: saved.complete,
         };
@@ -275,6 +292,47 @@ where
         }
     }
 
+    /// Records what the parent granted to this allocator for one tenant. It is
+    /// the capacity of this tenant from now on, for a resource
+    /// [`with_capacity_from_parent`](ResourceConfig::with_capacity_from_parent).
+    /// Returns false, with no change, for any other resource.
+    ///
+    /// When the tenant has a lease already, the new capacity counts at once, and
+    /// the later of the two ends: what was granted under the old lease may last
+    /// until then. If the capacity goes down, what is out stays out until each
+    /// client asks again.
+    ///
+    /// Source: Doorman server.go:277-324 (the answer of the server above);
+    /// `docs/design/tree.md`, "The lease of a node"; `docs/design/deviations.md`,
+    /// D20 and D24.
+    pub fn set_parent_lease(
+        &mut self,
+        now: I,
+        tenant: T,
+        resource: &R,
+        lease: ParentLease<Q, I>,
+    ) -> bool {
+        let now = self.advance(now);
+        let known = self.resources.get_mut(resource);
+        let Some(resource) = known.filter(|it| it.config.capacity_is_from_parent()) else {
+            return false;
+        };
+        resource.parent.clean(now);
+        resource.parent.renew(tenant, lease);
+        true
+    }
+
+    /// The lease that this allocator has from its parent for one tenant, if it is
+    /// valid at `now`.
+    ///
+    /// Source: Doorman resource.go:62-70; `docs/design/tree.md`, "What a node
+    /// asks" (`has`).
+    #[must_use]
+    pub fn parent_lease(&self, now: I, tenant: &T, resource: &R) -> Option<ParentLease<Q, I>> {
+        let resource = self.resources.get(resource)?;
+        resource.parent.get(now.max(self.now), tenant).copied()
+    }
+
     /// Forgets a resource and its leases. Requests for it get no grant. If it
     /// was in a group, it leaves it, and is on its own if it is added again.
     ///
@@ -318,6 +376,10 @@ where
     ///
     /// A resource that is in another group leaves that one. One that is not
     /// configured does not count until it is.
+    ///
+    /// Either all of them have their capacity from a parent, or none has. Then
+    /// one for which the tenant has no lease from there does not count for this
+    /// tenant until it has.
     ///
     /// ```
     /// use sonnette_core::{
@@ -381,13 +443,19 @@ where
     /// tenant count from the first one on. For a resource of the group that
     /// the request does not name, the last known wants count.
     ///
+    /// If the capacity comes from a parent, an entry of a tenant for which there is
+    /// no valid lease from there gets **no grant**, in learning mode too. Its
+    /// wants are recorded for one lease length. With one, a grant never lasts
+    /// longer than what is left of it.
+    ///
     /// The cost of an entry grows with the number of leases of its resource, or
     /// of all the resources of its group.
     ///
     /// Source: Doorman server.go:726-811 (`GetCapacity`) and
     /// resource.go:81-113; `docs/design/lease-protocol.md`, "What the
     /// allocator does with a request"; `docs/design/dimensions.md`, "In the
-    /// allocator".
+    /// allocator"; `docs/design/tree.md`, "The lease of a node";
+    /// `docs/design/deviations.md`, D21.
     pub fn on_request(
         &mut self,
         now: I,
@@ -403,20 +471,25 @@ where
                     member.clean(now, name, &mut self.changes);
                 }
             }
-            let share = group.map(|group| self.group_share(group, &key, request, entry));
+            let share = group.map(|group| self.group_share(now, group, &key, request, entry));
             let Some(resource) = self.resources.get_mut(&entry.resource) else {
                 continue;
             };
             resource.clean(now, &entry.resource, &mut self.changes);
             let changes = &mut self.changes;
-            let capacity = resource.decide(now, &self.weights, key, entry, share, changes);
+            let Some(terms) = resource.terms(now, &entry.tenant) else {
+                resource.wait(now, key, entry, changes);
+                continue;
+            };
+            let capacity = resource.decide(now, &self.weights, &key, entry, terms, share);
+            resource.record(now, key, entry, capacity, terms, changes);
             grants.push(Grant {
                 tenant: entry.tenant.clone(),
                 resource: entry.resource.clone(),
                 capacity,
-                lease_length: resource.config.lease_length(),
-                refresh_interval: resource.config.refresh_interval(),
-                safe_capacity: Some(resource.safe_capacity()),
+                lease_length: terms.lease_length,
+                refresh_interval: terms.refresh_interval,
+                safe_capacity: resource.safe_capacity(now, &entry.tenant),
             });
         }
         Response {
@@ -468,7 +541,11 @@ where
             sum_has: 0,
             sum_wants: 0,
             leases: 0,
-            capacity: resource.config.capacity(),
+            capacity: if resource.config.capacity_is_from_parent() {
+                Q::from_units_saturating(resource.parent.capacity(now))
+            } else {
+                resource.config.capacity()
+            },
             in_learning_mode: resource.is_learning(now),
         };
         for (_, lease) in resource.books.iter() {
@@ -525,50 +602,64 @@ where
     /// The share of `key` for `entry`, when the resources of `group` are
     /// decided together.
     ///
-    /// Source: `docs/design/dimensions.md`, "In the allocator".
+    /// Source: `docs/design/dimensions.md`, "In the allocator";
+    /// `docs/design/tree.md`, "Groups (DRF)"; `docs/design/open-questions.md`,
+    /// OQ-S39 and OQ-S68.
     fn group_share(
         &self,
+        now: I,
         group: &Group<R, Q>,
         key: &(T, C),
         request: &Request<C, T, R, Q>,
         entry: &ResourceRequest<T, R, Q>,
     ) -> Q {
+        let asked = self.resources.get(&entry.resource);
+        let of_tenant = asked.is_some_and(|it| it.config.capacity_is_from_parent());
         let members: Vec<_> = group
             .members
             .iter()
-            .filter_map(|name| Some((name, self.resources.get(name)?)))
+            .filter_map(|name| {
+                let resource = self.resources.get(name)?;
+                let from_parent = resource.config.capacity_is_from_parent();
+                let terms = resource.terms(now, &key.0)?;
+                (from_parent == of_tenant).then_some((name, resource, terms.capacity))
+            })
             .collect();
         let mut claims = GroupClaims::new(key, members.len());
-        for (position, &(name, resource)) in members.iter().enumerate() {
+        for (position, &(name, resource, _)) in members.iter().enumerate() {
             for (other, lease) in resource.books.iter() {
                 if other != key {
-                    claims.add(position, other, lease.wants);
+                    claims.add(position, other, lease.wants, lease.clients);
                 }
             }
-            let wants = if *name == entry.resource {
-                entry.wants
+            let (wants, clients) = if *name == entry.resource {
+                (entry.wants, entry.clients)
             } else {
                 // The last entry is the one that stays in the books.
                 let named = |other: &&ResourceRequest<T, R, Q>| {
                     other.tenant == key.0 && other.resource == *name
                 };
                 let named = request.resources.iter().rev().find(named);
-                let known = || resource.books.get(key).map(|lease| lease.wants);
+                let known = || {
+                    let lease = resource.books.get(key);
+                    lease.map(|lease| (lease.wants, lease.clients))
+                };
                 named
-                    .map(|other| other.wants)
+                    .map(|other| (other.wants, other.clients))
                     .or_else(known)
-                    .unwrap_or(Q::ZERO)
+                    .unwrap_or((Q::ZERO, NonZeroU64::MIN))
             };
-            claims.add(position, key, wants);
+            claims.add(position, key, wants, clients);
         }
-        let capacities: Vec<Q> = members
-            .iter()
-            .map(|(_, resource)| resource.config.capacity())
-            .collect();
-        let shares = claims.shares(&*group.algorithm, &self.weights, &capacities);
+        let capacities: Vec<Q> = members.iter().map(|it| it.2).collect();
+        let shares = if of_tenant {
+            claims.shares_of_tenant(&*group.algorithm, &capacities)
+        } else {
+            claims.shares(&*group.algorithm, &self.weights, &capacities)
+        };
         let position = members
             .iter()
-            .position(|(name, _)| **name == entry.resource);
+            .position(|(name, ..)| **name == entry.resource);
         position.map_or(Q::ZERO, |position| shares[position])
     }
 
@@ -605,6 +696,7 @@ impl<C: Id, T: Id, Q: Quantity, I: Timestamp> Resource<C, T, Q, I> {
     fn clean<R: Id>(&mut self, now: I, name: &R, changes: &mut Changes<C, T, R, Q, I::Duration>) {
         self.books
             .clean(now, |key| changes.record(|| gone(name, key)));
+        self.parent.clean(now);
         if !self.learned && !self.is_learning(now) {
             self.learned = true;
             changes.record(|| LeaseChange::Learned {
@@ -613,43 +705,101 @@ impl<C: Id, T: Id, Q: Quantity, I: Timestamp> Resource<C, T, Q, I> {
         }
     }
 
-    /// Computes the grant of one client and records it. `group_share` is its
-    /// share when the resource is in a group.
+    /// What a grant to `tenant` can be at `now`. `None` if the capacity comes from
+    /// a parent and there is no lease from there: Doorman then has a capacity of
+    /// zero.
+    ///
+    /// Source: Doorman design.md:530; resource.go:62-70;
+    /// `docs/design/deviations.md`, D21.
+    fn terms(&self, now: I, tenant: &T) -> Option<Terms<Q, I::Duration>> {
+        if self.config.capacity_is_from_parent() {
+            Terms::under(&self.config, now, self.parent.get(now, tenant)?)
+        } else {
+            Some(Terms::of_config(&self.config))
+        }
+    }
+
+    /// Computes the grant of one client. `group_share` is its share when the
+    /// resource is in a group.
     ///
     /// Source: Doorman resource.go:100-113 (`Decide`) and algorithm.go:295-302
     /// (`Learn`).
-    fn decide<R: Id>(
-        &mut self,
+    fn decide<R>(
+        &self,
         now: I,
         weights: &impl Weights<T>,
-        key: (T, C),
+        key: &(T, C),
         entry: &ResourceRequest<T, R, Q>,
+        terms: Terms<Q, I::Duration>,
         group_share: Option<Q>,
-        changes: &mut Changes<C, T, R, Q, I::Duration>,
     ) -> Q {
-        let wants = entry.wants;
-        let has = if self.is_learning(now) {
+        let capacity = terms.capacity;
+        if self.is_learning(now) {
             entry.has.unwrap_or(Q::ZERO)
         } else if let Some(share) = group_share {
-            share.min(self.available(&key))
+            share.min(self.available(key, capacity))
         } else if self.config.algorithm().respects_capacity() {
-            let share = self.share(weights, &key, wants);
-            share.min(self.available(&key))
+            let share = self.share(weights, key, entry, capacity);
+            share.min(self.available(key, capacity))
         } else {
             let alone = Claim {
-                wants,
-                weight: NonZeroU64::MIN,
+                wants: entry.wants,
+                weight: entry.clients,
             };
-            let algorithm = self.config.algorithm();
-            algorithm.share(self.config.capacity(), &[alone], 0)
+            self.config.algorithm().share(capacity, &[alone], 0)
+        }
+    }
+
+    /// Records a request that gets no grant: the wants, for the parent, for one
+    /// lease length. If the books have a capacity for the client, that stays with
+    /// its own end, and the wants with it.
+    ///
+    /// Source: `docs/design/tree.md`, "A node without a lease" and "Restarts";
+    /// `docs/design/deviations.md`, D21; `docs/design/open-questions.md`, OQ-S69.
+    fn wait<R: Id>(
+        &mut self,
+        now: I,
+        key: (T, C),
+        entry: &ResourceRequest<T, R, Q>,
+        changes: &mut Changes<C, T, R, Q, I::Duration>,
+    ) {
+        let mut terms = Terms::of_config(&self.config);
+        let has = if self.is_learning(now) {
+            entry.has.unwrap_or(Q::ZERO)
+        } else if let Some(known) = self.books.get(&key).filter(|it| it.has > Q::ZERO) {
+            terms.lease_length = known.expiry.saturating_duration_since(now);
+            known.has
+        } else {
+            Q::ZERO
         };
-        let length = self.config.lease_length();
+        self.record(now, key, entry, has, terms, changes);
+    }
+
+    /// Puts a lease in the books. It never ends before the one that it replaces.
+    ///
+    /// Source: Doorman store.go:153-167 (`Assign`); `docs/design/deviations.md`,
+    /// D24.
+    fn record<R: Id>(
+        &mut self,
+        now: I,
+        key: (T, C),
+        entry: &ResourceRequest<T, R, Q>,
+        has: Q,
+        terms: Terms<Q, I::Duration>,
+        changes: &mut Changes<C, T, R, Q, I::Duration>,
+    ) {
+        // Without a capacity there is nothing that must stay reserved.
+        let old = self.books.get(&key).filter(|old| old.has > Q::ZERO);
+        let end = now.saturating_add(terms.lease_length);
+        let expiry = old.map_or(end, |old| end.max(old.expiry));
+        let length = expiry.saturating_duration_since(now);
+        let length = length.max(terms.lease_length);
         let lease = StoredLease {
             has,
-            wants,
-            clients: NonZeroU64::MIN,
-            expiry: now.saturating_add(length),
-            refresh_interval: self.config.refresh_interval(),
+            wants: entry.wants,
+            clients: entry.clients,
+            expiry,
+            refresh_interval: terms.refresh_interval,
         };
         if self.books.assign(key.clone(), lease, length) {
             changes.record(|| LeaseChange::Set {
@@ -658,38 +808,47 @@ impl<C: Id, T: Id, Q: Quantity, I: Timestamp> Resource<C, T, Q, I> {
                     tenant: key.0,
                     client: key.1,
                     has,
-                    wants,
+                    wants: lease.wants,
                     clients: lease.clients,
                     lease_length: length,
                 },
             });
         }
-        has
     }
 
-    /// The share of `key` if it wants `wants`: the capacity is split between
-    /// the tenants, then the part of its tenant between the tenant's clients.
+    /// The share of `key` for `entry`: `capacity` is split between the tenants,
+    /// then the part of its tenant between the tenant's clients. A capacity from
+    /// a parent is that of the tenant already.
     ///
-    /// Source: `docs/design/algorithms.md`, "Two levels";
-    /// `docs/design/deviations.md`, D7.
-    fn share(&self, weights: &impl Weights<T>, key: &(T, C), wants: Q) -> Q {
+    /// Source: `docs/design/algorithms.md`, "Two levels"; `docs/design/tree.md`,
+    /// "How the capacity is split"; `docs/design/deviations.md`, D7.
+    fn share<R>(
+        &self,
+        weights: &impl Weights<T>,
+        key: &(T, C),
+        entry: &ResourceRequest<T, R, Q>,
+        capacity: Q,
+    ) -> Q {
         let mut claims = Claims::new(key);
         let mut pending = true;
         for (other, lease) in self.books.iter() {
             // The new wants of the requester, at its place in the key order.
             if pending && other >= key {
-                claims.add(key, wants);
+                claims.add(key, entry.wants, entry.clients);
                 pending = false;
             }
             if other != key {
-                claims.add(other, lease.wants);
+                claims.add(other, lease.wants, lease.clients);
             }
         }
         if pending {
-            claims.add(key, wants);
+            claims.add(key, entry.wants, entry.clients);
         }
 
         let algorithm = self.config.algorithm();
+        if self.config.capacity_is_from_parent() {
+            return algorithm.share(capacity, &claims.clients, claims.client);
+        }
         let tenants: Vec<Claim<Q>> = claims
             .tenants
             .iter()
@@ -698,30 +857,43 @@ impl<C: Id, T: Id, Q: Quantity, I: Timestamp> Resource<C, T, Q, I> {
                 weight: weights.weight(tenant),
             })
             .collect();
-        let of_tenant = algorithm.share(self.config.capacity(), &tenants, claims.tenant);
+        let of_tenant = algorithm.share(capacity, &tenants, claims.tenant);
         algorithm.share(of_tenant, &claims.clients, claims.client)
     }
 
-    /// What the clients other than `key` leave of the capacity.
+    /// What the clients other than `key` leave of `capacity`. If it comes from a
+    /// parent, only those of the same tenant use it.
     ///
-    /// Source: Doorman algorithm.go:120, 239; `docs/design/deviations.md`, D8.
-    fn available(&self, key: &(T, C)) -> Q {
-        let own = self.books.get(key).map_or(0, |lease| lease.has.to_units());
-        let others = self.books.sum_has() - u128::from(own);
-        let capacity = u128::from(self.config.capacity().to_units());
+    /// Source: Doorman algorithm.go:120, 239; `docs/design/deviations.md`, D8 and
+    /// D20.
+    fn available(&self, key: &(T, C), capacity: Q) -> Q {
+        let has = |lease: &StoredLease<Q, I>| u128::from(lease.has.to_units());
+        let others = if self.config.capacity_is_from_parent() {
+            let same = |other: &(T, C)| other.0 == key.0 && other != key;
+            let others = self.books.iter().filter(|(other, _)| same(other));
+            others.map(|(_, lease)| has(lease)).sum()
+        } else {
+            self.books.sum_has() - self.books.get(key).map_or(0, has)
+        };
+        let capacity = u128::from(capacity.to_units());
         Q::from_units_saturating(capacity.saturating_sub(others))
     }
 
     /// The configured safe capacity, or an equal part of the capacity for
-    /// each lease. There is at least one: that of the client that asks.
+    /// each client that a lease stands for. There is at least one: the client
+    /// that asks. Under a parent, what the parent says.
     ///
     /// Source: Doorman resource.go:81-96 (`SetSafeCapacity`);
-    /// `docs/design/open-questions.md`, OQ-S15.
-    fn safe_capacity(&self) -> Q {
-        self.config.safe_capacity().unwrap_or_else(|| {
-            let leases = self.books.len() as u128;
-            self.config.capacity().mul_ratio(1, leases)
-        })
+    /// `docs/design/open-questions.md`, OQ-S15; `docs/design/tree.md`, "The safe
+    /// capacity".
+    fn safe_capacity(&self, now: I, tenant: &T) -> Option<Q> {
+        if self.config.capacity_is_from_parent() {
+            return self.parent.get(now, tenant)?.safe_capacity;
+        }
+        Some(self.config.safe_capacity().unwrap_or_else(|| {
+            let clients = self.books.sum_clients();
+            self.config.capacity().mul_ratio(1, clients)
+        }))
     }
 }
 
@@ -750,7 +922,7 @@ impl<'a, C: Id, T: Id, Q: Quantity> Claims<'a, C, T, Q> {
     }
 
     /// Adds the claim of `key`, which comes after all those added before.
-    fn add(&mut self, key: &(T, C), wants: Q) {
+    fn add(&mut self, key: &(T, C), wants: Q, clients: NonZeroU64) {
         let units = u128::from(wants.to_units());
         match self.tenants.last_mut() {
             Some((tenant, sum)) if *tenant == key.0 => *sum += units,
@@ -763,12 +935,14 @@ impl<'a, C: Id, T: Id, Q: Quantity> Claims<'a, C, T, Q> {
             }
             self.clients.push(Claim {
                 wants,
-                weight: NonZeroU64::MIN,
+                weight: clients,
             });
         }
     }
 }
 
 mod group;
+mod parent;
+pub use parent::ParentLease;
 #[cfg(test)]
 mod tests;

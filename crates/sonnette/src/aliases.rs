@@ -65,6 +65,12 @@ pub type ResourceStatus = core::ResourceStatus<u64>;
 /// Source: Doorman doorman.proto:20-26.
 pub type Lease = core::Lease<u64, Nanos>;
 
+/// What the allocator above granted to an [`Allocator`] that has one, for one
+/// (tenant, resource).
+///
+/// Source: Doorman resource.go:62-70; `docs/design/tree.md`.
+pub type ParentLease = core::ParentLease<u64, Nanos>;
+
 /// Refuses work when the machine that does it is full, and tells when some of
 /// the work should move.
 ///
