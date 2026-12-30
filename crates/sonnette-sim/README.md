@@ -28,7 +28,7 @@ On most seeds, some clients also have a machine that can do less than their
 quotas allow, and that refuses work when it is full. Its usage reaches sonnette late,
 and sometimes not at all.
 
-There are five shapes of run:
+There are six shapes of run:
 
 - **Steady**: every resource is in a group or shared by `FairShare`, and each client wants the
   same until the end.
@@ -44,6 +44,8 @@ There are five shapes of run:
   times. The list reaches each process late, and some allocators never hear that
   they are out.
 - **Tree**: as mixed, on a tree of allocators with two or three levels.
+- **Ring and tree**: both at once. The roots of the tree are the allocators of the ring,
+  and a resource moves from one root to another while the nodes below serve it.
 - **Doorman**: the scenario with which Doorman was measured, a tree of 13 allocators
   and 45 clients for half an hour, with or without its failures.
 
@@ -77,11 +79,12 @@ A run goes like this:
 | `expiry` | Without a lease, only the fallback of the configured mode admits work |
 | `limit` | A client admits no more than its limit and one burst |
 | `learning` | Learning mode gives back what clients hold, and lasts as long as configured |
+| `claim` | A client says that it holds what it holds, also to a new owner |
 | `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds. A group is judged as a whole |
 | `answer` | Each piece of work gets the answer that the quotas and the machine have to give, and a refusal takes nothing |
 | `relief` | A machine that limits goes back under its limit in time |
 | `owner` | Only the owner of a resource grants it, and one lease after the lists agree nobody has a lease of another one |
-| `move` | A list that travels fast enough puts nothing out twice, and costs no client its lease |
+| `move` | A list that travels fast enough puts nothing out twice, and costs no client its lease. Below a node there is a little less time |
 | `above` | In a tree, no lease outlives the one above it, and each allocator above counts a lease in use |
 | `shortfall` | A node that got less is back within it when every child has asked, or after one lease |
 

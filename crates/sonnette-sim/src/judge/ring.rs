@@ -1,5 +1,9 @@
 //! O1 and O4: one owner for each resource, and lists that change
 //! (`docs/design/ring.md`, "Two lists at once").
+//!
+//! In a tree the allocators of the ring are the roots, and its clients are the nodes
+//! and the machines that ask them. Those below nodes have no list: for them there is
+//! only the safe case ("With a tree").
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +13,7 @@ use super::{FAST, ONE, SECOND, SLOW, red, slowest};
 use crate::event::{AllocatorId, ClientId, Event, Key, Member, ResourceId, What};
 use crate::ring::RingPlan;
 use crate::script::Move;
+use crate::tree::{ROOT, node_of};
 use crate::workload::Plan;
 
 /// Which list each process has. Without a ring, allocator 0 owns everything.
@@ -130,6 +135,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
     if plan.ring.is_none() {
         return Ok(());
     }
+    let clients = plan.ring_clients();
     let mut lists = Lists::new(plan);
     // The highest version of each process, also before a restart.
     let mut highest: BTreeMap<Member, u64> = BTreeMap::new();
@@ -165,7 +171,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
                 key,
                 seq,
                 ..
-            } => {
+            } if !plan.is_node(allocator) => {
                 let owner = lists.owner_by(Member::Allocator(allocator), key.resource);
                 if owner != Some(allocator) {
                     return red(event, format!("a grant of what {owner:?} owns"));
@@ -182,7 +188,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
                 seq,
                 expires_in,
                 ..
-            } => {
+            } if clients.contains(&key.client) => {
                 let by = granted.get(&(key, seq)).copied();
                 let owner = lists.owner_by(Member::Client(key.client), key.resource);
                 let Some(by) = by.filter(|_| by == owner) else {
@@ -284,22 +290,37 @@ impl Replaced {
 /// harm (`docs/design/ring.md`, "The safe case"). `is_late` is for a new owner
 /// that does not run before it has the list.
 ///
+/// With `nodes` of a tree between a client and the roots, it is the time after which
+/// that one can lose its lease (the same file, "With a tree").
+///
 /// With stored leases the new owner has the resource when it has loaded it. Until
 /// then it answers with no grant, also if it started late.
-pub(crate) fn safe_spread(lease: u64, refresh: u64, is_late: bool, is_stored: bool) -> u64 {
-    let spread = spread(lease, refresh, is_late);
+pub(crate) fn safe_spread(
+    lease: u64,
+    refresh: u64,
+    is_late: bool,
+    is_stored: bool,
+    nodes: u32,
+) -> u64 {
+    let one = spread(lease, refresh, is_late, nodes);
     if is_late && is_stored {
-        spread.min(self::spread(lease, refresh, false))
+        one.min(spread(lease, refresh, false, nodes))
     } else {
-        spread
+        one
     }
 }
 
-fn spread(lease: u64, refresh: u64, is_late: bool) -> u64 {
+fn spread(lease: u64, refresh: u64, is_late: bool, nodes: u32) -> u64 {
     // What a client uses of a lease, less the age of the last one.
     let usable = u128::from(lease) * SLOW / FAST;
     let usable = u64::try_from(usable).expect("shorter than the lease");
     let left = usable.saturating_sub(refresh.max(FLOOR));
+    // It asks once more after the node above it has renewed, before its own lease ends.
+    let below = (0..nodes).fold(0, |below, _| {
+        let longer = u128::from(FLOOR + below) * FAST / SLOW;
+        u64::try_from(longer).expect("a few times the floor")
+    });
+    let left = left.saturating_sub(below);
     let local = if is_late {
         // It fails after the request timeout, and waits longer each time.
         let (mut asked, mut backoff) = (0, SECOND);
@@ -322,6 +343,9 @@ fn spread(lease: u64, refresh: u64, is_late: bool) -> u64 {
     u64::try_from(world).expect("shorter than the lease")
 }
 
+/// How many nodes can be between a machine and the roots, and none.
+const DEPTHS: usize = 3;
+
 /// A resource that moved with one list, in a time in which nothing else
 /// happened to it.
 #[derive(Clone, Copy, Debug)]
@@ -329,33 +353,41 @@ pub(crate) struct Moved {
     pub(crate) resource: ResourceId,
     /// From the first process that had the list to the last one that needed it.
     spread: u64,
-    /// The longest one that is safe.
-    allowed: u64,
+    /// The longest one that is safe: that nothing is out twice, and for the leases of
+    /// those that ask the roots. Then for the leases below one node, and below two.
+    allowed: [u64; DEPTHS],
     /// The new owner did not run when the first process had the list.
     pub(crate) is_late: bool,
     /// The place in the stream at which more than the capacity was out, not
     /// counting shrink windows.
     twice: Option<usize>,
-    /// The one at which a client lost its lease.
-    lost: Option<usize>,
+    /// The one at which a client lost its lease, by the nodes above it.
+    lost: [Option<usize>; DEPTHS],
 }
 
 impl Moved {
+    /// For those that ask the roots.
     pub(crate) fn is_safe(&self) -> bool {
-        self.spread <= self.allowed
+        self.is_safe_below(0)
     }
 
-    pub(crate) fn went_well(&self) -> bool {
-        self.twice.is_none() && self.lost.is_none()
+    /// For those with so many nodes above them.
+    pub(crate) fn is_safe_below(&self, nodes: usize) -> bool {
+        self.spread <= self.allowed[nodes]
+    }
+
+    /// The same.
+    pub(crate) fn went_well(&self, nodes: usize) -> bool {
+        self.twice.is_none() && self.lost[nodes].is_none()
     }
 
     pub(crate) fn is_out_twice(&self) -> bool {
         self.twice.is_some()
     }
 
-    /// The spread in thousandths of the safe one.
-    pub(super) fn permille(&self) -> u64 {
-        self.spread * 1_000 / self.allowed.max(1)
+    /// The spread in thousandths of the safe one, if any is safe.
+    pub(super) fn permille(&self, nodes: usize) -> Option<u64> {
+        (self.spread * 1_000).checked_div(self.allowed[nodes])
     }
 }
 
@@ -363,18 +395,21 @@ impl Moved {
 pub(super) fn safe(events: &[Event], plan: &Plan) -> Result<(), String> {
     for one in moved(events, plan) {
         let why = [
-            (one.twice, "is out twice"),
-            (one.lost, "was lost by a client"),
+            (0, one.twice, "is out twice"),
+            (0, one.lost[0], "was lost by a client"),
+            (1, one.lost[1], "was lost by a client of a node"),
+            (2, one.lost[2], "was lost by a client below two nodes"),
         ];
-        for (place, why) in why {
+        for (nodes, place, why) in why {
             // The storage has one owner at a time, whatever the lists say.
-            let is_promised = one.is_safe() || (plan.storage.is_some() && why == "is out twice");
+            let is_promised =
+                one.is_safe_below(nodes) || (plan.storage.is_some() && why == "is out twice");
             let Some(place) = place.filter(|_| is_promised) else {
                 continue;
             };
             let (resource, spread) = (one.resource, one.spread);
             let why = format!("resource {resource} {why}, and its list took {spread} ns");
-            return red(&events[place], format!("{why} of {}", one.allowed));
+            return red(&events[place], format!("{why} of {}", one.allowed[nodes]));
         }
     }
     Ok(())
@@ -486,7 +521,7 @@ fn one_move(
     events[..first]
         .iter()
         .for_each(|event| _ = lists.follow(event));
-    let mut clients = plan.modes.keys().map(|it| Member::Client(*it));
+    let mut clients = plan.ring_clients().into_iter().map(Member::Client);
     let is_ready = |member| lists.seen.get(&member) == Some(&(version - 1));
     let is_new_ready = is_late || is_ready(Member::Allocator(new));
     if !clients.all(is_ready) || !is_ready(Member::Allocator(old)) || !is_new_ready {
@@ -505,14 +540,18 @@ fn one_move(
 
     let is_stored = plan.storage.is_some();
     let spread = spread_of(&events[first..end], plan, resource, new);
-    let margin = 2 * LATE;
     let (lease, refresh) = (planned.lease_length.0, planned.refresh_interval.0);
-    let (twice, lost) = harm(&events[..end], first, resource);
+    let (twice, lost) = harm(&events[..end], plan, first, resource);
+    let allowed = |nodes: u32| {
+        // For the messages of each level.
+        let margin = 2 * LATE * u64::from(nodes + 1);
+        safe_spread(lease, refresh, is_late, is_stored, nodes).saturating_sub(margin)
+    };
     Some(Moved {
         resource,
         // The end came first: it took longer than that.
         spread: spread?,
-        allowed: safe_spread(lease, refresh, is_late, is_stored).saturating_sub(margin),
+        allowed: [allowed(0), allowed(1), allowed(2)],
         is_late,
         twice,
         lost,
@@ -525,7 +564,8 @@ fn one_move(
 /// Everybody but the old owner needs it: without a client that asks, what it thinks
 /// does not matter.
 fn spread_of(events: &[Event], plan: &Plan, resource: ResourceId, new: AllocatorId) -> Option<u64> {
-    let mut waiting: BTreeSet<_> = plan.modes.keys().map(|it| Member::Client(*it)).collect();
+    let clients = plan.ring_clients().into_iter();
+    let mut waiting: BTreeSet<_> = clients.map(Member::Client).collect();
     waiting.insert(Member::Allocator(new));
     for event in events {
         let ready = match event.what {
@@ -553,11 +593,27 @@ fn spread_of(events: &[Event], plan: &Plan, resource: ResourceId, new: Allocator
 
 /// Where the capacity was out twice, and where a client lost its lease, from
 /// `first` on.
-fn harm(events: &[Event], first: usize, resource: ResourceId) -> (Option<usize>, Option<usize>) {
-    let mut out = Out::new(resource);
-    let (mut twice, mut lost) = (None, None);
+fn harm(
+    events: &[Event],
+    plan: &Plan,
+    first: usize,
+    resource: ResourceId,
+) -> (Option<usize>, [Option<usize>; DEPTHS]) {
+    let mut out = Out::new(resource, plan);
+    let (mut twice, mut lost) = (None, [None; DEPTHS]);
+    // The machines that have used it since before the list. A node lets the lease of
+    // an entry end that nobody below uses.
+    let mut used: BTreeSet<Key> = BTreeSet::new();
     for (place, event) in events.iter().enumerate() {
         out.follow(event);
+        match event.what {
+            What::DemandSeen { key, .. } if place < first && key.resource == resource => {
+                used.insert(key);
+            }
+            What::ReleaseSent { key } | What::LeftSilently { key } => _ = used.remove(&key),
+            What::ClientBooted { client } => used.retain(|key| key.client != client),
+            _ => {}
+        }
         if place < first {
             continue;
         }
@@ -566,15 +622,33 @@ fn harm(events: &[Event], first: usize, resource: ResourceId) -> (Option<usize>,
         }
         if let What::LeaseDropped { key } = event.what
             && key.resource == resource
+            && is_used(plan, &used, key)
         {
-            lost = lost.or(Some(place));
+            let nodes = plan
+                .tree
+                .as_ref()
+                .map_or(0, |it| it.nodes_above(key.client));
+            lost[nodes] = lost[nodes].or(Some(place));
         }
     }
     (twice, lost)
 }
 
-/// What is out of a resource, without the shrink windows (I3).
-struct Out {
+/// Whether the lease of a machine is one of `used`, or that of a node has one of them
+/// below it.
+fn is_used(plan: &Plan, used: &BTreeSet<Key>, key: Key) -> bool {
+    match (node_of(key.client), &plan.tree) {
+        (Some(node), Some(tree)) => used
+            .iter()
+            .any(|it| it.tenant == key.tenant && tree.is_below(it.client, node)),
+        _ => used.contains(&key),
+    }
+}
+
+/// What is out of a resource, without the shrink windows (I3). In a tree: what the
+/// roots have given out, and T1 and T2 are about the rest.
+struct Out<'a> {
+    plan: &'a Plan,
     resource: ResourceId,
     capacity: Option<u64>,
     held: BTreeMap<Key, u64>,
@@ -587,9 +661,10 @@ struct Out {
     stored: Stored,
 }
 
-impl Out {
-    fn new(resource: ResourceId) -> Self {
+impl<'a> Out<'a> {
+    fn new(resource: ResourceId, plan: &'a Plan) -> Self {
         Self {
+            plan,
             resource,
             capacity: None,
             held: BTreeMap::new(),
@@ -617,8 +692,13 @@ impl Out {
                 self.loading.insert(key, capacity);
             }
             What::ResourceConfigured {
-                resource, capacity, ..
-            } if resource == self.resource => self.capacity = Some(capacity),
+                allocator,
+                resource,
+                capacity,
+                ..
+            } if resource == self.resource && !self.plan.is_node(allocator) => {
+                self.capacity = Some(capacity);
+            }
             What::ClientBooted { client } => self.held.retain(|key, _| key.client != client),
             What::Granted {
                 allocator,
@@ -627,6 +707,7 @@ impl Out {
                 learning,
                 ..
             } if key.resource == self.resource
+                && !self.plan.is_node(allocator)
                 && !self.stored.is_replaced(allocator, self.resource) =>
             {
                 let before = self.decided.get(&key).copied();
@@ -636,7 +717,9 @@ impl Out {
                 };
                 self.decided.insert(key, decided);
             }
-            What::ResponseApplied { key, capacity, .. } if key.resource == self.resource => {
+            What::ResponseApplied { key, capacity, .. }
+                if key.resource == self.resource && self.is_asked_by(key.client) =>
+            {
                 self.held.insert(key, capacity);
             }
             What::LeaseDropped { key } | What::ReleaseSent { key } | What::LeftSilently { key } => {
@@ -644,6 +727,12 @@ impl Out {
             }
             _ => {}
         }
+    }
+
+    /// Whether this one asks a root.
+    fn is_asked_by(&self, client: ClientId) -> bool {
+        let tree = self.plan.tree.as_ref();
+        tree.is_none_or(|tree| tree.server_of(client) == Some(ROOT))
     }
 
     fn sum(&self) -> u128 {

@@ -11,7 +11,7 @@ use crate::event::{
     AllocatorId, Claim, ClientId, HEALED, LONG_SPLIT, NODE_CUT, Registry, SPLIT, What,
 };
 use crate::judge::slowest;
-use crate::tree::TreePlan;
+use crate::tree::{ROOT, TreePlan};
 use crate::workload::Plan;
 use crate::{allocator, client};
 
@@ -103,7 +103,8 @@ impl FaultInjector for Splits {
 }
 
 /// The machines of those that talk to `allocator` in a tree: on half of the calls
-/// only its parent, if it has one, and else all that is directly below.
+/// only its parent, if it has one, and else all that is directly below. On a ring the
+/// parent is one of the roots.
 fn tree_neighbours(
     ctx: &FaultContext,
     tree: &TreePlan,
@@ -116,11 +117,18 @@ fn tree_neighbours(
         let place = usize::try_from(id).expect("a few allocators");
         allocators[place].clone()
     };
-    if let Some(parent) = tree.parents.get(&id)
+    if let Some(&parent) = tree.parents.get(&id)
         && ctx.random().random_bool(0.5)
     {
-        return vec![address(*parent)];
+        let all = 0..allocators.len() as AllocatorId;
+        let roots: Vec<_> = all.filter(|it| !tree.is_node(*it)).collect();
+        return vec![address(if parent == ROOT {
+            roots[ctx.random().random_range(0..roots.len())]
+        } else {
+            parent
+        })];
     }
+    let id = if tree.is_node(id) { id } else { ROOT };
     let machines = ctx.ips_in_group(client::GROUP);
     let own = (0..).zip(machines);
     let own = own.filter(|(client, _)| tree.server_of(*client) == Some(id));

@@ -29,7 +29,8 @@ it, and never make a judge less strict to pass.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
   (`judge::ALL`), and the numbers of the report (`Measures`).
   `src/judge/ring.rs` has those of a ring, and which list each process has.
-  `src/judge/tree.rs` has those of a tree. `src/judge/stored.rs` follows what the
+  `src/judge/tree.rs` has those of a tree, and `src/judge/claim.rs` what a client
+  says that it holds. `src/judge/stored.rs` follows what the
   storage can have, for all of them.
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
 - `src/script.rs`: the moves that change a run, and how a seed mixes them. A new
@@ -39,12 +40,13 @@ it, and never make a judge less strict to pass.
 - `src/moves.rs`: finds in the stream what a run did. `must_reach` in `src/lib.rs`
   has what a campaign must reach at each level.
 - `src/system.rs`: the processes, and a campaign with its report.
-- `tests/steady.rs`, `tests/mixed.rs`, `tests/ring.rs`, `tests/tree.rs` and `tests/faults.rs`: the
+- `tests/steady.rs`, `tests/mixed.rs`, `tests/ring.rs`, `tests/tree.rs`, `tests/ring_tree.rs` and `tests/faults.rs`: the
   campaigns that CI runs.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
   A new rule needs one that is accepted and one that is refused.
   `tests/ring_judges.rs` has those of a ring, and its moves. `tests/tree_judges.rs`
   has those of a tree, with its oracle, and `tests/stored_judges.rs` those of stored leases.
+  `tests/ring_tree_judges.rs` has those that need a ring and a tree.
 - `tests/storage.rs`: a storage that is broken on purpose.
 - `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and

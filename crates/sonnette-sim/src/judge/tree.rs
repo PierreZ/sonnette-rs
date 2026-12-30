@@ -32,6 +32,7 @@ pub(super) fn above(events: &[Event], plan: &Plan) -> Result<(), String> {
         held: BTreeMap::new(),
         booked: BTreeSet::new(),
         booted: BTreeMap::new(),
+        given_up: BTreeMap::new(),
     };
     for event in events {
         resources.follow(event, plan)?;
@@ -51,6 +52,8 @@ struct Above<'a> {
     /// from its books (OQ-S27), so those that were released stay here.
     booked: BTreeSet<(AllocatorId, Key)>,
     booted: BTreeMap<AllocatorId, u64>,
+    /// When each root last gave up a resource, on a ring. As a restart.
+    given_up: BTreeMap<(AllocatorId, ResourceId), u64>,
 }
 
 impl Above<'_> {
@@ -59,6 +62,14 @@ impl Above<'_> {
             What::AllocatorBooted { allocator } => {
                 self.booted.insert(allocator, event.at);
                 self.booked.retain(|(it, _)| *it != allocator);
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => {
+                let place = (allocator, resource);
+                self.given_up.insert(place, event.at);
+                self.booked.retain(|(by, key)| (*by, key.resource) != place);
             }
             What::ClientBooted { client } => {
                 self.own.retain(|key, _| key.client != client);
@@ -101,7 +112,7 @@ impl Above<'_> {
                 ..
             } => {
                 self.booked.insert((allocator, key));
-                if allocator == ROOT {
+                if !self.tree.is_node(allocator) {
                     return Ok(());
                 }
                 let own = self.own.get(&own_entry(allocator, key));
@@ -159,23 +170,27 @@ impl Above<'_> {
         let Some(granted) = self.held.get(&key) else {
             return red(event, "work on a lease that the client does not hold");
         };
-        let (mut key, mut since) = (key, granted.at);
-        for server in self.tree.above(key.client) {
-            if self.booted.get(&server).is_some_and(|at| *at > since) {
+        // Who granted it is the one that counts it, also when another root owns it now.
+        let (mut key, mut lease) = (key, *granted);
+        for place in self.tree.above(key.client) {
+            let (server, since) = (lease.by, lease.at);
+            let booted = self.booted.get(&server);
+            let given_up = self.given_up.get(&(server, key.resource));
+            if booted.max(given_up).is_some_and(|at| *at > since) {
                 return Ok(());
             }
             if !self.booked.contains(&(server, key)) {
                 let why = format!("allocator {server} does not count the lease of {key:?}");
                 return red(event, why);
             }
-            if server == ROOT {
+            if place == ROOT {
                 return Ok(());
             }
             key = own_entry(server, key);
             let Some(own) = self.own.get(&key) else {
                 return red(event, format!("{key:?} has no lease any more"));
             };
-            since = own.last.at;
+            lease = own.last;
         }
         Ok(())
     }
@@ -300,20 +315,33 @@ impl<'a> Shortfalls<'a> {
                 }
             }
             What::ResourceConfigured {
-                allocator: ROOT,
+                allocator,
                 resource,
                 capacity,
                 ..
-            } => {
+            } if !self.tree.is_node(allocator) => {
                 let largest = self.capacities.entry(resource).or_default();
                 *largest = capacity.max(*largest);
             }
             What::ClaimForged { key, .. } => {
                 self.forged.insert(key.resource, event.at);
             }
-            What::Freed { allocator, key, .. } => {
+            What::Freed {
+                allocator,
+                key,
+                books,
+                ..
+            } => {
                 self.books.remove(&(allocator, key));
                 self.decided.remove(&(allocator, key));
+                // A node that was frozen frees several at once, in as many events.
+                let same = self.books.iter();
+                let same =
+                    same.filter(|((by, it), _)| (*by, it.resource) == (allocator, key.resource));
+                let left: u128 = same.map(|(_, has)| u128::from(*has)).sum();
+                if left > books {
+                    return Ok(());
+                }
                 return self.look(event, plan, allocator, key);
             }
             What::Granted {
@@ -379,7 +407,7 @@ impl<'a> Shortfalls<'a> {
             return Ok(());
         };
         let respects_capacity = planned.is_some_and(|it| Rule::respects_capacity(it.rule));
-        if node == ROOT || !respects_capacity {
+        if !self.tree.is_node(node) || !respects_capacity {
             return Ok(());
         }
         let now = self.clocks.get(&as_client(node)).copied().unwrap_or(0);

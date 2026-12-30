@@ -470,6 +470,31 @@ fn a_shortfall_ends_with_the_leases() {
 }
 
 /// I7 in a tree.
+/// A node that was frozen frees all that has expired at one instant, in one event each.
+#[test]
+fn a_node_frees_several_leases_at_once() {
+    let mut history = cut();
+    // None of the machines asks again, and the node wakes up late.
+    history.change(CUT + 1, |_| false);
+    let freed = |client, books| What::Freed {
+        allocator: 1,
+        key: key(client),
+        released: false,
+        books,
+    };
+    let now = (CUT + LEASE + 10) * SECOND;
+    let clock = What::Clock { client: 1_001, now };
+    history.at(CUT + LEASE + 10, clock);
+    let mut wrong = history.clone();
+    history
+        .at(CUT + LEASE + 10, freed(0, 0))
+        .at(CUT + LEASE + 10, freed(1, 0));
+    history.accepted_by("shortfall");
+    // It keeps the other one.
+    wrong.at(CUT + LEASE + 10, freed(0, 50));
+    wrong.refused_by("shortfall", "one lease after the cut");
+}
+
 #[test]
 fn the_machines_of_a_tenant_share_what_a_flat_allocator_gives_it() {
     let shares = |first: u64, second: u64| {
