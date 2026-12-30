@@ -1,8 +1,8 @@
 # Several allocators
 
 Planned for v0.1, not built yet: the ring in issues #71 to #75, the tree in
-#76 to #80, both together in #81. This file records what the sources
-describe. The detailed designs come first, in #71 and #76.
+#76 to #80, both together in #81. This file compares them. The design of the
+tree is in [tree.md](tree.md); the one of the ring comes in #71.
 
 One allocator handles every client of its resources. Doorman plans for
 about 8,000 clients per server at one request per client every 8 s
@@ -18,31 +18,15 @@ Clients talk to a leaf allocator. A leaf gets its own capacity from a
 parent, with the same kind of lease, and so on down to the root, which
 gets its capacity from the configuration (design.md:96-108).
 
-- A non-root allocator is a client of its parent. It asks for the sum of
-  the wants of its clients and says how many clients it speaks for
-  (server.go:228-256; doorman.proto:73-83).
-- The parent counts it as that many "subclients", so a leaf with many
-  clients gets a larger equal share (algorithm.go:112-126).
-- **A child never grants a lease that lasts longer than its own**
-  (design.md:512, 622). So when the child's lease expires, every lease
-  below it has expired too.
-- A child whose lease from the parent expired has a capacity of zero
-  (resource.go:62-70; design.md:530).
-- The refresh interval is halved at each level up the tree, so that changes
-  travel fast enough (design.md:623, 681-715).
-- The price is **shortfall**: a parent can give a child less than the child
-  has already handed out. For up to one refresh interval the tree has more
-  capacity out than it has. Doorman's simulation of a three-level tree saw
-  a worst case of 106.05 % of the capacity (design.md:789-805).
+The whole design is in [tree.md](tree.md). In short:
 
-The Go code implements two levels with one priority band and leaves parts
-open (server.go:245 and 248 are `TODO`s).
-
-What it needs from sonnette-core: an allocator whose capacity is itself a
-lease (it can shrink or expire), a weight per claim, and a lease length
-that is capped by the allocator's own lease. The first two exist in v0.1
-(a capacity can change at any time; weights). The third is a small
-addition.
+- A node asks its parent for the sum of the wants of its clients, per tenant,
+  and says how many clients it speaks for.
+- **A node never grants a lease that lasts longer than its own**
+  (design.md:512, 622).
+- The refresh interval halves at each level away from the root (design.md:623).
+- The price is slower convergence, and **shortfall**: a parent can give a node
+  less than it has already handed out (design.md:793).
 
 ## Option B: a ring of allocators (DynamoDB)
 
@@ -75,12 +59,8 @@ Both are built in the library, at Pierre's request of 2026-12-30.
 
 ## What the code already has
 
-- `Allocator` takes a time and a capacity per resource from outside, so a
-  "child" mode can feed it the capacity of a lease.
-- A claim has a weight, which is what a child needs to count for many
-  clients.
-- Grants carry durations, so a child can cap them by what is left of its
-  own lease.
+- For the tree: a capacity that can change at any time, a weight per claim, and
+  grants that carry durations.
 - Learning mode is per resource and starts when the `Allocator` value is
   created; a later change can start it per resource when a ring moves a
   resource.
