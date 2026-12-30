@@ -23,7 +23,8 @@
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
 <li><b>Several resources at once.</b> Writes and bytes used by the same work can be shared together, with Dominant Resource Fairness.</li>
 <li><b>Safe machines.</b> A machine that gets full admits less, shares it fairly, and tells your balancer which tenants are the heaviest.</li>
-<li><b>Built for failures.</b> A lease that is not renewed ends by itself. A client without a lease falls back to what you chose.</li>
+<li><b>Built for failures.</b> A lease that is not renewed ends by itself. A client without a lease falls back to what you chose. A restarted allocator learns the leases from its clients, or loads them from your storage.</li>
+<li><b>Made to grow.</b> Use one allocator, a hash ring of them, or a tree.</li>
 <li><b>No IO.</b> No network, thread, clock or async runtime. You pass the time and the messages in, and you get values back.</li>
 </ul>
 
@@ -35,7 +36,6 @@
 <h2>Install</h2>
 <pre><code>cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre>
 <p class="soft">Work in progress: sonnette is not on crates.io yet. It needs Rust 1.101 or later.</p>
-<p class="soft">Planned for the first version, and not built yet: several allocators, as a hash ring or as a tree.</p>
 
 <h2 id="start">Quick start</h2>
 <pre><code class="rust">use sonnette::prelude::*;
@@ -104,6 +104,16 @@ if machine.should_rebalance() {
 }</code></pre>
 <p>A refusal says why, so the caller knows if the tenant should slow down or if another machine could do the work. A machine at its limit admits half of what it did, shared fairly between the tenants. The report names the heaviest tenants, for your balancer. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/machine_limit.rs">machine_limit</a> is a full example, and <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/machine-limit.md">the design</a> says what to measure and how often.</p>
 
+<h2 id="grow">When one allocator is not enough</h2>
+<ul>
+<li><b>A hash ring</b> spreads many resources over several allocators, as in <a href="papers/dynamodb.html#why">DynamoDB</a>. Each resource has one owner. <a href="api/sonnette/struct.Ring.html"><code>Ring</code></a> finds it, and a <a href="api/sonnette/type.RingClient.html"><code>RingClient</code></a> asks the right allocator, also when a resource moves. You give the list of allocators. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/ring.md">Design</a></li>
+<li><b>A tree</b> spreads one resource with too many clients for one allocator, as in <a href="papers/doorman.html#tree">Doorman</a>. A <a href="api/sonnette/type.Node.html"><code>Node</code></a> gets its capacity as a lease from the allocator above it. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md">Design</a></li>
+</ul>
+<p class="soft">Both are new: their examples and simulations are still to come, and using them together is not built yet.</p>
+
+<h2 id="storage">Leases that survive a restart</h2>
+<p>An allocator keeps its state in memory. After a restart it learns the leases from its clients, and a new client gets nothing for one lease length. If that is too long, implement <a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a> for your database and use a <a href="api/sonnette/struct.StoredAllocator.html"><code>StoredAllocator</code></a>: it saves what changed before it answers. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/stored_leases.rs">stored_leases</a> shows a restart with and without it.</p>
+
 <h2>How it works</h2>
 <ol>
 <li>A client says how much it <b>wants</b> of each resource, and how much it <b>has</b>.</li>
@@ -121,7 +131,7 @@ if machine.should_rebalance() {
 <tr><td><a href="api/sonnette/trait.FallbackPolicy.html"><code>FallbackPolicy</code></a></td><td>What a client does without a lease</td><td><code>SafeCapacity</code> (default), <code>Pessimistic</code>, <code>Optimistic</code></td></tr>
 <tr><td><a href="api/sonnette/trait.RefreshPolicy.html"><code>RefreshPolicy</code></a></td><td>When a client asks again</td><td><code>DoormanRefresh</code></td></tr>
 <tr><td><a href="api/sonnette/trait.LocalLimiter.html"><code>LocalLimiter</code></a></td><td>How a client enforces its rate</td><td><code>TokenBucket</code></td></tr>
-<tr><td><a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a></td><td>Where leases are saved, to survive a restart</td><td>None: memory only</td></tr>
+<tr><td><a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a></td><td>Where leases are saved, to survive a restart</td><td>Optional. <code>MemoryStorage</code>, for tests and examples</td></tr>
 <tr><td><a href="api/sonnette/trait.Quantity.html"><code>Quantity</code></a>, <a href="api/sonnette/trait.Timestamp.html"><code>Timestamp</code></a></td><td>What a capacity and a time are</td><td><code>u64</code>, <code>Nanos</code></td></tr>
 </tbody></table></div>
 
