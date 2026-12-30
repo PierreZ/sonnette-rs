@@ -481,6 +481,14 @@ where
         Some(status)
     }
 
+    /// Whether this resource is configured, so that a request for it gets a grant.
+    ///
+    /// Source: Doorman server.go:726-811 (`GetCapacity`);
+    /// `docs/design/deviations.md`, D9.
+    pub fn has_resource(&self, resource: &R) -> bool {
+        self.resources.contains_key(resource)
+    }
+
     /// The configured resources, in order.
     ///
     /// Source: Doorman server.go:930-945 (`Status`, which lists them);

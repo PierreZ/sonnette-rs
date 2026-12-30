@@ -326,7 +326,7 @@ where
     ///
     /// Source: `docs/design/failover.md`, "How a resource starts".
     pub fn is_served(&self, resource: &R) -> bool {
-        self.allocator.resources().any(|it| it == resource)
+        self.allocator.has_resource(resource)
     }
 
     /// Loads one resource, with all its group, and returns whether it is served now.
@@ -573,15 +573,13 @@ where
     async fn save(&mut self, answered: BTreeSet<R>) -> Result<(), S::Error> {
         loop {
             // A lost resource has no term any more, so each turn has fewer.
-            let owned = self.terms.iter().filter(|(resource, _)| {
-                answered.contains(resource) || self.unsaved.contains_key(resource)
+            let named: BTreeSet<&R> = answered.iter().chain(self.unsaved.keys()).collect();
+            let owned = named.into_iter().filter_map(|resource| {
+                let term = self.terms.get(resource)?.term;
+                let resource = resource.clone();
+                Some(Owned { resource, term })
             });
-            let owned: Vec<Owned<R>> = owned
-                .map(|(resource, held)| Owned {
-                    resource: resource.clone(),
-                    term: held.term,
-                })
-                .collect();
+            let owned: Vec<Owned<R>> = owned.collect();
             if owned.is_empty() {
                 return Ok(());
             }
@@ -593,10 +591,12 @@ where
             // future is dropped here.
             match self.storage.save(&owned, &changes).await? {
                 Saved::Done => {
-                    self.unsaved.clear();
-                    // The storage knows now what was removed.
-                    let served: BTreeSet<&R> = self.allocator.resources().collect();
-                    self.terms.retain(|resource, _| served.contains(resource));
+                    for resource in std::mem::take(&mut self.unsaved).into_keys() {
+                        // The storage knows now that it was removed.
+                        if !self.is_served(&resource) {
+                            self.terms.remove(&resource);
+                        }
+                    }
                     return Ok(());
                 }
                 Saved::AnswerAnyway => return Ok(()),

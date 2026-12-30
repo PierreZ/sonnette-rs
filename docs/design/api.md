@@ -321,6 +321,7 @@ impl Allocator {
     /// cleans the resources it touches.
     pub fn on_tick(&mut self, now: I);
     pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus<Q>>;
+    pub fn has_resource(&self, resource: &R) -> bool;
     /// The configured resources, in order.
     pub fn resources(&self) -> impl Iterator<Item = &R>;
     /// The leases that `status` sums, in key order: who holds what.
