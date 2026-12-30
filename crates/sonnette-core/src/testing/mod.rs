@@ -7,8 +7,10 @@
 //!
 //! Source: `docs/design/api.md`, "Conformance suites".
 
+mod algorithm;
 mod quantity;
 mod timestamp;
 
+pub use algorithm::algorithm;
 pub use quantity::quantity;
 pub use timestamp::timestamp;
