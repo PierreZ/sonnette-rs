@@ -1,7 +1,8 @@
 # Several allocators
 
-Not in v0.1. This file records what the sources describe, so that v0.1
-does not close the door.
+Planned for v0.1, not built yet: the ring in issues #71 to #75, the tree in
+#76 to #80, both together in #81. This file records what the sources
+describe. The detailed designs come first, in #71 and #76.
 
 One allocator handles every client of its resources. Doorman plans for
 about 8,000 clients per server at one request per client every 8 s
@@ -55,10 +56,10 @@ tables spreads over many servers. That reading is **not confirmed** by the
 text.
 
 Under that reading a ring does not split one resource between servers. It
-decides which allocator owns which resource. That needs nothing from
-sonnette-core: the program hashes the resource to an allocator and sends
-the request there. When a resource moves to another server, the new owner
-starts with no state for it and must go through learning mode
+decides which allocator owns which resource. The program knows the list of
+allocators and carries the requests; the library says who owns a resource,
+and moves it when the list changes. When a resource moves to another server,
+the new owner starts with no state for it and must go through learning mode
 ([failover.md](failover.md)).
 
 ## The choice (OQ-S11)
@@ -67,16 +68,15 @@ They solve different problems, and they combine.
 
 | Need | Answer |
 |---|---|
-| Many resources, each with a number of clients that one allocator can handle | A ring, built by the program outside the library |
-| One resource with more clients than one allocator can handle, or clients in several regions | A tree, built in the library |
+| Many resources, each with a number of clients that one allocator can handle | A ring |
+| One resource with more clients than one allocator can handle, or clients in several regions | A tree |
 
-v0.1 has one allocator. A ring can be built on v0.1 as it is. The tree
-comes later and is the only one of the two that changes the library.
+Both are built in the library, at Pierre's request of 2026-12-30.
 
-## What v0.1 keeps open
+## What the code already has
 
 - `Allocator` takes a time and a capacity per resource from outside, so a
-  later "child" mode can feed it the capacity of a lease.
+  "child" mode can feed it the capacity of a lease.
 - A claim has a weight, which is what a child needs to count for many
   clients.
 - Grants carry durations, so a child can cap them by what is left of its

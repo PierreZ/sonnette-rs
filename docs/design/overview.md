@@ -95,13 +95,14 @@ one version (OQ-P2).
 - Several resources in one request, each one allocated independently, or
   together as a group with Dominant Resource Fairness
   ([dimensions.md](dimensions.md)).
+- Several allocators, as a ring or as a tree
+  ([hierarchy.md](hierarchy.md)). Planned, not built yet.
 - The simulation with its judges and its oracle.
 
 ## Out of scope for v0.1
 
 | Not in v0.1 | Where it is described |
 |---|---|
-| A tree of allocators, or a ring of them | [hierarchy.md](hierarchy.md) |
 | Electing the active allocator, and telling clients where it is (design.md:293-330, 426-437) | [failover.md](failover.md): the program that embeds sonnette does this |
 | A wire format and a transport | The requests and grants are plain Rust types. `serde` is an optional feature |
 | A persistent lease store | The `LeaseStore` trait leaves room for one ([api.md](api.md)) |

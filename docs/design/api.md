@@ -448,4 +448,3 @@ The traits leave room for these, and none is in v0.1:
   "done" call beside `try_acquire`.
 - An estimator of `wants` from observed demand
   (adaptive_ratelimiter.go:129-156).
-- Allocators in a tree: [hierarchy.md](hierarchy.md).
