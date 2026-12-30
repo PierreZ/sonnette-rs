@@ -12,27 +12,13 @@
 <body>
 <nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
 <nav class="sub" aria-label="Papers"><a href="index.html">Overview</a><a href="dynamo.html">Dynamo</a><a href="dynamodb.html" aria-current="page">DynamoDB</a><a href="doorman.html">Doorman</a><a href="sonnette.html">sonnette</a></nav>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
-<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker>
-</defs></svg>
 <main>
 <h1>DynamoDB: one limit for the whole table</h1>
 <p>The DynamoDB paper of 2022 tells how limits per partition failed over the years, and how global admission control (GAC) replaced them.</p>
 <section id="partitions">
 <h2>DynamoDB first cut the capacity of a table evenly between its partitions</h2>
 <div class="cols">
-<div class="fig"><svg viewBox="0 0 720 380" role="img" aria-label="3200 units is 4 partitions of 800, 3600 is 4 of 900, 6000 is 8 of 750">
-<text class="h" x="0" y="24">Table with 3200 write units: 4 partitions of 800</text>
-<g class="fa"><rect x="0" y="38" width="94" height="66"/><rect x="98" y="38" width="94" height="66"/><rect x="196" y="38" width="94" height="66"/><rect x="294" y="38" width="94" height="66"/></g>
-<text class="w m" x="47" y="77">800</text><text class="w m" x="145" y="77">800</text><text class="w m" x="243" y="77">800</text><text class="w m" x="341" y="77">800</text>
-<text class="h" x="0" y="150">Raised to 3600: still 4 partitions, now 900 each</text>
-<g class="fa"><rect x="0" y="164" width="106" height="66"/><rect x="110" y="164" width="106" height="66"/><rect x="220" y="164" width="106" height="66"/><rect x="330" y="164" width="106" height="66"/></g>
-<text class="w m" x="53" y="203">900</text><text class="w m" x="163" y="203">900</text><text class="w m" x="273" y="203">900</text><text class="w m" x="383" y="203">900</text>
-<text class="h" x="0" y="276">Raised to 6000: each one splits, 8 partitions of 750</text>
-<g class="fa"><rect x="0" y="290" width="86" height="66"/><rect x="90" y="290" width="86" height="66"/><rect x="180" y="290" width="86" height="66"/><rect x="270" y="290" width="86" height="66"/><rect x="360" y="290" width="86" height="66"/><rect x="450" y="290" width="86" height="66"/><rect x="540" y="290" width="86" height="66"/><rect x="630" y="290" width="86" height="66"/></g>
-<g><text class="w m" x="43" y="329">750</text><text class="w m" x="133" y="329">750</text><text class="w m" x="223" y="329">750</text><text class="w m" x="313" y="329">750</text><text class="w m" x="403" y="329">750</text><text class="w m" x="493" y="329">750</text><text class="w m" x="583" y="329">750</text><text class="w m" x="673" y="329">750</text></g>
-</svg></div>
+<div class="live" id="parts"></div>
 <div>
 <p>A customer buys a throughput for a <b>table</b>. One write unit is one write per second of an item up to 1 KB.</p>
 <p>The table lives in <b>partitions</b>, on many storage nodes. One partition may do at most 1000 write units in this example.</p>
@@ -45,22 +31,10 @@
 <h2>Real load is not even, so customers were throttled below what they paid for</h2>
 <div class="cols" style="align-items:start">
 <div><h3>Hot partition</h3>
-<div class="fig"><svg viewBox="0 0 540 270" role="img" aria-label="Partition 1 receives 1000 with a limit of 800, so 200 are refused. The three others receive 100 each">
-<g class="zn"><rect x="0" y="70" width="120" height="160"/><rect x="140" y="70" width="120" height="160"/><rect x="280" y="70" width="120" height="160"/><rect x="420" y="70" width="120" height="160"/></g>
-<g class="fa"><rect x="0" y="70" width="120" height="160"/><rect x="140" y="210" width="120" height="20"/><rect x="280" y="210" width="120" height="20"/><rect x="420" y="210" width="120" height="20"/></g>
-<rect class="bad" x="1" y="30" width="118" height="39"/><text class="tr h m" x="60" y="56">200 refused</text><path class="ln" d="M0 70H540"/><text class="s e" x="540" y="60">limit 800 each</text>
-<text class="w m" x="60" y="155">800</text><text class="m" x="200" y="200">100</text><text class="m" x="340" y="200">100</text><text class="m" x="480" y="200">100</text>
-<text class="s m" x="60" y="256">P1</text><text class="s m" x="200" y="256">P2</text><text class="s m" x="340" y="256">P3</text><text class="s m" x="480" y="256">P4</text>
-</svg></div>
-<p>The table uses 1300 of its 3200 units. P1 still refuses writes, because popular keys live there.</p></div>
+<div class="live" id="uneven"></div>
+</div>
 <div><h3>Throughput dilution</h3>
-<div class="fig"><svg viewBox="0 0 540 270" role="img" aria-label="A partition with a limit of 800 receiving 700 splits in two of 400. The half with the popular key refuses 300">
-<rect class="zn" x="0" y="70" width="160" height="160"/><rect class="fa" x="0" y="90" width="160" height="140"/><text class="w m" x="80" y="165">700</text><text class="s" x="0" y="60">limit 800</text>
-<path class="ln" marker-end="url(#ar)" d="M176 150H236"/><text class="s m" x="206" y="136">split</text>
-<rect class="fa" x="255" y="150" width="130" height="80"/><rect class="bad" x="256" y="90" width="128" height="59"/><text class="w m" x="320" y="196">400</text><text class="tr h m" x="320" y="125">300 refused</text>
-<rect class="zn" x="410" y="150" width="130" height="80"/><text class="m" x="475" y="196">0</text><text class="s" x="410" y="140">limit 400 each</text>
-<text class="s m" x="80" y="256">P1</text><text class="s m" x="320" y="256">P1a, popular key</text><text class="s m" x="475" y="256">P1b</text>
-</svg></div>
+<div class="live" id="dilute"></div>
 <p>A partition that grows too big is split in two, and each half gets half of the limit. The popular key did not get colder.</p></div>
 </div>
 <p class="key">Customers answered by buying more than they needed, only to avoid throttling.</p>
@@ -69,37 +43,18 @@
 <section id="bursting">
 <h2>First repair: let a partition spend what it saved in the last five minutes</h2>
 <div class="cols">
-<div class="fig"><svg viewBox="0 0 720 370" role="img" aria-label="Decision for a request: allocated bucket first, then burst bucket, and the node bucket">
-<text class="h m" x="130" y="24">Request</text><path class="ln" marker-end="url(#ar)" d="M130 34V62"/>
-<rect class="bx" x="10" y="66" width="240" height="84"/><text class="h m" x="130" y="102">Allocated bucket</text><text class="s m" x="130" y="128">share of this partition</text>
-<path class="lm" marker-end="url(#am)" d="M250 108H556"/><text x="270" y="98">has tokens</text>
-<path class="ln" marker-end="url(#ar)" d="M130 150V196"/><text class="s" x="142" y="180">empty</text>
-<rect class="bx" x="10" y="200" width="240" height="84"/><text class="h m" x="130" y="236">Burst bucket</text><text class="s m" x="130" y="262">unused, up to 300 s</text>
-<path class="lm" marker-end="url(#am)" d="M250 242H306"/>
-<rect class="bx" x="310" y="200" width="190" height="84"/><text class="h m" x="405" y="236">Node bucket</text><text class="s m" x="405" y="262">spare on machine</text>
-<path class="lm" d="M500 242H640V156" marker-end="url(#am)"/><text x="512" y="232">both have</text>
-<path class="ln" marker-end="url(#ar)" d="M130 284V324"/><path class="ln" d="M405 284V304H130"/><text class="tr h m" x="130" y="350">Throttled</text>
-<rect class="fc" x="560" y="66" width="160" height="84"/><text class="w h m" x="640" y="114">Admitted</text>
-</svg></div>
+<div class="live" id="burst"></div>
 <div>
 <p>This helps with <b>short</b> peaks. A partition keeps its unused capacity for up to 300 seconds.</p>
 <p>A burst also needs spare capacity on the storage node, which hosts partitions of other customers.</p>
 <p>A write that bursts is checked against the nodes of the other replicas too.</p>
 <p class="key">It is best effort. A peak that lasts is still throttled.</p>
 </div></div>
-<p class="src">Source: ATC 2022 §4.1.1</p>
+<p class="src">Source: ATC 2022 §4.1.1. The rates are our own example</p>
 </section>
 <section id="adaptive">
 <h2>Second repair: raise the limit of a partition after it was throttled</h2>
-<div class="fig"><svg viewBox="0 0 1168 200" role="img" aria-label="A partition is throttled, the controller notices, its limit is raised. Requests were refused in between">
-<g><rect class="bx" x="0" y="30" width="250" height="90"/><rect class="bx" x="306" y="30" width="250" height="90"/><rect class="bx" x="612" y="30" width="250" height="90"/><rect class="bx" x="918" y="30" width="249" height="90"/></g>
-<text class="m h" x="125" y="70">Partition throttled</text><text class="m s" x="125" y="96">table is under its limit</text>
-<text class="m h" x="431" y="70">Controller sees it</text><text class="m s" x="431" y="96">compares used and bought</text>
-<text class="m h" x="737" y="70">Limit is raised</text><text class="m s" x="737" y="96">proportional control</text>
-<text class="m h" x="1042" y="70">Partition moves</text><text class="m s" x="1042" y="96">to a node with room</text>
-<path class="lm" marker-end="url(#am)" d="M250 75H302"/><path class="lm" marker-end="url(#am)" d="M556 75H608"/><path class="lm" marker-end="url(#am)" d="M862 75H914"/>
-<path d="M0 145H612" style="stroke:var(--bad)" stroke-width="8"/><text class="tr h" x="0" y="180">Requests are refused during this time</text>
-</svg></div>
+<div class="live" id="adapt"></div>
 <div class="cols">
 <div><h3>It worked well</h3><p>The paper reports that it removed more than 99.99 % of the throttling caused by uneven access.</p></div>
 <div><h3>It was still a repair</h3><p>It reacts only after customers were refused, and it is best effort. The limit is still attached to the partition.</p></div>
@@ -110,18 +65,8 @@
 <section id="gac">
 <h2>Global admission control: count the table as a whole, admit locally</h2>
 <div class="cols">
-<div class="fig"><svg id="gac-live" viewBox="0 0 720 440" role="img" aria-label="Request routers keep local token buckets and ask the GAC service for tokens every few seconds. Storage nodes keep a second layer of buckets">
-<rect x="200" y="0" width="320" height="80" style="fill:var(--a)"/><text class="w h m" x="360" y="35">GAC service</text><text class="w m" x="360" y="61">counts tokens of the table</text>
-<g><rect class="bx" x="0" y="180" width="200" height="90"/><rect class="bx" x="260" y="180" width="200" height="90"/><rect class="bx" x="520" y="180" width="200" height="90"/></g>
-<g><text class="h m" x="100" y="208">Request router 1</text><text class="h m" x="360" y="208">Request router 2</text><text class="h m" x="620" y="208">Request router 3</text></g>
-<g class="zn"><rect x="20" y="224" width="160" height="30"/><rect x="280" y="224" width="160" height="30"/><rect x="540" y="224" width="160" height="30"/></g>
-<rect class="fa" x="20" y="224" width="120" height="30"/><rect class="fa" x="280" y="224" width="60" height="30"/><rect class="fa" x="540" y="224" width="30" height="30"/>
-<path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M110 176L230 84"/><path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M360 176V84"/><path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M610 176L490 84"/>
-<text x="374" y="140">every few seconds</text>
-<path class="ln" marker-end="url(#ar)" d="M100 270V346"/><path class="ln" marker-end="url(#ar)" d="M360 270V346"/><path class="ln" marker-end="url(#ar)" d="M620 270V346"/><text class="s" x="374" y="315">admitted requests</text>
-<rect x="0" y="350" width="720" height="80" style="fill:var(--box)"/><text class="w h m" x="360" y="384">Storage nodes</text><text class="w m" x="360" y="410">partition buckets stay as a second layer</text>
-</svg></div>
-<p class="row"><button id="gac-play">Pause</button><span class="note" id="gac-say">Each dot is a request. The bars are the tokens that a router has left.</span></p>
+<div class="live" id="gac-live"></div>
+<p class="note">The paper does not say how the share of a router is computed. This animation uses max-min fairness.</p>
 <ol>
 <li>A router admits a request by taking tokens from its <b>local bucket</b>. No network call.</li>
 <li>Every few seconds, or when the bucket is empty, it <b>asks GAC</b> for more and reports what it used.</li>

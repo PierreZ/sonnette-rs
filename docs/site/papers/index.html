@@ -12,26 +12,13 @@
 <body>
 <nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
 <nav class="sub" aria-label="Papers"><a href="index.html" aria-current="page">Overview</a><a href="dynamo.html">Dynamo</a><a href="dynamodb.html">DynamoDB</a><a href="doorman.html">Doorman</a><a href="sonnette.html">sonnette</a></nav>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
-<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker>
-</defs></svg>
 <main>
 <h1>The papers behind sonnette</h1>
 <p>How Dynamo, DynamoDB and Doorman decide who may use a shared capacity, and what sonnette takes from each.</p>
 <section id="problem">
 <h2>Every machine must say yes or no alone, and the total must still be right</h2>
 <div class="cols">
-<div class="fig"><svg viewBox="0 0 560 420" role="img" aria-label="Requests of several tenants reach three machines, which all use one shared service">
-<g class="h"><rect class="fa" x="0" y="40" width="110" height="50"/><rect class="fb" x="0" y="185" width="110" height="50"/><rect class="fc" x="0" y="330" width="110" height="50"/>
-<text class="w m" x="55" y="71">Tenant A</text><text class="w m" x="55" y="216">Tenant B</text><text class="w m" x="55" y="361">Tenant C</text></g>
-<g stroke-width="2.5" fill="none"><path style="stroke:var(--main)" d="M110 60L230 60M110 65L230 200M110 70L230 340"/><path style="stroke:var(--b)" d="M110 205L230 75M110 210L230 212"/><path style="stroke:var(--c)" d="M110 350L230 222M110 355L230 357"/></g>
-<g><rect class="bx" x="232" y="35" width="120" height="60"/><rect class="bx" x="232" y="180" width="120" height="60"/><rect class="bx" x="232" y="325" width="120" height="60"/>
-<text class="m" x="292" y="71">Machine 1</text><text class="m" x="292" y="216">Machine 2</text><text class="m" x="292" y="361">Machine 3</text></g>
-<path class="ln" marker-end="url(#ar)" d="M352 65L436 175"/><path class="ln" marker-end="url(#ar)" d="M352 210H434"/><path class="ln" marker-end="url(#ar)" d="M352 355L436 245"/>
-<rect x="438" y="150" width="122" height="120" style="fill:var(--box)"/><text class="w m h" x="499" y="202">Shared</text><text class="w m h" x="499" y="228">service</text>
-<text class="s m" x="499" y="296">fixed capacity</text>
-</svg></div>
+<div class="live" id="problem-live"></div>
 <div>
 <p>Doorman states four goals:</p>
 <ul>

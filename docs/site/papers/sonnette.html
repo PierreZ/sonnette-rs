@@ -32,12 +32,7 @@
 </section>
 <section id="tenants">
 <h2>The main addition: a tenant gets no more by using more machines</h2>
-<div class="cols">
-<div><h3>Per client, as in Doorman</h3>
-<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 30 and 30, Y gets 30"><rect class="fa" x="0" y="20" width="178" height="80"/><rect class="fa" x="182" y="20" width="176" height="80"/><rect class="fb" x="362" y="20" width="178" height="80"/><text class="w h m" x="89" y="66">X, machine 1: 30</text><text class="w h m" x="270" y="66">X, machine 2: 30</text><text class="w h m" x="451" y="66">Y, machine 1: 30</text><text class="m" x="180" y="136">Tenant X: 60</text><text class="m" x="451" y="136">Tenant Y: 30</text></svg></div></div>
-<div><h3>Per tenant, as in sonnette</h3>
-<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 22 and 23, Y gets 45"><rect class="fa" x="0" y="20" width="131" height="80"/><rect class="fa" x="135" y="20" width="133" height="80"/><rect class="fb" x="272" y="20" width="268" height="80"/><text class="w h m" x="65" y="66">X, m1: 22</text><text class="w h m" x="201" y="66">X, m2: 23</text><text class="w h m" x="406" y="66">Y, machine 1: 45</text><text class="m" x="134" y="136">Tenant X: 45</text><text class="m" x="406" y="136">Tenant Y: 45</text></svg></div></div>
-</div>
+<div class="live" id="tenants-live"></div>
 <p>Capacity 90. X runs on two machines, Y on one, and each machine wants 60. sonnette runs the algorithm twice: between tenants, with weights, then between the machines of each tenant.</p>
 <div class="cols three">
 <div><h3>Durations, not dates</h3><p>Clocks of two machines differ. A grant says "for 60 s", and each side counts on its own clock. The client stops a little early.</p></div>
