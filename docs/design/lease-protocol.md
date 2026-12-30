@@ -22,6 +22,9 @@ Source: `GetCapacityRequest`, doorman.proto:30-43; design.md:332-359.
 | entry: `wants` | The capacity that the client would like. Zero is allowed | doorman.proto:34; server.go:377 |
 | entry: `has` | The capacity of the lease that the client holds now, or nothing if it holds none or if the lease expired | doorman.proto:33; design.md:281, 359 |
 
+A node of a tree sends the same request to its parent, with the number of clients
+that it speaks for in each entry: [tree.md](tree.md), planned.
+
 In Doorman `has` is a whole lease, with its expiry time. The server reads
 only its capacity (server.go:766). sonnette sends only the capacity (D2).
 

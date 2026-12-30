@@ -352,6 +352,38 @@ Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
 learning mode), 205-210 for `for_each_lease`; server.go:188-219 for
 `set_weights` and 930-945 for `resources`.
 
+## A node of a tree (planned: #77, #78)
+
+[tree.md](tree.md) has the behaviour. The shape, to be settled by the code:
+
+```rust
+// In the messages and in the stored lease: how many clients an entry speaks for.
+// 1 for a client.
+pub struct ResourceRequest<T, R, Q> { …, pub clients: NonZeroU64 }
+
+impl ResourceConfig<Q, D> {
+    /// The configuration of a node `level` steps below the root: the same, with
+    /// the refresh interval halved `level` times. Its capacity is not used.
+    pub fn at_level(&self, level: u32) -> Self;
+}
+
+/// An allocator for what is below, a client of what is above.
+pub struct Node<C, T, R, Q, I, P = DoormanRefresh<D>> { … }
+
+impl Node {
+    /// `id` is the identifier of the node at its parent.
+    pub fn new(now: I, id: C, config: NodeConfig<D, P>) -> Self;
+    // Below, as `Allocator`: set_resource, remove_resource, set_group,
+    // remove_group, on_request, on_release, on_tick, status, for_each_lease.
+    // Above, as `Client`: poll, next_poll, on_response, on_send_failed.
+}
+```
+
+A node has no `Weights`: only the root splits between tenants. `NodeConfig` has
+the refresh policy, the request timeout, the drift bound and the first `seq`, as
+`ClientConfig`, and no fallback and no limiter. A node of the middle is a client
+of the same type `C` as a machine, because an allocator can serve both.
+
 ## The client
 
 ```rust

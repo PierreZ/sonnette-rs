@@ -115,6 +115,12 @@ A client that gets no answer keeps its lease until it expires and then
 falls back. It needs no special handling for a change of allocator: its
 next request to the new one carries its `has`.
 
+## A node of a tree
+
+An allocator that gets its capacity from a parent listens for one refresh
+interval before it asks its parent, and gives no grant until it has a lease of its
+own: [tree.md](tree.md), "Restarts". Planned, not built yet.
+
 ## Clients that restart
 
 A client that restarts has no lease. It asks with no `has` and gets a

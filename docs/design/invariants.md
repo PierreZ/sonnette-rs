@@ -101,7 +101,7 @@ still holds.
 There is no fixed percentage. Doorman's 106.05 % is the worst value seen in
 one simulated run of a three-level tree with random failures
 (design.md:783-799). It measures shortfall between levels of the tree
-(design.md:793; algorithms.md:5), which v0.1 does not have. The simulation
+(design.md:793; algorithms.md:5), which one allocator does not have. The simulation
 of sonnette therefore **checks I1 and I2 exactly, and reports** the largest
 `H(t) / C(t)` of each campaign as a number. No run fails
 above a fixed ratio (OQ-P5).
@@ -269,6 +269,53 @@ every resource: with very different sizes the rounding has no useful bound.
 "The total held is `min(C, total wants)`" (I7) does **not** hold for a group.
 A resource can have capacity left when all those who want it are stopped by
 another one, and when the clients of a tenant have different mixes (OQ-S31).
+
+## A tree of allocators
+
+For the nodes of [tree.md](tree.md). Not judged yet: #80. In a node, `cap(t)` is
+the capacity of its lease for one tenant and resource, and zero without a valid
+lease. The books `B(t)` are those of this tenant and resource. The root is an
+allocator with a capacity from its configuration, and I1 to I9 hold for it as they
+are written, with its children as the clients.
+
+**T1. No lease outlives the one above.** Every lease that a node has granted ends,
+on the clock of the node, at the end of the node's own lease or before. Source:
+design.md:512, 622. It holds in learning mode too.
+
+**T2. The books of a node.** For an algorithm that respects the capacity, and
+except in learning mode and for one `L` after it:
+
+1. each grant is at most `max(0, cap − (books of the other children))`;
+2. so while the books are above `cap` they do not grow;
+3. `B(t)` is at most the largest `cap` of the last `L`, on the clock of the node;
+4. after a cut of `cap`, once every child has asked and applied the answer,
+   `B(t) ≤ cap(t)`, until the next cut.
+
+This replaces I1.3 for a node: its capacity goes down in normal operation.
+
+**T3. I2 at every step.** While a client or a node holds a lease, the allocator
+that granted it counts it, unless that one restarted. With T1: while a machine
+uses a lease, every node above it that did not restart holds a valid lease, and
+the root counts the capacity as granted.
+
+**T4. What is really out.** What the machines hold is at most the books of the
+root, plus the shortfall `max(0, B − cap)` of every node, plus, for every client
+and node, what it holds above what its parent has booked for it. Every part ends:
+[tree.md](tree.md), "The bound". There is no fixed ratio, so the simulation reports
+the largest one per depth (OQ-P5).
+
+**I4 to I6 and I8** hold as they are written, for the machines and for each node. I6
+applies to the grants that a node gives: without a lease of its own it gives none.
+
+**I7 and I9 in a tree.** Under the conditions of I7, for every node and client,
+after `3 × (R1 + … + Rd)`, or after `3 × d` rounds in which every process asks
+once:
+
+- the clients of each **tenant** hold together its share, the one of a single
+  flat allocator, less the rounding;
+- each client holds the share that the levels give it ([tree.md](tree.md), "How the
+  capacity is split"), which is at least `min(wants, S / N)`. It is **not** always
+  the share of the flat allocator (OQ-S35).
 
 ## What is not an invariant
 
