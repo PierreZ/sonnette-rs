@@ -129,11 +129,17 @@ impl<A: Id + RingKey> Ring<A> {
     /// `None` when the version of `next` is not above this one: an old list
     /// must change nothing, so keep this one.
     ///
+    /// **Go through every list, in order.** Between two lists that are not next to
+    /// each other, a resource may have been with another allocator and come back,
+    /// and this does not show it. An allocator that missed a list and cannot get it
+    /// gives up all that it owns, and takes it over again.
+    ///
     /// An allocator gives it every resource that it could own. When it starts,
     /// it gains the resources that [`owner`](Self::owner) gives it.
     ///
     /// Source: Dynamo SOSP'07 §4.2 (what moves when a node joins or leaves);
-    /// `docs/design/ring.md`, "The list" and "A resource moves".
+    /// `docs/design/ring.md`, "The list" and "A resource moves";
+    /// `docs/design/open-questions.md`, OQ-S68.
     #[must_use]
     pub fn moves<R: RingKey>(
         &self,

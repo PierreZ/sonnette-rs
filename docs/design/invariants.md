@@ -382,7 +382,8 @@ once:
 
 ## A ring of allocators
 
-For the ring of [ring.md](ring.md). Not judged yet: #75. "The owner by a list" is the
+For the ring of [ring.md](ring.md), judged in the simulation by `owner` (O1, and O4.1)
+and `move` (the safe case of O4). "The owner by a list" is the
 allocator that the ring of this list gives. A resource on an allocator is **new** from
 the moment when the allocator adds it, and I6 holds from then on, with this moment as the
 start and a duration of at least `L`. I2 to I5 and I8 hold as they are written, and I1 for the
@@ -398,7 +399,8 @@ resource. All resources with one ring key have the same owner. The tests of `Rin
 **O3. What is really out, over all allocators.** What the clients hold of a resource is at most
 the sum of the books of the allocators that granted some of it during the last `L`, plus the
 shrink windows (I3). The books of an allocator that forgot the resource count as they were,
-until each lease in them has expired.
+until each lease in them has expired. It follows from I2, and I1 bounds each of the books, so
+no judge has it. The simulation reports the largest `H(t) / C(t)` instead.
 
 **O4. One owner again.** Let `T` be the first time from which on every allocator that runs has
 the newest list, or every client has it. After `T + L / (1 − ρ)`:
@@ -407,13 +409,23 @@ the newest list, or every client has it. After `T + L / (1 − ρ)`:
 2. so I1 to I7 hold for the resource as with one allocator, which restarted when the owner
    added it.
 
-If the lists differ for no longer than the bound of [ring.md](ring.md), "The safe case", and no
-message is lost, moving the resource puts nothing out twice at any time: what is out
+If every process had the list before, the lists differ for no longer than the bound of
+[ring.md](ring.md), "The safe case", and no message is lost, moving the resource puts nothing out twice at any time: what is out
 is at most the capacity plus the shrink windows, if that was so before.
 
 A resource is settled only if it also did not move, and no other allocator granted any of it, in
 the time that the definition of "settled" names. The simulation reports the longest time with
-two owners, and the largest `H(t) / C(t)` with it (OQ-P5).
+two owners that clients ask, and the largest `H(t) / C(t)` (OQ-P5).
+
+The judge `move` looks at a list when nothing else happened to the resource for three leases:
+no crash, no new capacity, no false claim. It takes the time from the first process with the
+list to the last client, or to the new owner if that one is later. The old owner does not
+count: without clients it does no harm. What is out is, for each client, the smaller one of
+what it holds and what the last allocator that decided gave it. Learning mode does not
+decide, so a shrink window that goes on through the move stays one. For slower lists the
+judge says nothing, and the report has the fastest list that did harm.
+
+The judge `fair` waits until every client has the newest list and its owner is settled.
 
 ## What is not an invariant
 

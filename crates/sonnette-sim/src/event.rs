@@ -18,6 +18,8 @@ use crate::workload::{Plan, TenantWeights};
 
 /// The rank of a client in its group. It keeps it when it restarts.
 pub type ClientId = u64;
+/// The rank of an allocator in its group. It keeps it when it restarts.
+pub type AllocatorId = u64;
 /// The number of a tenant.
 pub type TenantId = u64;
 /// The number of a resource.
@@ -32,6 +34,15 @@ pub struct Key {
     pub tenant: TenantId,
     /// Of what.
     pub resource: ResourceId,
+}
+
+/// Who gets a list of allocators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Member {
+    /// An allocator, also one that is not in the list.
+    Allocator(AllocatorId),
+    /// A client.
+    Client(ClientId),
 }
 
 /// The fallback mode of a client.
@@ -98,12 +109,48 @@ pub struct Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
     /// An allocator started, with no lease.
-    AllocatorBooted,
+    AllocatorBooted {
+        /// Which one.
+        allocator: AllocatorId,
+    },
     /// The process of the allocator is gone: it crashed, it stopped, or the run
     /// is over.
-    AllocatorStopped,
+    AllocatorStopped {
+        /// Which one.
+        allocator: AllocatorId,
+    },
+    /// The program made a new list of allocators, the newest one from now on.
+    /// The processes get it later (`docs/design/ring.md`, "The list").
+    ListPublished {
+        /// Its version, which is its place in the plan, from 1.
+        version: u64,
+    },
+    /// A process uses a list from now on.
+    ListSeen {
+        /// Which process.
+        member: Member,
+        /// The version of the list.
+        version: u64,
+    },
+    /// An allocator took over a resource, with empty books. Its configuration
+    /// comes next.
+    ResourceGained {
+        /// The allocator.
+        allocator: AllocatorId,
+        /// The resource.
+        resource: ResourceId,
+    },
+    /// An allocator forgot a resource, with its leases.
+    ResourceGivenUp {
+        /// The allocator.
+        allocator: AllocatorId,
+        /// The resource.
+        resource: ResourceId,
+    },
     /// The allocator got the configuration of a resource.
     ResourceConfigured {
+        /// Which allocator.
+        allocator: AllocatorId,
         /// The resource.
         resource: ResourceId,
         /// The capacity to share.
@@ -117,6 +164,8 @@ pub enum What {
     },
     /// The allocator granted a lease.
     Granted {
+        /// Which allocator.
+        allocator: AllocatorId,
         /// To whom, and of what.
         key: Key,
         /// The number of the request.
@@ -136,6 +185,8 @@ pub enum What {
     },
     /// The allocator freed a lease.
     Freed {
+        /// Which allocator.
+        allocator: AllocatorId,
         /// Whose, and of what.
         key: Key,
         /// Because the client gave it back. If not, it expired.
@@ -161,6 +212,8 @@ pub enum What {
         client: ClientId,
         /// The number of the request.
         seq: u64,
+        /// To which allocator.
+        allocator: AllocatorId,
     },
     /// A response arrived at a client, which may ignore it.
     ResponseArrived {
@@ -360,8 +413,12 @@ impl What {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::AllocatorBooted => "allocator booted",
-            Self::AllocatorStopped => "allocator stopped",
+            Self::AllocatorBooted { .. } => "allocator booted",
+            Self::AllocatorStopped { .. } => "allocator stopped",
+            Self::ListPublished { .. } => "list published",
+            Self::ListSeen { .. } => "list seen",
+            Self::ResourceGained { .. } => "resource gained",
+            Self::ResourceGivenUp { .. } => "resource given up",
             Self::ResourceConfigured { .. } => "resource configured",
             Self::Granted { learning: true, .. } => "granted in learning mode",
             Self::Granted { .. } => "granted",
@@ -452,6 +509,10 @@ struct Shared {
     /// The next claim of a client, if it has to lie.
     claims: BTreeMap<ClientId, Claim>,
     settings: Option<Settings>,
+    /// When the run started.
+    started: u64,
+    /// When each list was published, the first one first.
+    published: Vec<u64>,
     /// The first `seq` that each client has not used yet.
     next_seq: BTreeMap<ClientId, u64>,
     events: Vec<Event>,
@@ -481,9 +542,14 @@ impl Registry {
         };
         let mut shared = self.lock();
         shared.settings = Some(settings);
+        shared.started = nanos(world.now());
         shared.world = Some(world);
+        let has_ring = plan.ring.is_some();
         shared.plan = Some(Arc::new(plan));
         drop(shared);
+        if has_ring {
+            self.publish_list();
+        }
         for (key, wants) in demand {
             self.set_demand(key, wants);
         }
@@ -590,6 +656,45 @@ impl Registry {
         settings.filter(|it| Some(it.version) != seen).cloned()
     }
 
+    /// The next list of the plan is the newest one from now on.
+    pub fn publish_list(&self) {
+        let mut shared = self.lock();
+        let now = shared.now();
+        shared.published.push(now);
+        let version = shared.published.len() as u64;
+        drop(shared);
+        self.record(What::ListPublished { version });
+    }
+
+    /// The version of the list that `member` gets now, or `None` if it has the
+    /// latest one that reached it. A process that starts, with `seen` at
+    /// `None`, asks the program for the newest one
+    /// (`docs/design/ring.md`, "The list").
+    #[must_use]
+    pub fn list(&self, member: Member, seen: Option<u64>) -> Option<u64> {
+        let shared = self.lock();
+        let newest = shared.published.len() as u64;
+        let Some(seen) = seen else {
+            return (newest > 0).then_some(newest);
+        };
+        let mut newer = (seen + 1..=newest).rev();
+        newer.find(|version| shared.has_reached(member, *version))
+    }
+
+    /// Whether the plan has `allocator` out of order now.
+    #[must_use]
+    pub fn is_off(&self, allocator: AllocatorId) -> bool {
+        let shared = self.lock();
+        let ring = shared.plan.as_ref().and_then(|plan| plan.ring.as_ref());
+        let mut off = ring.into_iter().flat_map(|ring| &ring.off);
+        off.any(|off| {
+            let is_back = |version| shared.has_reached(Member::Allocator(allocator), version);
+            off.allocator == allocator
+                && shared.now() >= shared.started + off.from.0
+                && !off.until.is_some_and(is_back)
+        })
+    }
+
     /// What `client` wants now.
     #[must_use]
     pub fn demand(&self, client: ClientId) -> BTreeMap<Key, u64> {
@@ -612,9 +717,8 @@ impl Registry {
     /// Before [`start`](Self::start): nothing happens then.
     pub fn record(&self, what: What) {
         let mut shared = self.lock();
-        let world = shared.world.as_ref().expect("the workload started first");
-        let at = nanos(world.now());
-        if let What::RequestSent { client, seq } = what {
+        let at = shared.now();
+        if let What::RequestSent { client, seq, .. } = what {
             let next = shared.next_seq.entry(client).or_default();
             *next = (*next).max(seq + 1);
         }
@@ -629,6 +733,23 @@ impl Registry {
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Shared {
+    fn now(&self) -> u64 {
+        let world = self.world.as_ref().expect("the workload started first");
+        nanos(world.now())
+    }
+
+    fn has_reached(&self, member: Member, version: u64) -> bool {
+        let place = usize::try_from(version - 1).expect("a few lists");
+        let ring = self.plan.as_ref().and_then(|plan| plan.ring.as_ref());
+        let delay = ring.and_then(|ring| ring.lists[place].reach.get(&member));
+        let published = self.published.get(place);
+        delay
+            .zip(published)
+            .is_some_and(|(delay, at)| at + delay.0 <= self.now())
     }
 }
 

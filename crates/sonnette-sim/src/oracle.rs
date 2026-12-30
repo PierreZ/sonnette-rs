@@ -9,6 +9,7 @@
 //! [`group_ideals`] has the shares of a resource group.
 
 mod group;
+pub mod ring;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

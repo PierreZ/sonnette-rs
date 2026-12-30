@@ -17,6 +17,7 @@ use crate::allocator::AllocatorProcess;
 use crate::client::ClientProcess;
 use crate::faults::{Crashes, Splits};
 use crate::system::CLIENTS;
+use crate::workload::Shape;
 
 /// How long the faults last, from the start of the run. Long enough for some
 /// restarts, each with its learning mode.
@@ -82,15 +83,15 @@ impl Level {
         self == family || self == Self::Top
     }
 
-    /// One allocator and three to eight clients, with the faults of this level
-    /// and no workload.
+    /// The allocators of `shape` and three to eight clients, with the faults of
+    /// this level and no workload.
     ///
     /// They keep nothing on a disk, so a fault may take any of them at any
     /// time.
     #[must_use]
-    pub fn processes(self) -> SimulationBuilder {
+    pub fn processes(self, shape: Shape) -> SimulationBuilder {
         let mut builder = SimulationBuilder::new()
-            .processes(1, || Box::new(AllocatorProcess))
+            .processes(shape.allocators(), || Box::new(AllocatorProcess))
             .faults(GroupFaults::Random)
             .processes(CLIENTS, || Box::new(ClientProcess))
             .faults(GroupFaults::Random);

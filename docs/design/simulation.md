@@ -1,7 +1,7 @@
 # The simulation
 
-`crates/sonnette-sim` runs the whole library under moonpool: one allocator
-and many clients, on a simulated network and simulated clocks, from one
+`crates/sonnette-sim` runs the whole library under moonpool: one allocator, or
+several on a ring, and many clients, on a simulated network and simulated clocks, from one
 seed. It is never published. It is the only crate that knows moonpool.
 
 ## moonpool, as Paros uses it
@@ -71,7 +71,7 @@ directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
 
 | Group | Count | What it runs |
 |---|---|---|
-| `allocator` | 1 | An `Allocator`, created new at each boot, so each boot starts in learning mode |
+| `allocator` | 1, or 2 to 4 on a ring | An `Allocator`, created new at each boot, so each boot starts in learning mode |
 | `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier and a new first `seq` (OQ-S26) |
 
 Both hold nothing on disk, so the fault engine may take any of them at any
@@ -139,12 +139,37 @@ not follow what a machine refuses: that is up to the program.
 A few pieces of work also need a resource that the client never uses, so that all
 the reasons of a refusal occur.
 
+## The ring
+
+The shape `Ring` has two to four allocators ([ring.md](ring.md)), and clients that are
+`RingClient`s. The other shapes have one allocator and plain `Client`s. The workload is that
+of the mixed shape, on top of these (`ring.rs`):
+
+- The seed draws the ring key of each resource, the same one for a group.
+- It draws the first list, and one to three more. With each an allocator joins, leaves, does
+  both, or gets another weight, and mostly some resource moves. Two of three lists come when
+  everything is settled, and the others soon after the one before.
+- Each process gets a list at a time of its own. Half of the lists travel within the safe time
+  of [ring.md](ring.md), some of them as slowly as it allows, with the new owner as the last
+  one. The others take up to two leases. So lists overlap, and processes skip some.
+- An allocator that is new may start only when its list reaches it. One that leaves may have
+  crashed up to 30 s before, or never hear that it is out and go on.
+
+The list and its way to the processes are the program's part (D12): shared memory, with
+the delays of the plan. A process that starts gets the newest list. An allocator goes through
+the lists that it missed (OQ-S68). There is no storage: stored leases on a ring come with
+#104.
+
+The oracle has the owner of each resource by each list, with an MD5 that is not that of the
+core (`oracle/ring.rs`).
+
 ## Workloads
 
-There are two shapes of run (`workload::Shape`). In the **steady** one nothing
+There are three shapes of run (`workload::Shape`). In the **steady** one nothing
 changes, below or above the capacity. In the **mixed** one the seed draws a
 script before the run starts (`script.rs`): about half of the moves below, in
-an order of its own, close enough that they overlap. A move that lasts keeps
+an order of its own, close enough that they overlap. The **ring** is the mixed one on
+several allocators. A move that lasts keeps
 its tenant or its resource for itself, so that what it restores at its end is
 right.
 
@@ -195,7 +220,7 @@ has one family of faults, so that a red seed says what it takes.
 |---|---|
 | Calm | None |
 | Network | Lost, late, doubled, reordered and damaged messages, clogs and random splits; splits aimed at the allocator |
-| Restarts | Crashes, clean stops and freezes of any process; restarts aimed at the allocator |
+| Restarts | Crashes, clean stops and freezes of any process; restarts aimed at an allocator |
 | Clocks | A clock for each process, up to 5 % wrong |
 | Top | All of them. Each seed draws which ones it has; the clocks are always wrong |
 
@@ -235,6 +260,8 @@ The others speak during the whole run.
 | `fair` | I7, I9 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
 | `answer` | I10, I11.1 to I11.4 | A refusal by the machine still charges the tenant |
 | `relief` | I11.5 | The budget is halved once and not again |
+| `owner` | O1, O4 | A client applies an answer of the old owner |
+| `move` | O4, the safe case | A new owner skips learning mode |
 | `replay` | I8 | Covered by `check_determinism`, no planted break |
 
 The **oracle** computes, at each change of demand, the ideal share of each
@@ -258,6 +285,14 @@ It also has that time without the wait for leases that had to expire first,
 and each move with the number of seeds that made it. It says how much rounding
 `fair` allowed in a group: a campaign with more than 1 % of the wants is red. It says if a run ended before `fair` had its three rounds: such a run
 proves nothing about I7.
+
+On a ring, `books` and `learning` judge each allocator apart, and learning mode counts from
+the moment when it took the resource over. `fair` compares with the owner by the newest
+list, once every client has that list. A new list makes a resource that moves new for its
+new owner, so the client has to ask it at once.
+
+The report then has the longest time with two owners that clients asked, the slowest list
+that did no harm and the fastest one that did, both as a part of the safe time.
 
 ## Moves that a campaign must reach
 
@@ -286,7 +321,13 @@ stop. The rest needs the faults, and the campaign at the level Top asks for all 
 - a client crashed and came back with the same identifier
 - the network was split and healed, also after longer than a lease
 
-`must_reach(level)` has the list of each level, and `moves::reached` finds in
+A campaign on a ring also asks for these: an allocator joined, left and got another weight;
+a resource moved, and a group; a process skipped a list; an allocator went on without the
+newest list; a client asked an allocator that does not own the resource, and one that is
+down; a client kept its lease through a move; two owners at once, and a capacity that was out
+twice; and a list within the safe time, also with an owner that started late.
+
+`must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring, and `moves::reached` finds in
 the event stream what a run did.
 
 ## Running it

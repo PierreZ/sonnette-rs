@@ -429,7 +429,13 @@ impl World {
         }
         let node = self.nodes.get_mut(name).expect("it runs");
         let local = node.clock.read(self.now);
-        node.set_ring(local, name, self.lists[list].clone());
+        // Also the ones that it has missed: another allocator may have had a
+        // resource in between. One that starts has missed nothing.
+        let seen = usize::try_from(node.ring.version()).expect("a few lists");
+        let first = if seen == 0 { list } else { seen.min(list) };
+        for next in &self.lists[first..=list] {
+            node.set_ring(local, name, next.clone());
+        }
         node.load(local);
     }
 

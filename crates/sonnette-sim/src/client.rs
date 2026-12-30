@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -12,15 +13,17 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, RandomProvider, SimContext, SimRandomProvider,
     SimulationError, SimulationResult, TimeProvider,
 };
-use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Request, Response};
+use sonnette::{ClientConfig, Limit, Nanos, NanosDuration, Request, Response};
 
 use crate::allocator;
 use crate::event::{
-    Answer, Claim, ClientId, EARLY, IGNORED, Key, LastWord, Mode, Registry, ResourceId, TOGETHER,
-    TenantId, What, nanos,
+    AllocatorId, Answer, Claim, ClientId, EARLY, IGNORED, Key, LastWord, Member, Mode, Registry,
+    ResourceId, TOGETHER, TenantId, What, nanos,
 };
 use crate::machine::Server;
+use crate::quotas::{Quotas, Sent};
 use crate::wire::{LARGEST, Message, PORT};
+use crate::workload::Plan;
 
 /// The group of the clients, and the name of each process.
 pub const GROUP: &str = "client";
@@ -53,22 +56,22 @@ impl Process for ClientProcess {
         let (registry, plan) = Registry::ready(ctx).await?;
         let at = format!("{}:{PORT}", ctx.my_ip());
         let socket = ctx.network().bind_udp(&at).await?;
-        let allocator = address_of_allocator(ctx)?;
+        let allocators = addresses_of_allocators(ctx)?;
         let now = || Nanos(nanos(ctx.time().now()));
 
         let id = ctx.client_id() as ClientId;
-        let mode = plan.modes[&id];
         let _last = LastWord(registry.clone(), What::ClientStopped { client: id });
         let booted = now();
         let server = plan
             .machines
             .get(&id)
             .map(|planned| Server::boot(booted, id, *planned, plan.weights.clone()));
-        let mut member = Member::boot(booted, id, mode, server, registry, ctx.random().clone());
+        let mut member = Program::boot(booted, id, &plan, server, registry, ctx.random().clone());
         let mut datagram = vec![0; LARGEST];
         loop {
-            for message in member.step(now()) {
-                if socket.send_to(&message.encode(), allocator).await.is_err()
+            for (to, message) in member.step(now()) {
+                let to = allocators[usize::try_from(to).expect("a few allocators")];
+                if socket.send_to(&message.encode(), to).await.is_err()
                     && let Message::Request(request) = message
                 {
                     member.client.on_send_failed(now(), request.seq);
@@ -88,25 +91,25 @@ impl Process for ClientProcess {
     }
 }
 
-fn address_of_allocator(ctx: &SimContext) -> SimulationResult<SocketAddr> {
+/// The address of each allocator, by its number.
+fn addresses_of_allocators(ctx: &SimContext) -> SimulationResult<Vec<SocketAddr>> {
     let machines = ctx.topology().ips_in_group(allocator::GROUP);
-    let address = machines
-        .first()
-        .and_then(|ip| format!("{ip}:{PORT}").parse().ok());
-    address.ok_or_else(|| SimulationError::InvalidState("there is no allocator".into()))
+    let addresses = machines.iter().map(|ip| format!("{ip}:{PORT}").parse());
+    let addresses: Result<_, _> = addresses.collect();
+    addresses.map_err(|_| SimulationError::InvalidState("an allocator has no address".into()))
 }
 
 /// A client that does the work that the demand asks for, and writes what it
 /// does to the event stream.
-struct Member {
+struct Program {
     id: ClientId,
     mode: Mode,
-    client: Client<ClientId, TenantId, ResourceId, Mode>,
+    client: Quotas,
     /// The machine that does the work, on some clients.
     server: Option<Server>,
     uses: BTreeMap<Key, Use>,
-    /// What the last request said that the client holds.
-    claimed: BTreeMap<Key, Option<u64>>,
+    /// What the last request to each allocator said that the client holds.
+    claimed: BTreeMap<AllocatorId, BTreeMap<Key, Option<u64>>>,
     /// A new demand brought the next request forward.
     is_early: bool,
     /// Some work took several resources at once.
@@ -139,11 +142,11 @@ struct Arrived {
     admitted: u64,
 }
 
-impl Member {
+impl Program {
     fn boot(
         now: Nanos,
         id: ClientId,
-        mode: Mode,
+        plan: &Plan,
         server: Option<Server>,
         registry: Registry,
         random: SimRandomProvider,
@@ -153,13 +156,22 @@ impl Member {
             let now = now.0;
             registry.record(What::Clock { client: id, now });
         }
+        let mode = plan.modes[&id];
         let config = ClientConfig::default()
             .with_fallback(mode)
             .with_first_seq(registry.first_seq(id));
+        let member = Member::Client(id);
+        let client = match (&plan.ring, registry.list(member, None)) {
+            (Some(ring), Some(version)) => {
+                registry.record(What::ListSeen { member, version });
+                Quotas::ring(id, config, Arc::new(ring.clone()), version)
+            }
+            _ => Quotas::one(id, config),
+        };
         Self {
             id,
             mode,
-            client: Client::new(id, config),
+            client,
             server,
             uses: BTreeMap::new(),
             claimed: BTreeMap::new(),
@@ -172,8 +184,9 @@ impl Member {
     }
 
     /// Does all that is due, and returns what to send.
-    fn step(&mut self, now: Nanos) -> Vec<Message> {
+    fn step(&mut self, now: Nanos) -> Vec<Sent<Message>> {
         self.record_clock(now);
+        self.follow_list(now);
         self.look(now);
         if let Some(server) = &mut self.server {
             server.step(now, &self.registry, &self.random);
@@ -185,18 +198,31 @@ impl Member {
         }
         // Before the poll, so that a new demand is in the request.
         let mut messages = self.follow_demand(now);
-        if let Some(mut request) = self.client.poll(now) {
+        while let Some((allocator, mut request)) = self.client.poll(now) {
             if std::mem::take(&mut self.is_early) {
                 self.registry.record(What::Count(EARLY));
             }
-            self.claim(&mut request);
+            self.claim(allocator, &mut request);
             self.registry.record(What::RequestSent {
                 client: self.id,
                 seq: request.seq,
+                allocator,
             });
-            messages.push(Message::Request(request));
+            messages.push((allocator, Message::Request(request)));
         }
         messages
+    }
+
+    /// Takes a new list of allocators, if one has reached the client.
+    fn follow_list(&mut self, now: Nanos) {
+        let member = Member::Client(self.id);
+        let Some(seen) = self.client.version() else {
+            return;
+        };
+        if let Some(version) = self.registry.list(member, Some(seen)) {
+            self.client.set_list(now, version);
+            self.registry.record(What::ListSeen { member, version });
+        }
     }
 
     fn record_clock(&self, now: Nanos) {
@@ -221,7 +247,7 @@ impl Member {
 
     /// Tells the client what the workload wants now. Returns the releases of
     /// what it wants no more.
-    fn follow_demand(&mut self, now: Nanos) -> Vec<Message> {
+    fn follow_demand(&mut self, now: Nanos) -> Vec<Sent<Message>> {
         let demand = self.registry.demand(self.id);
         let mut releases = Vec::new();
         // Also what is wanted again, but was left since the last look.
@@ -231,12 +257,12 @@ impl Member {
         });
         for (key, _) in left {
             let release = self.client.remove(now, &key.tenant, &key.resource);
-            let release = release.expect("the client uses the key");
+            let (owner, release) = release.expect("the client uses the key");
             if registry.departure(key).silently {
                 registry.record(What::LeftSilently { key });
             } else {
                 registry.record(What::ReleaseSent { key });
-                releases.push(Message::Release(release));
+                releases.push((owner, Message::Release(release)));
             }
         }
         for (key, wants) in demand {
@@ -268,8 +294,13 @@ impl Member {
 
     /// Makes the request lie about what the client holds, if the workload asks
     /// for it.
-    fn claim(&mut self, request: &mut Request<ClientId, TenantId, ResourceId>) {
+    fn claim(
+        &mut self,
+        allocator: AllocatorId,
+        request: &mut Request<ClientId, TenantId, ResourceId>,
+    ) {
         let claim = self.registry.take_claim(self.id);
+        let before = self.claimed.remove(&allocator).unwrap_or_default();
         let mut said = BTreeMap::new();
         for entry in &mut request.resources {
             let key = Key {
@@ -280,7 +311,7 @@ impl Member {
             let has = match claim {
                 None => entry.has,
                 Some(Claim::False(has)) => Some(has),
-                Some(Claim::Stale) => self.claimed.get(&key).copied().flatten(),
+                Some(Claim::Stale) => before.get(&key).copied().flatten(),
             };
             if has != entry.has {
                 entry.has = has;
@@ -288,7 +319,7 @@ impl Member {
             }
             said.insert(key, has);
         }
-        self.claimed = said;
+        self.claimed.insert(allocator, said);
     }
 
     /// Records each lease that expired since the last look.
@@ -453,8 +484,7 @@ impl Member {
             seq: response.seq,
         });
         self.look(now);
-        let lease =
-            |client: &Client<_, _, _, _>, key: &Key| client.lease(now, &key.tenant, &key.resource);
+        let lease = |client: &Quotas, key: &Key| client.lease(now, &key.tenant, &key.resource);
         let before: Vec<_> = self
             .uses
             .keys()
@@ -476,7 +506,8 @@ impl Member {
                 expires_in: after.expiry.0 - now.0,
             });
         }
-        if !applied {
+        // An allocator that does not own what it is asked for grants nothing.
+        if !applied && !response.grants.is_empty() {
             self.registry.record(What::Count(IGNORED));
         }
     }

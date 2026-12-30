@@ -1,6 +1,6 @@
 # Several allocators
 
-The ring is built (#72, #73), but for its example (#74) and its simulation (#75).
+The ring is built and simulated (#72, #73, #75), but for its example (#74).
 Planned for v0.1: the tree in #76 to #80, and both together in #81.
 This file compares them. The designs are in [ring.md](ring.md) and
 [tree.md](tree.md).

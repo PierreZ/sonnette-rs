@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,17 +19,18 @@ use sonnette::{
     Weights,
 };
 
-use crate::client;
 use crate::event::{
-    BESIDE_GROUP, ClientId, DOMINANT_DIFFERS, Event, GROUP, HEALED, HEAVIEST_DIFFERS, Key, Mode,
-    RESOURCES, Registry, ResourceId, SPLIT, TenantId, What, nanos,
+    AllocatorId, BESIDE_GROUP, ClientId, DOMINANT_DIFFERS, Event, GROUP, HEALED, HEAVIEST_DIFFERS,
+    Key, Mode, RESOURCES, Registry, ResourceId, SPLIT, TenantId, What, nanos,
 };
 use crate::judge::{self, Measures, RETRY, slowest};
 use crate::level::{AFTERMATH, Level};
 use crate::machine;
 use crate::oracle::Rule;
+use crate::ring::{self, RingPlan};
 use crate::script::{self, Step};
 use crate::system::{Findings, Judge};
+use crate::{allocator, client};
 
 /// How many refresh intervals a run lasts once its resources are settled: the
 /// three rounds of I7, and one in which the shares stay.
@@ -167,6 +169,18 @@ pub enum Shape {
     Steady,
     /// The moves of a script, and some resources with another algorithm.
     Mixed,
+    /// As [`Mixed`](Self::Mixed), on two to four allocators whose list changes.
+    Ring,
+}
+
+impl Shape {
+    /// How many allocators a seed may run.
+    pub(crate) fn allocators(self) -> RangeInclusive<usize> {
+        match self {
+            Self::Steady | Self::Mixed => 1..=1,
+            Self::Ring => 2..=4,
+        }
+    }
 }
 
 /// What the seed drew for a run.
@@ -187,6 +201,9 @@ pub struct Plan {
     pub script: Vec<Step>,
     /// How long there are faults, from the start of the run.
     pub faults: Duration,
+    /// The lists of allocators, or `None` for a run with one allocator and no
+    /// ring.
+    pub ring: Option<RingPlan>,
 }
 
 /// The configuration of a resource.
@@ -257,7 +274,13 @@ impl Plan {
     /// Draws a plan for `clients` clients: one to three resources, and three to
     /// five tenants. Each client works for one tenant or more, each tenant has
     /// a client, and each client uses every resource.
-    fn draw(shape: Shape, level: Level, clients: ClientId, random: &impl RandomProvider) -> Self {
+    fn draw(
+        shape: Shape,
+        level: Level,
+        allocators: AllocatorId,
+        clients: ClientId,
+        random: &impl RandomProvider,
+    ) -> Self {
         let tenants: TenantId = random.random_range(3..clients.min(5) + 1);
         let weights = (0..tenants)
             .map(|tenant| {
@@ -276,8 +299,8 @@ impl Plan {
                 let planned = PlannedResource {
                     rule: match random.random_range(0..10) {
                         _ if is_grouped => Rule::Drf,
-                        0..3 if shape == Shape::Mixed => Rule::ProportionalShare,
-                        3 if shape == Shape::Mixed => Rule::Static,
+                        0..3 if shape != Shape::Steady => Rule::ProportionalShare,
+                        3 if shape != Shape::Steady => Rule::Static,
                         _ => Rule::FairShare,
                     },
                     capacity: random.random_range(50..2_000) * unit,
@@ -314,9 +337,13 @@ impl Plan {
             demand,
             script: Vec::new(),
             faults: level.window(),
+            ring: None,
         };
-        if shape == Shape::Mixed {
+        if shape != Shape::Steady {
             plan.script = script::draw(&mut plan, random);
+        }
+        if shape == Shape::Ring {
+            ring::draw(&mut plan, allocators, random);
         }
         plan
     }
@@ -361,15 +388,21 @@ impl Plan {
         let refresh = longest(|one| one.refresh_interval).unwrap_or(0);
         let rounds = slowest(ROUNDS * refresh);
         let last = self.script.last().map_or(0, |step| step.at.0);
+        // A new owner learns too, and a client can wait after its failures when
+        // an allocator starts.
+        let last_list = ring::last_list(self).map(|it| it.0 + slowest(lease));
         // The faults leave an allocator that starts again, and clients that
         // wait after many failures.
-        let (started, retry) = if self.faults.is_zero() {
-            (0, 0)
+        let started = if self.faults.is_zero() {
+            0
         } else {
-            (nanos(self.faults + AFTERMATH), RETRY)
+            nanos(self.faults + AFTERMATH)
         };
+        let is_calm = self.faults.is_zero() && self.ring.is_none();
+        let retry = if is_calm { 0 } else { RETRY };
         // Learning mode is one lease length, and then come two more.
         let learned = started + slowest(lease);
+        let learned = learned.max(last_list.unwrap_or(0));
         let settled = last.max(learned) + slowest(2 * lease);
         Duration::from_nanos(settled + slowest(retry) + rounds + SLACK.0)
     }
@@ -409,7 +442,14 @@ impl Workload for Driver {
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
-        let plan = Plan::draw(self.shape, self.level, clients as ClientId, ctx.random());
+        let allocators = ctx.topology().ips_in_group(allocator::GROUP).len();
+        let plan = Plan::draw(
+            self.shape,
+            self.level,
+            allocators as AllocatorId,
+            clients as ClientId,
+            ctx.random(),
+        );
         let kind = RESOURCES[plan.resources.len() - 1];
         let all = plan.resources.keys().copied().collect();
         let group = plan.group();
@@ -489,20 +529,37 @@ async fn faults_end(ctx: &SimContext, registry: &Registry) -> SimulationResult<(
 fn log(events: &[Event]) -> String {
     let line = |event: &Event| match event.what {
         What::Moved(_)
-        | What::AllocatorBooted
-        | What::AllocatorStopped
+        | What::AllocatorBooted { .. }
+        | What::AllocatorStopped { .. }
+        | What::ListPublished { .. }
+        | What::ListSeen { .. }
+        | What::ResourceGained { .. }
+        | What::ResourceGivenUp { .. }
         | What::ClientBooted { .. }
         | What::ClientStopped { .. }
         | What::FaultsEnded
         | What::Count(SPLIT | HEALED) => {
-            let client = match event.what {
+            let who = match event.what {
                 What::ClientBooted { client } | What::ClientStopped { client } => {
                     format!(" {client}")
                 }
+                What::AllocatorBooted { allocator } | What::AllocatorStopped { allocator } => {
+                    format!(" {allocator}")
+                }
+                What::ListPublished { version } => format!(" {version}"),
+                What::ListSeen { member, version } => format!(" {version} by {member:?}"),
+                What::ResourceGained {
+                    allocator,
+                    resource,
+                }
+                | What::ResourceGivenUp {
+                    allocator,
+                    resource,
+                } => format!(" {resource} by {allocator}"),
                 _ => String::new(),
             };
             Some(format!(
-                "\n    at {} ns: {}{client}",
+                "\n    at {} ns: {}{who}",
                 event.at,
                 event.what.kind()
             ))

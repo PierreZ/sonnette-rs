@@ -1,8 +1,9 @@
 # A ring of allocators
 
 Built: which allocator owns a resource (`Ring`, #72), and the client of several
-allocators (`RingClient`, #73). Planned for v0.1: an example in #74, the simulation in
-#75. This file is the design of all of it.
+allocators (`RingClient`, #73), and the simulation of both (#75,
+[simulation.md](simulation.md)). Planned for v0.1: an example in #74. This file is the
+design of all of it.
 
 A ring spreads **many resources** over many allocators. It never splits one
 resource: each resource has one owner. One resource with too many clients for one
@@ -161,7 +162,14 @@ Dynamo does it with gossip and an administrator who adds and removes nodes (§4.
   in the wrong order.
 - **One version is one list.** Two lists with the same version would never be
   brought together: this is an error of the program that the library cannot see.
-- A process may skip versions.
+- **A client may skip versions. An allocator goes through every list, in order**
+  (OQ-S68). A list that it missed can have given one of its resources to another
+  allocator for a while. If the next list gives it back, the two lists that this
+  allocator knows both name it as the owner. `Ring::moves` between them says that
+  nothing moved, and it would go on with books that are out of date, without learning
+  mode. So the program also brings it the lists in between, and it calls `Ring::moves`
+  for each. An allocator that cannot get them gives up all that it owns and takes it
+  over again.
 - **A process has a list before it starts.** An allocator that restarts must not go
   back to an old list from its own disk without asking for the current one.
 
@@ -245,8 +253,8 @@ stops, and the capacity is the same one.
 
 No grant for that entry, and the other entries are answered as usual. This is what
 happens with any resource that is not configured (D9). The response does not say why
-(OQ-S54): the client keeps its lease until the end, asks again after its refresh
-interval or the floor of 5 s, and then falls back. It does not look for another
+(OQ-S54): the client keeps its lease until the end, asks again after the refresh
+interval of the lease that it holds, 5 s at least, and then falls back. It does not look for another
 allocator by itself.
 
 This also happens when the client has the new list before the new owner. The next
@@ -278,10 +286,10 @@ stop an allocator that has not seen the new one.
 ### The safe case
 
 Let `W` be the time between the first process that has the new list and the last one,
-allocators and clients. If
+allocators and clients. If everybody had the list before, and
 
 ```text
-W ≤ (L × (1 − ρ)/(1 + ρ) − R − floor) / (1 + ρ)
+W ≤ (L × (1 − ρ)/(1 + ρ) − R − max(R, floor)) / (1 + ρ)
 ```
 
 then **moving a resource puts nothing out twice, and no client loses its lease**, in a
@@ -289,26 +297,30 @@ calm run. The right side, with `ρ` = 5 % and a floor of 5 s:
 
 | `L` | `R` | `W` at most |
 |---|---|---|
-| 60 s | 10 s | 37 s |
-| 60 s | 16 s | 31 s |
-| 60 s | 20 s | 27 s |
-| 120 s | 30 s | 70 s |
+| 60 s | 10 s | 32 s |
+| 60 s | 16 s | 21 s |
+| 60 s | 20 s | 13 s |
+| 120 s | 30 s | 46 s |
 
 Why:
 
 1. A client's last lease from the old owner was granted at most `R` before the client
    got the new list. The old owner counts it for `L`. So before `W` is over, it does not
    give this capacity to anybody else.
-2. The client reaches the new owner within `W` and one floor, before its lease ends
+2. The client reaches the new owner within `W` and one refresh interval, before its lease ends
    and before learning mode does. So the new owner knows every lease when it starts to
    use its algorithm.
 
-**This is for a new owner that answers.** One that has no list yet, or an old one,
-answers without a grant, and the client asks again after the floor. One that does not
-run yet does not answer at all. The wait is then the request timeout and the backoff,
-which grows: up to 8.7 s after half a minute, in place of the floor of 5 s. That takes
-the 37 s of the first row down to 33 s. So start a new allocator before the clients get
-its list.
+**The second `R` is for a new owner that answers and has no list yet, or an old one.** It
+gives no grant. The client still holds its lease, so it waits for the refresh interval of
+that one before it asks again (OQ-S69). An owner that does not run yet does not answer at
+all. The wait is then the request timeout and the backoff, which grows: 6 s the first
+time, and up to 8.7 s after half a minute. That is the longer one only when `R` is
+short. In both cases what helps is **the list at the new owner before the clients get
+it**.
+
+An allocator that missed the list before is outside of this rule. It can think that it
+owned the resource all along, and then it does not learn when the clients come back to it.
 
 It is a rule for the program, which knows how fast its lists travel. Lost messages use
 up the same time. Shrink windows (I3) are there as before, and learning mode can make
@@ -371,12 +383,23 @@ it was above the capacity:
 
 In no run did a lease of the old owner live longer than the bound of "Until when". With
 learning mode and no release, the first time that anything was out twice was 52 s after the
-first process had the list. No client lost its lease with `W` = 37 s, the bound above (500
+first process had the list. No client lost its lease with `W` = 37 s (500
 runs); with 45 s it happened in 4 runs of 500, and with 55 s in 53.
 
 The library itself is tested the same way, in `crates/sonnette/tests/ring/`: any lists
 at any time, with and without a storage, lost and late messages. 4 000 runs of each
-property held, among them the two bounds of "The safe case", 37 s and 33 s.
+property held, among them the bound of "The safe case", also with the three other pairs
+of `L` and `R` of its table.
+
+An earlier version of this file had the floor of 5 s in place of the second `R`, and so 27 s
+for `L` = 60 s and `R` = 20 s. With that bound the property failed after 169 runs: the
+new owner got the list after 19 s, and clients that had asked it before that came back
+only after their 20 s. With `R` = 10 s the old bound of 37 s held in 4 000 runs, but nothing
+guarantees it.
+
+The simulation ([simulation.md](simulation.md)) has lists that travel at any speed, also
+to allocators that crash, start late or never hear of it. It found the missed list
+of "The list": an allocator that had missed one put a capacity out twice.
 
 ## With stored leases
 
@@ -424,7 +447,7 @@ Times in seconds.
 | 4 | x has the list. It asks a4 at once, `has` 60, and gets 60 | 60 | 60 | 120 |
 | 6 | y asks a2, which has the old list: 60 | 60 | 60 | 120 |
 | 9 | a2 has the list. It forgets `users` | 60 | 60 | 120 |
-| 16, 21 | y asks a2: no grant. Its lease ends at 60 | 60 | 60 | 120 |
+| 16 | y asks a2: no grant. It would ask again at 26. Its lease ends at 60 | 60 | 60 | 120 |
 | 23 | y has the list. It asks a4 at once, `has` 60, and gets 60 | 60 | 60 | 120 |
 | 60 | Learning mode ends. From now on a4 runs the algorithm | 60 | 60 | 120 |
 
