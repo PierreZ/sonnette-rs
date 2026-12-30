@@ -18,7 +18,7 @@ Read in this order:
 | [invariants.md](invariants.md) | The properties that the simulation checks |
 | [simulation.md](simulation.md) | The moonpool simulation: system, workloads, faults, judges |
 | [hierarchy.md](hierarchy.md) | A tree or a ring of allocators. Not in v0.1 |
-| [dimensions.md](dimensions.md) | Several resources per tenant, and DRF. Planned as v0.2 |
+| [dimensions.md](dimensions.md) | Several resources per tenant, and DRF |
 | [deviations.md](deviations.md) | Where sonnette departs from a source, and why |
 | [open-questions.md](open-questions.md) | Questions that Pierre answered, decisions taken here, and where the brief and the sources differ |
 
