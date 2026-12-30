@@ -1,8 +1,8 @@
 //! The state machine that hands out the leases.
 
 use crate::{
-    Claim, EqualWeights, Grant, Id, LeaseStore, MemoryStore, Quantity, Release, Request,
-    ResourceConfig, Response, StoredLease, Timestamp, Weights,
+    Claim, Duration, EqualWeights, Grant, Id, LeaseStore, MemoryStore, Quantity, Release, Request,
+    ResourceConfig, ResourceRequest, Response, StoredLease, Timestamp, Weights,
 };
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
@@ -20,10 +20,12 @@ use std::collections::BTreeMap;
 /// the tenants (`W`) and the store of the leases of one resource (`S`). With
 /// `()` as the tenant, the capacity is shared between clients.
 ///
-/// There is no learning mode yet: a new allocator hands out the whole
-/// capacity at once, also after a restart while old leases are still out.
+/// A new allocator does not know which leases an earlier one gave. So each
+/// resource starts in learning mode: for one lease length, unless configured
+/// otherwise, a client only gets back what it says it has, and a new client
+/// gets zero (`docs/design/failover.md`).
 ///
-/// Source: Doorman server.go:726-811 and resource.go:27-113;
+/// Source: Doorman server.go:726-811 and resource.go:27-113; design.md:536-542;
 /// `docs/design/lease-protocol.md`, "What the allocator does with a request";
 /// `docs/design/deviations.md`, D1, D7 and D9.
 #[derive(Debug)]
@@ -33,6 +35,8 @@ where
     I: Timestamp,
 {
     weights: W,
+    /// When the allocator was created. Doorman's `becameMasterAt`.
+    started: I,
     /// The latest time seen.
     now: I,
     resources: BTreeMap<R, Resource<Q, I, S>>,
@@ -43,6 +47,8 @@ where
 struct Resource<Q: Quantity, I: Timestamp, S> {
     config: ResourceConfig<Q, I::Duration>,
     store: S,
+    /// The last point of learning mode, or `None` if there is none.
+    learning_until: Option<I>,
 }
 
 /// What [`Allocator::status`] says about one resource.
@@ -62,8 +68,8 @@ pub struct ResourceStatus<Q> {
     pub leases: usize,
     /// The configured capacity. Doorman resource.go:177-178.
     pub capacity: Q,
-    /// Whether the resource is in learning mode. Always false for now.
-    /// Doorman resource.go:181-183.
+    /// Whether the resource is in learning mode. Doorman
+    /// resource.go:181-183.
     pub in_learning_mode: bool,
 }
 
@@ -77,17 +83,19 @@ where
     W: Weights<T>,
     S: LeaseStore<(T, C), Q, I>,
 {
-    /// An allocator with no resource and no lease.
+    /// An allocator with no resource and no lease. The learning mode of every
+    /// resource counts from `now`, also for one that is added later.
     ///
     /// Create a new one each time the program becomes the active allocator;
     /// never reuse the value of an earlier term.
     ///
-    /// Source: Doorman server.go:439-456 (a new master starts empty);
-    /// `docs/design/failover.md`, "Which allocator is active".
+    /// Source: Doorman server.go:439-456 (a new master starts empty) and
+    /// 169-180 (`GetLearningModeEndTime`); `docs/design/failover.md`, "Which allocator is active".
     #[must_use]
     pub fn new(now: I, weights: W) -> Self {
         Self {
             weights,
+            started: now,
             now,
             resources: BTreeMap::new(),
             keys: PhantomData,
@@ -98,10 +106,12 @@ where
     ///
     /// The leases of a resource that exists are kept, and the new
     /// configuration applies from the next decision. When the capacity goes
-    /// down, what is out stays out until each client asks again.
+    /// down, what is out stays out until each client asks again. The end of
+    /// learning mode is fixed when the resource is added: a new configuration
+    /// does not move it.
     ///
     /// Source: Doorman server.go:188-219 and resource.go:115-125
-    /// (`LoadConfig`); `docs/design/lease-protocol.md`, "Capacity that
+    /// (`LoadConfig`), 142-166 (the end of learning mode); `docs/design/lease-protocol.md`, "Capacity that
     /// changes".
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, I::Duration>)
     where
@@ -126,15 +136,23 @@ where
         if let Some(known) = self.resources.get_mut(&resource) {
             known.config = config;
         } else {
-            let store = store();
-            self.resources.insert(resource, Resource { config, store });
+            let duration = config.learning_mode_duration();
+            let learning_until =
+                (duration > I::Duration::ZERO).then(|| self.started.saturating_add(duration));
+            let added = Resource {
+                config,
+                store: store(),
+                learning_until,
+            };
+            self.resources.insert(resource, added);
         }
     }
 
     /// Forgets a resource and its leases. Requests for it get no grant.
     ///
     /// The clients still use their leases until these expire: a resource that
-    /// is added again before that can be granted twice.
+    /// is added again before that can be granted twice, because its learning
+    /// mode still counts from the creation of the allocator.
     ///
     /// Source: `docs/design/deviations.md`, D9.
     pub fn remove_resource(&mut self, resource: &R) {
@@ -147,7 +165,8 @@ where
     /// The entries are handled one after the other. An entry for a resource
     /// that is not configured gets no grant. A client may get less than its
     /// share while others still hold the capacity; it gets the rest when it
-    /// asks again.
+    /// asks again. In learning mode a client gets exactly its `has`, or zero
+    /// without one, whatever the capacity and the algorithm.
     ///
     /// The cost of an entry grows with the number of leases of its resource.
     ///
@@ -166,7 +185,7 @@ where
                 continue;
             };
             let key = (entry.tenant.clone(), request.client.clone());
-            let capacity = resource.decide(now, &self.weights, key, entry.wants);
+            let capacity = resource.decide(now, &self.weights, key, entry);
             grants.push(Grant {
                 tenant: entry.tenant.clone(),
                 resource: entry.resource.clone(),
@@ -224,7 +243,7 @@ where
             sum_wants: 0,
             leases: 0,
             capacity: resource.config.capacity(),
-            in_learning_mode: false,
+            in_learning_mode: resource.is_learning(now),
         };
         resource.store.for_each(&mut |_, lease| {
             if now <= lease.expiry {
@@ -244,21 +263,33 @@ where
 }
 
 impl<Q: Quantity, I: Timestamp, S> Resource<Q, I, S> {
+    /// Whether the resource is in learning mode at `now`. The last point is
+    /// included, because a lease is still valid at its expiry.
+    ///
+    /// Source: Doorman resource.go:108; `docs/design/deviations.md`, D17.
+    fn is_learning(&self, now: I) -> bool {
+        self.learning_until.is_some_and(|until| now <= until)
+    }
+
     /// Computes the grant of one client and records it.
     ///
-    /// Source: Doorman resource.go:100-113 (`Decide`).
-    fn decide<C: Id, T: Id>(
+    /// Source: Doorman resource.go:100-113 (`Decide`) and algorithm.go:295-302
+    /// (`Learn`).
+    fn decide<C: Id, T: Id, R>(
         &mut self,
         now: I,
         weights: &impl Weights<T>,
         key: (T, C),
-        wants: Q,
+        entry: &ResourceRequest<T, R, Q>,
     ) -> Q
     where
         S: LeaseStore<(T, C), Q, I>,
     {
         self.store.clean(now);
-        let has = if self.config.algorithm().respects_capacity() {
+        let wants = entry.wants;
+        let has = if self.is_learning(now) {
+            entry.has.unwrap_or(Q::ZERO)
+        } else if self.config.algorithm().respects_capacity() {
             let share = self.share(weights, &key, wants);
             share.min(self.available(&key))
         } else {

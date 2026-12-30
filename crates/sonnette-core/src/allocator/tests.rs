@@ -1,7 +1,9 @@
 use super::*;
+use crate::Response;
 use crate::{Algorithm, FairShare, Nanos, NanosDuration, NoAlgorithm, ProportionalShare, Static};
-use crate::{ResourceRequest, Response};
 use proptest::prelude::*;
+
+mod learning;
 
 const LEASE: u64 = 60;
 const REFRESH: u64 = 16;
@@ -19,7 +21,8 @@ impl Weights<u8> for Listed {
 
 type Tested<T, W> = Allocator<u8, T, char, u64, Nanos, W>;
 
-fn config(
+/// The default configuration: learning mode lasts one lease length.
+fn learning_config(
     capacity: u64,
     algorithm: impl Algorithm<u64> + 'static,
 ) -> ResourceConfig<u64, NanosDuration> {
@@ -27,7 +30,15 @@ fn config(
     ResourceConfig::new(capacity, Box::new(algorithm), lease, refresh).expect("a valid config")
 }
 
-/// An allocator with the resource `'r'`.
+/// Without learning mode: the first request runs the algorithm.
+fn config(
+    capacity: u64,
+    algorithm: impl Algorithm<u64> + 'static,
+) -> ResourceConfig<u64, NanosDuration> {
+    learning_config(capacity, algorithm).with_learning_mode_duration(NanosDuration::ZERO)
+}
+
+/// An allocator with the resource `'r'` and no learning mode.
 fn allocator<T: Id, W: Weights<T>>(
     weights: W,
     capacity: u64,
