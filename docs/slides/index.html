@@ -1,0 +1,668 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Admission control papers</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- One file, no dependency, no network. Open it in a browser. The numbers and the
+     claims come from docs/design: change them there first. -->
+<style>
+:root{color-scheme:light;--ink:#14182b;--soft:#555c73;--line:#d5d9e6;--zone:#eef2ff;--main:#1240e0;--a:#1240e0;--b:#c2570c;--c:#0b7f73;--bad:#c21f3a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:#fff;color:var(--ink);font:17px/1.5 "Avenir Next","Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif}
+h1,h2,h3,p,ul,ol{margin:0}
+h2{font-size:28px;line-height:1.12;font-weight:650;letter-spacing:-.01em;text-wrap:balance}
+h3{font-size:1.1em;line-height:1.3}
+ul,ol{padding-left:1.2em}li+li{margin-top:.45em}
+a{color:var(--main)}
+code,pre{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.9em}
+pre{margin:0;background:var(--zone);padding:18px 20px;overflow-x:auto;line-height:1.5}
+.slide{display:flex;flex-direction:column;gap:18px;padding:22px 18px 30px;border-bottom:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;gap:16px;color:var(--soft);font-size:14px}
+.top b{color:var(--main)}
+.body{display:flex;flex-direction:column;gap:20px}
+.cols{display:grid;gap:22px}
+.stackd{display:flex;flex-direction:column;gap:16px}
+.zone{background:var(--zone);padding:18px 20px}
+.note{color:var(--soft)}
+.key{font-weight:650}
+.big{font-size:40px;line-height:1.05;font-weight:650;color:var(--main);display:block}
+.fig{overflow-x:auto}
+.fig svg{display:block;width:100%;min-width:620px;height:auto}
+.fig svg[viewBox^="0 0 3"],.fig svg[viewBox^="0 0 5"]{min-width:0}
+svg text{font-family:inherit;font-size:18px;fill:var(--ink)}
+svg .s{fill:var(--soft);font-size:16px}svg .w{fill:#fff}svg .m{text-anchor:middle}svg .e{text-anchor:end}svg .h{font-weight:650}
+svg .bx{fill:#fff;stroke:var(--ink);stroke-width:2}svg .zn{fill:var(--zone)}
+svg .ln{stroke:var(--ink);stroke-width:2;fill:none}svg .lm{stroke:var(--main);stroke-width:2.5;fill:none}
+svg .bad{fill:none;stroke:var(--bad);stroke-width:2;stroke-dasharray:6 4}
+svg .fa{fill:var(--a)}svg .fb{fill:var(--b)}svg .fc{fill:var(--c)}svg .fg{fill:#c9cfdf}svg .tr{fill:var(--bad)}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:560px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--line)}
+thead th{border-bottom:2px solid var(--ink)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.title{background:var(--main);color:#fff}
+.title .top,.title .top b,.title .note{color:#dbe3ff}
+h1{font-size:40px;line-height:1.05;font-weight:650;letter-spacing:-.02em;text-wrap:balance}
+.title svg text{fill:#fff}
+/* the playground */
+.play label{display:grid;grid-template-columns:110px minmax(0,1fr) 56px;gap:12px;align-items:center;min-height:44px}
+.play output{text-align:right;font-variant-numeric:tabular-nums;font-weight:650}
+.play input{width:100%;accent-color:var(--k,var(--ink))}
+.alg{display:grid;gap:4px}
+.alg+.alg{margin-top:14px}
+.alg header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.over{color:var(--bad);font-weight:650}
+.track{position:relative;height:34px;background:#e3e7f2;display:flex;overflow:hidden}
+.track i{display:flex;align-items:center;justify-content:center;flex:none;color:#fff;font-style:normal;font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden}
+.track u{position:absolute;top:0;bottom:0;width:3px;background:var(--ink)}
+.play button{font:inherit;min-height:40px;padding:4px 14px;border:1.5px solid var(--ink);background:#fff;color:var(--ink);cursor:pointer}
+.play button:hover{background:var(--zone)}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+#bar{display:none}
+:focus-visible{outline:3px solid var(--b);outline-offset:2px}
+/* deck: one slide at a time on a 1280 by 720 stage, scaled to the window */
+@media screen{
+.deck,.deck body{height:100%;overflow:hidden;background:#dfe3ee}
+.deck .slide{display:none;position:absolute;left:50%;top:calc(50% - 26px);width:1280px;height:720px;transform:translate(-50%,-50%) scale(var(--z,1));border:0;background-color:#fff}
+.deck .slide.title{background:var(--main)}
+.deck .slide.on{display:flex}
+.deck #bar{display:flex;position:fixed;inset:auto 0 0 0;height:52px;align-items:center;gap:8px;padding:0 14px;background:var(--ink);color:#fff}
+}
+#bar button,#bar select{font:inherit;font-size:16px;height:44px;min-width:44px;background:transparent;color:#fff;border:0;cursor:pointer;padding:0 12px}
+#bar button:hover,#bar select:hover{background:#2c3350}
+#bar select{flex:1;max-width:620px;text-overflow:ellipsis}#bar option{color:#000}
+#bar span{margin-left:auto;font-variant-numeric:tabular-nums}
+.deck .slide,.pr .slide{padding:34px 56px 36px;gap:20px;font-size:21px;line-height:1.42}
+.deck h2,.pr h2{font-size:40px}.deck h1,.pr h1{font-size:66px;max-width:900px}
+.deck .top,.pr .top{font-size:17px}
+.deck .body,.pr .body{flex:1;justify-content:center;gap:26px}
+.deck .two,.pr .two{grid-template-columns:1fr 1fr;gap:44px;align-items:center}
+.deck .wide,.pr .wide{grid-template-columns:7fr 4fr;gap:44px;align-items:center}
+.deck .three,.pr .three{grid-template-columns:repeat(3,1fr);gap:28px}
+.deck .four,.pr .four{grid-template-columns:repeat(4,1fr);gap:28px}
+.deck .zone,.pr .zone{padding:22px 24px}
+.deck .fig svg,.pr .fig svg{min-width:0}
+.deck table,.pr table{font-size:19px}
+.deck pre,.pr pre{font-size:16px}
+.deck .big,.pr .big{font-size:52px}
+@media print{
+@page{size:1280px 720px;margin:0}
+*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+#bar{display:none!important}
+.slide{width:1280px;height:720px;break-after:page;break-inside:avoid;border:0;overflow:hidden}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#14182b"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1240e0"/></marker>
+</defs></svg>
+<main>
+
+<section class="slide title" data-t="Title">
+<div class="top"><b>sonnette</b><span>The papers behind it</span></div>
+<div class="body">
+<h1>One limit, many machines</h1>
+<p style="max-width:44em">How Dynamo, DynamoDB and Doorman decide who may use a shared capacity, and what sonnette takes from each.</p>
+<div class="fig"><svg viewBox="0 0 1168 250" role="img" aria-label="One capacity of 100 is split into leases of 50, 30 and 20 for three machines">
+<rect x="0" y="10" width="1168" height="64" fill="#fff"/><text x="584" y="50" style="fill:#1240e0;font-size:24px" class="m h">Capacity: 100 writes per second</text>
+<g fill="#fff" fill-opacity=".28"><path d="M0 74H584L500 170H0z"/><path d="M584 74H934L868 170H548z"/><path d="M934 74H1168V170H916z"/></g>
+<g fill="none" stroke="#fff" stroke-width="3"><rect x="1.5" y="170" width="497" height="70"/><rect x="549.5" y="170" width="317" height="70"/><rect x="917.5" y="170" width="249" height="70"/></g>
+<text x="250" y="212" class="m" style="font-size:22px">Machine 1 may use 50</text><text x="708" y="212" class="m" style="font-size:22px">Machine 2 may use 30</text><text x="1042" y="212" class="m" style="font-size:22px">Machine 3: 20</text>
+</svg></div>
+</div>
+</section>
+
+<section class="slide" data-t="The problem">
+<div class="top"><b>The problem</b><span>Doorman design.md:13-18</span></div>
+<h2>Every machine must say yes or no alone, and the total must still be right</h2>
+<div class="body"><div class="cols two">
+<div class="fig"><svg viewBox="0 0 560 420" role="img" aria-label="Requests of several tenants reach three machines, which all use one shared service">
+<g class="h"><rect class="fa" x="0" y="40" width="110" height="50"/><rect class="fb" x="0" y="185" width="110" height="50"/><rect class="fc" x="0" y="330" width="110" height="50"/>
+<text class="w m" x="55" y="71">Tenant A</text><text class="w m" x="55" y="216">Tenant B</text><text class="w m" x="55" y="361">Tenant C</text></g>
+<g stroke-width="2.5" fill="none"><path stroke="#1240e0" d="M110 60L230 60M110 65L230 200M110 70L230 340"/><path stroke="#c2570c" d="M110 205L230 75M110 210L230 212"/><path stroke="#0b7f73" d="M110 350L230 222M110 355L230 357"/></g>
+<g><rect class="bx" x="232" y="35" width="120" height="60"/><rect class="bx" x="232" y="180" width="120" height="60"/><rect class="bx" x="232" y="325" width="120" height="60"/>
+<text class="m" x="292" y="71">Machine 1</text><text class="m" x="292" y="216">Machine 2</text><text class="m" x="292" y="361">Machine 3</text></g>
+<path class="ln" marker-end="url(#ar)" d="M352 65L436 175"/><path class="ln" marker-end="url(#ar)" d="M352 210H434"/><path class="ln" marker-end="url(#ar)" d="M352 355L436 245"/>
+<rect x="438" y="150" width="122" height="120" fill="#14182b"/><text class="w m h" x="499" y="202">Shared</text><text class="w m h" x="499" y="228">service</text>
+<text class="s m" x="499" y="296">fixed capacity</text>
+</svg></div>
+<div class="stackd">
+<p>Doorman states four goals:</p>
+<ul>
+<li>Each client gets a rate limit and enforces it <b>itself</b>.</li>
+<li>All the traffic together does <b>not exceed</b> the capacity.</li>
+<li><b>No capacity is left unused.</b></li>
+<li>The capacity is shared <b>fairly</b>, for some definition of fair.</li>
+</ul>
+<p class="note">Asking a central server before each request would be exact. It would also add a network call to every request, and a server that must answer all of them.</p>
+</div></div></div>
+</section>
+
+<section class="slide" data-t="Why fixed slices fail">
+<div class="top"><b>The problem</b><span>Doorman design.md:46-48. The numbers are our example</span></div>
+<h2>A fixed slice per machine refuses work while capacity sits idle</h2>
+<div class="body"><div class="cols wide">
+<div class="fig"><svg viewBox="0 0 720 370" role="img" aria-label="Four machines with a limit of 25 each. Demand is 70, 10, 5 and 5. Machine 1 refuses 45 while the others are nearly idle">
+<text class="s" x="0" y="20">Capacity 100, cut into four fixed limits of 25</text>
+<g transform="translate(110,0)">
+<g class="zn"><rect x="0" y="40" width="200" height="54"/><rect x="0" y="120" width="200" height="54"/><rect x="0" y="200" width="200" height="54"/><rect x="0" y="280" width="200" height="54"/></g>
+<rect class="fa" x="0" y="40" width="200" height="54"/><rect class="bad" x="201" y="41" width="358" height="52"/>
+<rect class="fa" x="0" y="120" width="80" height="54"/><rect class="fa" x="0" y="200" width="40" height="54"/><rect class="fa" x="0" y="280" width="40" height="54"/>
+<path class="ln" d="M200 32V344"/><text class="s" x="208" y="350">limit 25</text>
+<text class="w h" x="14" y="73">25 admitted</text><text class="tr h" x="300" y="73">45 refused</text>
+<text x="92" y="153">10</text><text x="52" y="233">5</text><text x="52" y="313">5</text></g>
+<text x="0" y="73">Machine 1</text><text x="0" y="153">Machine 2</text><text x="0" y="233">Machine 3</text><text x="0" y="313">Machine 4</text>
+</svg></div>
+<div class="stackd">
+<p>The demand is 70 + 10 + 5 + 5 = <b>90</b>. It fits in 100.</p>
+<p>The service still admits only <b>45</b>. The unused part of machines 2, 3 and 4 cannot reach machine 1.</p>
+<p>Raise every limit to 70 and the opposite happens: on a busy day the four machines send <b>280</b>.</p>
+<p class="key">The limit of a machine has to follow the demand of the others.</p>
+</div></div></div>
+</section>
+
+<section class="slide" data-t="The three sources">
+<div class="top"><b>The problem</b><span>docs/design/sources.md</span></div>
+<h2>Three systems, three parts of the answer</h2>
+<div class="body">
+<div class="cols three">
+<div class="zone stackd"><span class="big">2007</span><h3>Dynamo, Amazon</h3><p>One node protects its user requests from its own background work, with a feedback loop on measured latency.</p><p class="note">SOSP 2007, section 6.5</p></div>
+<div class="zone stackd"><span class="big">2016</span><h3>Doorman, YouTube</h3><p>A server lends capacity to clients for a limited time. Its design says how to share and what to do when things fail.</p><p class="note">Open source, last commit in 2016</p></div>
+<div class="zone stackd"><span class="big">2022</span><h3>DynamoDB, Amazon</h3><p>Why limits per partition failed over the years, and the global admission control (GAC) that replaced them.</p><p class="note">USENIX ATC 2022, section 4</p></div>
+</div>
+<p><b>Dynamo is not DynamoDB.</b> Dynamo was a system that each Amazon team ran for itself. DynamoDB is a managed service with many customers on the same machines. The two share a name and little of their architecture. So Dynamo balances work <em>inside one node</em>, and DynamoDB has to be fair <em>between customers</em>.</p>
+</div>
+</section>
+
+<section class="slide" data-t="Dynamo: background work">
+<div class="top"><b>Dynamo, 2007</b><span>SOSP 2007 §6.5</span></div>
+<h2>In Dynamo, the noisy neighbour was the node itself</h2>
+<div class="body"><div class="cols two">
+<div class="stackd">
+<p>Dynamo is a key-value store built to stay writable when machines fail. Each key has several copies, usually three. A read or a write waits for two of them.</p>
+<p>Keeping the copies equal takes work in the background:</p>
+<ul>
+<li><b>Replica synchronization</b> repairs copies that differ.</li>
+<li><b>Data handoff</b> moves data to its right owner, after a failure or when a node joins or leaves.</li>
+</ul>
+<p>That work uses the same disks as the <code>get</code> and <code>put</code> of users. In early production it slowed them down.</p>
+</div>
+<div class="fig"><svg viewBox="0 0 540 360" role="img" aria-label="Foreground gets and puts and background tasks compete for the same disk">
+<rect class="zn" x="0" y="0" width="540" height="360"/><text class="s" x="20" y="32">One Dynamo node</text>
+<rect class="fa" x="30" y="60" width="210" height="84"/><text class="w m h" x="135" y="96">Foreground</text><text class="w m" x="135" y="122">get, put</text>
+<rect class="fb" x="300" y="60" width="210" height="84"/><text class="w m h" x="405" y="96">Background</text><text class="w m" x="405" y="122">sync, handoff</text>
+<path class="ln" marker-end="url(#ar)" d="M135 144L215 236"/><path class="ln" marker-end="url(#ar)" d="M405 144L325 236"/>
+<rect x="150" y="240" width="240" height="84" fill="#14182b"/><text class="w m h" x="270" y="276">Local database</text><text class="w m" x="270" y="302">limited disk time</text>
+</svg></div>
+</div>
+<p class="key">The question of section 6.5: how much background work can run without hurting users?</p>
+</div>
+</section>
+
+<section class="slide" data-t="Dynamo: the feedback loop">
+<div class="top"><b>Dynamo, 2007</b><span>SOSP 2007 §6.5</span></div>
+<h2>Measure what users feel, then give the background what is left</h2>
+<div class="body">
+<div class="fig"><svg viewBox="0 0 1168 285" role="img" aria-label="Feedback loop: foreground work is measured, a percentile is compared with a threshold, the controller sets the number of slices for background tasks, which share the disk with foreground work">
+<g><rect class="fa" x="0" y="40" width="230" height="100"/><rect class="bx" x="313" y="40" width="230" height="100"/><rect class="bx" x="626" y="40" width="230" height="100"/><rect class="fb" x="939" y="40" width="229" height="100"/></g>
+<g class="m"><text class="w h m" x="115" y="84">Foreground work</text><text class="w m" x="115" y="110">runs on the disk</text>
+<text class="h m" x="428" y="84">Monitor</text><text class="m" x="428" y="110">last 60 s, p99 read</text>
+<text class="h m" x="741" y="84">Controller</text><text class="m" x="741" y="110">compare with 50 ms</text>
+<text class="w h m" x="1053" y="84">Background tasks</text><text class="w m" x="1053" y="110">reserve time slices</text></g>
+<path class="lm" marker-end="url(#am)" d="M230 90H309"/><path class="lm" marker-end="url(#am)" d="M543 90H622"/><path class="lm" marker-end="url(#am)" d="M856 90H935"/>
+<path class="lm" marker-end="url(#am)" d="M1053 140V220H115V146"/>
+<text class="m" x="584" y="250">Fewer or more slices change the load on the disk, so the next measure changes too</text>
+<text class="s m" x="584" y="24">60 s, the 99th percentile and 50 ms are the example of the paper</text>
+</svg></div>
+<div class="cols three">
+<div><h3>What is watched</h3><p>Disk latency, failed database accesses, and time spent waiting in queues.</p></div>
+<div><h3>What is controlled</h3><p>Only the number of slices for background tasks. User requests are never refused by this loop.</p></div>
+<div><h3>What to remember</h3><p>No capacity number is configured. The node finds its limit by watching latency.</p></div>
+</div>
+<p class="note">sonnette does not use this in v0.1. It is the model for a later local guard based on latency.</p>
+</div>
+</section>
+
+<section class="slide" data-t="DynamoDB: partitions">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4. The capacities are the paper's example</span></div>
+<h2>DynamoDB first cut the capacity of a table evenly between its partitions</h2>
+<div class="body"><div class="cols wide">
+<div class="fig"><svg viewBox="0 0 720 380" role="img" aria-label="3200 units is 4 partitions of 800, 3600 is 4 of 900, 6000 is 8 of 750">
+<text class="h" x="0" y="24">Table with 3200 write units: 4 partitions of 800</text>
+<g class="fa"><rect x="0" y="38" width="94" height="66"/><rect x="98" y="38" width="94" height="66"/><rect x="196" y="38" width="94" height="66"/><rect x="294" y="38" width="94" height="66"/></g>
+<text class="w m" x="47" y="77">800</text><text class="w m" x="145" y="77">800</text><text class="w m" x="243" y="77">800</text><text class="w m" x="341" y="77">800</text>
+<text class="h" x="0" y="150">Raised to 3600: still 4 partitions, now 900 each</text>
+<g class="fa"><rect x="0" y="164" width="106" height="66"/><rect x="110" y="164" width="106" height="66"/><rect x="220" y="164" width="106" height="66"/><rect x="330" y="164" width="106" height="66"/></g>
+<text class="w m" x="53" y="203">900</text><text class="w m" x="163" y="203">900</text><text class="w m" x="273" y="203">900</text><text class="w m" x="383" y="203">900</text>
+<text class="h" x="0" y="276">Raised to 6000: each one splits, 8 partitions of 750</text>
+<g class="fa"><rect x="0" y="290" width="86" height="66"/><rect x="90" y="290" width="86" height="66"/><rect x="180" y="290" width="86" height="66"/><rect x="270" y="290" width="86" height="66"/><rect x="360" y="290" width="86" height="66"/><rect x="450" y="290" width="86" height="66"/><rect x="540" y="290" width="86" height="66"/><rect x="630" y="290" width="86" height="66"/></g>
+<g><text class="w m" x="43" y="329">750</text><text class="w m" x="133" y="329">750</text><text class="w m" x="223" y="329">750</text><text class="w m" x="313" y="329">750</text><text class="w m" x="403" y="329">750</text><text class="w m" x="493" y="329">750</text><text class="w m" x="583" y="329">750</text><text class="w m" x="673" y="329">750</text></g>
+</svg></div>
+<div class="stackd">
+<p>A customer buys a throughput for a <b>table</b>. One write unit is one write per second of an item up to 1 KB.</p>
+<p>The table lives in <b>partitions</b>, on many storage nodes. One partition may do at most 1000 write units in this example.</p>
+<p>Each storage node enforces the limit of <b>its</b> partitions. No global view is needed.</p>
+<p class="key">It is simple, and it assumes that the load is even.</p>
+</div></div></div>
+</section>
+
+<section class="slide" data-t="DynamoDB: hot partitions and dilution">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4. The traffic numbers are our example</span></div>
+<h2>Real load is not even, so customers were throttled below what they paid for</h2>
+<div class="body"><div class="cols two" style="align-items:start">
+<div class="stackd"><h3>Hot partition</h3>
+<div class="fig"><svg viewBox="0 0 540 270" role="img" aria-label="Partition 1 receives 1000 with a limit of 800, so 200 are refused. The three others receive 100 each">
+<g class="zn"><rect x="0" y="70" width="120" height="160"/><rect x="140" y="70" width="120" height="160"/><rect x="280" y="70" width="120" height="160"/><rect x="420" y="70" width="120" height="160"/></g>
+<g class="fa"><rect x="0" y="70" width="120" height="160"/><rect x="140" y="210" width="120" height="20"/><rect x="280" y="210" width="120" height="20"/><rect x="420" y="210" width="120" height="20"/></g>
+<rect class="bad" x="1" y="30" width="118" height="39"/><text class="tr h m" x="60" y="56">200 refused</text><path class="ln" d="M0 70H540"/><text class="s e" x="540" y="60">limit 800 each</text>
+<text class="w m" x="60" y="155">800</text><text class="m" x="200" y="200">100</text><text class="m" x="340" y="200">100</text><text class="m" x="480" y="200">100</text>
+<text class="s m" x="60" y="256">P1</text><text class="s m" x="200" y="256">P2</text><text class="s m" x="340" y="256">P3</text><text class="s m" x="480" y="256">P4</text>
+</svg></div>
+<p>The table uses 1300 of its 3200 units. P1 still refuses writes, because popular keys live there.</p></div>
+<div class="stackd"><h3>Throughput dilution</h3>
+<div class="fig"><svg viewBox="0 0 540 270" role="img" aria-label="A partition with a limit of 800 receiving 700 splits in two of 400. The half with the popular key refuses 300">
+<rect class="zn" x="0" y="70" width="160" height="160"/><rect class="fa" x="0" y="90" width="160" height="140"/><text class="w m" x="80" y="165">700</text><text class="s" x="0" y="60">limit 800</text>
+<path class="ln" marker-end="url(#ar)" d="M176 150H236"/><text class="s m" x="206" y="136">split</text>
+<rect class="fa" x="255" y="150" width="130" height="80"/><rect class="bad" x="256" y="90" width="128" height="59"/><text class="w m" x="320" y="196">400</text><text class="tr h m" x="320" y="125">300 refused</text>
+<rect class="zn" x="410" y="150" width="130" height="80"/><text class="m" x="475" y="196">0</text><text class="s" x="410" y="140">limit 400 each</text>
+<text class="s m" x="80" y="256">P1</text><text class="s m" x="320" y="256">P1a, popular key</text><text class="s m" x="475" y="256">P1b</text>
+</svg></div>
+<p>A partition that grows too big is split in two, and each half gets half of the limit. The popular key did not get colder.</p></div>
+</div>
+<p class="key">Customers answered by buying more than they needed, only to avoid throttling.</p>
+</div>
+</section>
+
+<section class="slide" data-t="DynamoDB: bursting">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4.1.1</span></div>
+<h2>First repair: let a partition spend what it saved in the last five minutes</h2>
+<div class="body"><div class="cols wide">
+<div class="fig"><svg viewBox="0 0 720 370" role="img" aria-label="Decision for a request: allocated bucket first, then burst bucket, and the node bucket">
+<text class="h m" x="130" y="24">Request</text><path class="ln" marker-end="url(#ar)" d="M130 34V62"/>
+<rect class="bx" x="10" y="66" width="240" height="84"/><text class="h m" x="130" y="102">Allocated bucket</text><text class="s m" x="130" y="128">share of this partition</text>
+<path class="lm" marker-end="url(#am)" d="M250 108H556"/><text x="270" y="98">has tokens</text>
+<path class="ln" marker-end="url(#ar)" d="M130 150V196"/><text class="s" x="142" y="180">empty</text>
+<rect class="bx" x="10" y="200" width="240" height="84"/><text class="h m" x="130" y="236">Burst bucket</text><text class="s m" x="130" y="262">unused, up to 300 s</text>
+<path class="lm" marker-end="url(#am)" d="M250 242H306"/>
+<rect class="bx" x="310" y="200" width="190" height="84"/><text class="h m" x="405" y="236">Node bucket</text><text class="s m" x="405" y="262">spare on machine</text>
+<path class="lm" d="M500 242H640V156" marker-end="url(#am)"/><text x="512" y="232">both have</text>
+<path class="ln" marker-end="url(#ar)" d="M130 284V324"/><path class="ln" d="M405 284V304H130"/><text class="tr h m" x="130" y="350">Throttled</text>
+<rect class="fc" x="560" y="66" width="160" height="84"/><text class="w h m" x="640" y="114">Admitted</text>
+</svg></div>
+<div class="stackd">
+<p>This helps with <b>short</b> peaks. A partition keeps its unused capacity for up to 300 seconds.</p>
+<p>A burst also needs spare capacity on the storage node, which hosts partitions of other customers.</p>
+<p>A write that bursts is checked against the nodes of the other replicas too.</p>
+<p class="key">It is best effort. A peak that lasts is still throttled.</p>
+</div></div></div>
+</section>
+
+<section class="slide" data-t="DynamoDB: adaptive capacity">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4.1.2</span></div>
+<h2>Second repair: raise the limit of a partition after it was throttled</h2>
+<div class="body">
+<div class="fig"><svg viewBox="0 0 1168 200" role="img" aria-label="A partition is throttled, the controller notices, its limit is raised. Requests were refused in between">
+<g><rect class="bx" x="0" y="30" width="250" height="90"/><rect class="bx" x="306" y="30" width="250" height="90"/><rect class="bx" x="612" y="30" width="250" height="90"/><rect class="bx" x="918" y="30" width="249" height="90"/></g>
+<text class="m h" x="125" y="70">Partition throttled</text><text class="m s" x="125" y="96">table is under its limit</text>
+<text class="m h" x="431" y="70">Controller sees it</text><text class="m s" x="431" y="96">compares used and bought</text>
+<text class="m h" x="737" y="70">Limit is raised</text><text class="m s" x="737" y="96">proportional control</text>
+<text class="m h" x="1042" y="70">Partition moves</text><text class="m s" x="1042" y="96">to a node with room</text>
+<path class="lm" marker-end="url(#am)" d="M250 75H302"/><path class="lm" marker-end="url(#am)" d="M556 75H608"/><path class="lm" marker-end="url(#am)" d="M862 75H914"/>
+<path d="M0 145H612" stroke="#c21f3a" stroke-width="8"/><text class="tr h" x="0" y="180">Requests are refused during this time</text>
+</svg></div>
+<div class="cols two">
+<div><h3>It worked well</h3><p>The paper reports that it removed more than 99.99 % of the throttling caused by uneven access.</p></div>
+<div><h3>It was still a repair</h3><p>It reacts only after customers were refused, and it is best effort. The limit is still attached to the partition.</p></div>
+</div>
+<p class="key">The real fix is to stop tying the limit to the place where the data lives.</p>
+</div>
+</section>
+
+<section class="slide" data-t="DynamoDB: global admission control">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4.2</span></div>
+<h2>Global admission control: count the table as a whole, admit locally</h2>
+<div class="body"><div class="cols wide">
+<div class="fig"><svg viewBox="0 0 720 440" role="img" aria-label="Request routers keep local token buckets and ask the GAC service for tokens every few seconds. Storage nodes keep a second layer of buckets">
+<rect x="200" y="0" width="320" height="80" fill="#1240e0"/><text class="w h m" x="360" y="35">GAC service</text><text class="w m" x="360" y="61">counts tokens of the table</text>
+<g><rect class="bx" x="0" y="180" width="200" height="90"/><rect class="bx" x="260" y="180" width="200" height="90"/><rect class="bx" x="520" y="180" width="200" height="90"/></g>
+<g><text class="h m" x="100" y="208">Request router 1</text><text class="h m" x="360" y="208">Request router 2</text><text class="h m" x="620" y="208">Request router 3</text></g>
+<g class="zn"><rect x="20" y="224" width="160" height="30"/><rect x="280" y="224" width="160" height="30"/><rect x="540" y="224" width="160" height="30"/></g>
+<rect class="fa" x="20" y="224" width="120" height="30"/><rect class="fa" x="280" y="224" width="60" height="30"/><rect class="fa" x="540" y="224" width="30" height="30"/>
+<path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M110 176L230 84"/><path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M360 176V84"/><path class="lm" marker-end="url(#am)" marker-start="url(#am)" d="M610 176L490 84"/>
+<text x="374" y="140">every few seconds</text>
+<path class="ln" marker-end="url(#ar)" d="M100 270V346"/><path class="ln" marker-end="url(#ar)" d="M360 270V346"/><path class="ln" marker-end="url(#ar)" d="M620 270V346"/><text class="s" x="374" y="315">admitted requests</text>
+<rect x="0" y="350" width="720" height="80" fill="#14182b"/><text class="w h m" x="360" y="384">Storage nodes</text><text class="w m" x="360" y="410">partition buckets stay as a second layer</text>
+</svg></div>
+<ol>
+<li>A router admits a request by taking tokens from its <b>local bucket</b>. No network call.</li>
+<li>Every few seconds, or when the bucket is empty, it <b>asks GAC</b> for more and reports what it used.</li>
+<li>GAC estimates the use of the <b>whole table</b> and gives the router its share for the next period.</li>
+<li>Tokens <b>expire</b>. A router that disappears takes nothing with it.</li>
+</ol>
+</div></div>
+</section>
+
+<section class="slide" data-t="DynamoDB: why GAC works">
+<div class="top"><b>DynamoDB, 2022</b><span>ATC 2022 §4.2. The traffic is the hot partition example</span></div>
+<h2>With one limit for the table, the hot partition is no longer a problem</h2>
+<div class="body">
+<div class="tbl"><table><thead><tr><th></th><th class="n">P1</th><th class="n">P2</th><th class="n">P3</th><th class="n">P4</th><th class="n">Table</th><th style="padding-left:30px">Result</th></tr></thead><tbody>
+<tr><td>Demand</td><td class="n">1000</td><td class="n">100</td><td class="n">100</td><td class="n">100</td><td class="n">1300</td><td></td></tr>
+<tr><td>Limit per partition</td><td class="n">800</td><td class="n">800</td><td class="n">800</td><td class="n">800</td><td class="n"></td><td style="padding-left:30px"><b style="color:var(--bad)">200 refused</b></td></tr>
+<tr><td>Limit per table (GAC)</td><td class="n">up to 1000</td><td class="n">up to 1000</td><td class="n">up to 1000</td><td class="n">up to 1000</td><td class="n">3200</td><td style="padding-left:30px"><b style="color:var(--c)">All admitted</b></td></tr>
+</tbody></table></div>
+<div class="cols three">
+<div><h3>State that can be lost</h3><p>A GAC server keeps no durable state. It rebuilds what it knows from the requests of the routers, so it can stop and restart at any time.</p></div>
+<div><h3>A service that can grow</h3><p>GAC servers form their own hash ring. Each one follows one or more token buckets.</p></div>
+<div><h3>Two layers</h3><p>Partition buckets stay, with a cap. If the first layer is wrong, one customer still cannot take a whole storage node.</p></div>
+</div>
+<p class="note">Two later pieces complete it. Busy partitions are moved to nodes with room (§4.3). A partition that stays busy is split where its load is, and not in the middle of its keys (§4.4).</p>
+</div>
+</section>
+
+<section class="slide" data-t="What the DynamoDB paper leaves out">
+<div class="top"><b>From DynamoDB to Doorman</b><span>docs/design/sources.md</span></div>
+<h2>The paper gives the shape of the system, and leaves four questions open</h2>
+<div class="body"><div class="cols two">
+<ol style="font-size:1.12em">
+<li>How is the share of each router <b>computed</b>?</li>
+<li>How long is a token <b>valid</b>?</li>
+<li>What does a router do when GAC <b>does not answer</b>?</li>
+<li>What does a restarted server <b>grant</b> before it knows who holds what?</li>
+</ol>
+<div class="zone stackd"><h3>Doorman answers all four</h3>
+<p>Doorman was built at YouTube for the same problem. Its clients rate-limit themselves, and a server gives each one its limit. It is archived now, but its design document and its Go code are public.</p>
+<p>That is why sonnette takes its general shape from both, and its precise rules from Doorman.</p></div>
+</div></div>
+</section>
+
+<section class="slide" data-t="Doorman: the lease">
+<div class="top"><b>Doorman, 2016</b><span>design.md:242-254, 332-391</span></div>
+<h2>Doorman lends capacity: a lease is a rate with an end date</h2>
+<div class="body"><div class="cols two">
+<div class="fig"><svg viewBox="0 0 540 440" role="img" aria-label="Sequence: the client asks with wants 60 and has nothing, gets 40. Later it asks with wants 60, has 40, and gets 55">
+<rect class="fa" x="0" y="0" width="130" height="46"/><text class="w h m" x="65" y="30">Client</text><rect x="410" y="0" width="130" height="46" fill="#14182b"/><text class="w h m" x="475" y="30">Server</text>
+<path stroke="#c9cfdf" stroke-width="3" d="M65 46V430M475 46V430"/>
+<path class="lm" marker-end="url(#am)" d="M65 104H470"/><text class="m" x="270" y="94">wants 60, has nothing</text>
+<path class="lm" marker-end="url(#am)" d="M475 164H70"/><text class="m" x="270" y="154">capacity 40, for 60 s</text>
+<rect class="zn" x="80" y="186" width="380" height="84"/><text class="m" x="270" y="222">The client admits 40 per second</text><text class="m" x="270" y="248">by itself, and asks again after 16 s</text>
+<path class="lm" marker-end="url(#am)" d="M65 324H470"/><text class="m" x="270" y="314">wants 60, has 40</text>
+<path class="lm" marker-end="url(#am)" d="M475 384H70"/><text class="m" x="270" y="374">capacity 55, for 60 s</text>
+</svg></div>
+<div class="stackd">
+<p>A request says two things about each resource:</p>
+<ul><li><b>wants</b>: the rate that the client would like.</li><li><b>has</b>: the rate that it holds now.</li></ul>
+<p>The answer has three:</p>
+<ul><li><b>capacity</b>: the rate it may use.</li><li><b>expiry</b>: when that right ends.</li><li><b>refresh interval</b>: when to ask again, long before the end.</li></ul>
+<p class="key">A client that crashes gives its capacity back by doing nothing.</p>
+<p class="note">16 s is the default refresh in the design. The 60 s and the rates are our example.</p>
+</div></div></div>
+</section>
+
+<section class="slide" data-t="Doorman: when the server is silent">
+<div class="top"><b>Doorman, 2016</b><span>design.md:283-291, 393-395</span></div>
+<h2>When the server is silent, the client first keeps its lease, then falls back</h2>
+<div class="body">
+<div class="fig"><svg viewBox="0 0 1168 235" role="img" aria-label="Timeline: lease granted, two failed refreshes, lease still valid until 60 s, then fallback">
+<rect class="fa" x="0" y="60" width="780" height="62"/><text class="w h" x="20" y="98">Lease valid: the client keeps its rate</text><rect class="fb" x="780" y="60" width="388" height="62"/><text class="w h m" x="974" y="98">No lease: fallback mode</text>
+<path class="ln" d="M0 145H1168"/>
+<g class="ln"><path d="M1 138V152M208 138V152M780 138V152"/></g>
+<text x="0" y="176">0 s</text><text class="s" x="0" y="200">granted</text><text class="m" x="208" y="176">16 s</text><text class="m tr" x="208" y="200">refresh fails, server is down</text><text class="m" x="494" y="176">retries, with a growing wait</text><text class="m" x="780" y="176">60 s</text><text class="s m" x="780" y="200">lease ends</text>
+<path d="M208 30H1168" stroke="#c21f3a" stroke-width="6"/><text class="tr h" x="208" y="20">Server does not answer</text>
+</svg></div>
+<div class="cols three">
+<div class="zone"><h3>Pessimistic</h3><p><b>Admit nothing.</b> The resource is safe, the work stops. For batch jobs with no user waiting.</p></div>
+<div class="zone"><h3>Optimistic</h3><p><b>Act as if everything was granted.</b> For user traffic, when the resource has another protection.</p></div>
+<div class="zone"><h3>Safe capacity</h3><p><b>Use a small rate</b> that the server gave in advance: a configured one, or the capacity divided by the number of clients.</p></div>
+</div>
+<p class="note">A short outage of the server is invisible: with a refresh at 16 s and a lease of 60 s, 44 s remain to bring it back.</p>
+</div>
+</section>
+
+<section class="slide" data-t="Doorman: the four algorithms (try it)">
+<div class="top"><b>Doorman, 2016</b><span>algorithms.md:17-69. Move the sliders</span></div>
+<h2>Four ways to split the same capacity</h2>
+<div class="body"><div class="cols two play">
+<div class="stackd">
+<div id="sl"></div>
+<div class="row"><button id="p1">Doorman's example</button><button id="p2">Everything fits</button><button id="p3">All want too much</button></div>
+<ul>
+<li><b>None</b> gives what is asked. No protection.</li>
+<li><b>Static</b> caps each client, not the total.</li>
+<li><b>ProportionalShare</b> gives an equal share, then the rest to those who ask for more, in proportion.</li>
+<li><b>FairShare</b> gives an equal share, then the rest in equal parts.</li>
+</ul>
+</div>
+<div id="algs" aria-live="polite"></div>
+</div></div>
+</section>
+
+<section class="slide" data-t="Doorman: max-min fairness, step by step">
+<div class="top"><b>Doorman, 2016</b><span>algorithm.go:86-94, algorithm_test.go:132-153</span></div>
+<h2>FairShare serves the smallest demand first and shares what it leaves</h2>
+<div class="body">
+<p>Capacity 120. A wants 1000, B wants 50, C wants 10.</p>
+<div class="cols three">
+<div class="stackd"><h3>1. 120 for three: 40 each</h3><div class="fig"><svg viewBox="0 0 340 168" role="img" aria-label="C wants 10, less than 40, and is served"><path class="zn" d="M0 56H340V160H0z"/><rect class="fc" x="230" y="134" width="90" height="26"/><rect class="bx" stroke-dasharray="5 4" x="20" y="56" width="90" height="104"/><rect class="bx" stroke-dasharray="5 4" x="125" y="56" width="90" height="104"/><text class="m" x="65" y="105">A ?</text><text class="m" x="170" y="105">B ?</text><text class="m h" x="275" y="118">C 10</text><text class="s" x="0" y="46">equal share 40</text></svg></div><p>C wants less than 40. It gets its <b>10</b> and leaves the rest.</p></div>
+<div class="stackd"><h3>2. 110 for two: 55 each</h3><div class="fig"><svg viewBox="0 0 340 168" role="img" aria-label="B wants 50, less than 55, and is served"><path class="zn" d="M0 17H340V160H0z"/><rect class="fc" x="230" y="134" width="90" height="26"/><rect class="fb" x="125" y="30" width="90" height="130"/><rect class="bx" stroke-dasharray="5 4" x="20" y="17" width="90" height="143"/><text class="m" x="65" y="90">A ?</text><text class="w m h" x="170" y="90">B 50</text><text class="m h" x="275" y="118">C 10</text></svg></div><p>B wants less than 55. It gets its <b>50</b>.</p></div>
+<div class="stackd"><h3>3. 60 for one</h3><div class="fig"><svg viewBox="0 0 340 168" role="img" aria-label="A gets the remaining 60"><rect class="fc" x="230" y="134" width="90" height="26"/><rect class="fb" x="125" y="30" width="90" height="130"/><rect class="fa" x="20" y="4" width="90" height="156"/><text class="w m h" x="65" y="90">A 60</text><text class="w m h" x="170" y="90">B 50</text><text class="m h" x="275" y="118">C 10</text></svg></div><p>A gets the last <b>60</b>. The sum is 120: nothing is lost.</p></div>
+</div>
+<div class="cols two">
+<p><b>Max-min fairness:</b> nobody can get more without taking from somebody who has the same or less.</p>
+<p class="note">Doorman's code stops after two rounds, so with three levels of demand it is not exact and can grant more than a client asked for. sonnette goes to the end.</p>
+</div></div>
+</section>
+
+<section class="slide" data-t="Doorman: how shares settle">
+<div class="top"><b>Doorman, 2016</b><span>algorithms.md:3, docs/design/algorithms.md</span></div>
+<h2>A right to a share is not a grant: others must give it back first</h2>
+<div class="body"><div class="cols two">
+<div class="stackd">
+<pre>available = capacity − what the others have
+grant     = min(share, available)</pre>
+<p>The server never takes a lease back. It waits for its holder to refresh, and gives less then.</p>
+<p>So right after demand changes a client may get less than its share. The total stays correct at each step, and the shares become correct a little later.</p>
+<p class="key">With stable demand and no lost message, three rounds are enough. In one round, every client refreshes once.</p>
+</div>
+<div class="stackd"><div class="tbl"><table style="min-width:0"><thead><tr><th>Capacity 100, both want 100</th><th class="n">c1 has</th><th class="n">c2 has</th></tr></thead><tbody>
+<tr><td>Round 1: c1 asks. It is alone</td><td class="n"><b>100</b></td><td class="n">0</td></tr>
+<tr><td>Round 1: c2 asks. Nothing is free</td><td class="n">100</td><td class="n"><b>0</b></td></tr>
+<tr><td>Round 2: c2 asks. Still nothing</td><td class="n">100</td><td class="n"><b>0</b></td></tr>
+<tr><td>Round 2: c1 asks. Its share is now 50</td><td class="n"><b>50</b></td><td class="n">0</td></tr>
+<tr><td>Round 3: c2 asks. 50 are free</td><td class="n">50</td><td class="n"><b>50</b></td></tr>
+</tbody></table></div>
+<p class="note">The sum never goes above 100.</p></div>
+</div></div>
+</section>
+
+<section class="slide" data-t="Doorman: learning mode">
+<div class="top"><b>Doorman, 2016</b><span>design.md:536-542, algorithm.go:295-302</span></div>
+<h2>A restarted server listens for one lease length before it decides</h2>
+<div class="body">
+<div class="fig"><svg viewBox="0 0 1168 170" role="img" aria-label="Old server, crash, learning mode for one lease length, then normal work">
+<rect x="0" y="30" width="300" height="64" fill="#14182b"/><text class="w h m" x="150" y="69">Old server grants leases</text>
+<rect class="bad" x="302" y="31" width="96" height="62"/><text class="tr m" x="350" y="69">down</text>
+<rect class="fb" x="400" y="30" width="420" height="64"/><text class="w h m" x="610" y="69">New server: learning mode</text>
+<rect class="fa" x="820" y="30" width="348" height="64"/><text class="w h m" x="994" y="69">Algorithm runs again</text>
+<path class="ln" marker-start="url(#ar)" marker-end="url(#ar)" d="M402 116H818"/><text class="m" x="610" y="146">one lease length</text>
+</svg></div>
+<div class="cols three">
+<div><h3>The danger</h3><p>State lives in memory only, so the new server knows no lease. If it ran the algorithm at once, it would hand out the whole capacity a second time.</p></div>
+<div><h3>The rule</h3><p>A client that says it <b>has 40</b> gets 40 back. A client that has nothing gets <b>0</b>, because the server cannot know what is free.</p></div>
+<div><h3>Why one lease length</h3><p>After that time, each old lease was either reported by its client or has expired. Nothing unknown is left.</p></div>
+</div>
+<p class="key">The clients are the backup of the server. This is what allows it to have no disk and no replica.</p>
+</div>
+</section>
+
+<section class="slide" data-t="Doorman: the server tree">
+<div class="top"><b>Doorman, 2016</b><span>design.md:204-220, 620-623, 767-805</span></div>
+<h2>To grow, a server becomes a client of another server</h2>
+<div class="body"><div class="cols wide">
+<div class="fig"><svg viewBox="0 0 720 385" role="img" aria-label="Three levels: root, regions, clusters, then clients. Refresh gets faster toward the root">
+<rect x="270" y="0" width="180" height="60" fill="#14182b"/><text class="w h m" x="360" y="37">Root</text>
+<g class="fa"><rect x="100" y="120" width="180" height="60"/><rect x="440" y="120" width="180" height="60"/></g><text class="w h m" x="190" y="157">Region 1</text><text class="w h m" x="530" y="157">Region 2</text>
+<g class="fc"><rect x="30" y="240" width="140" height="60"/><rect x="210" y="240" width="140" height="60"/><rect x="370" y="240" width="140" height="60"/><rect x="550" y="240" width="140" height="60"/></g>
+<text class="w h m" x="100" y="277">Cluster 1</text><text class="w h m" x="280" y="277">Cluster 2</text><text class="w h m" x="440" y="277">Cluster 3</text><text class="w h m" x="620" y="277">Cluster 4</text>
+<path class="ln" d="M330 60L200 120M390 60L520 120M170 180L105 240M210 180L275 240M510 180L445 240M550 180L615 240M80 300V345M120 300V345M260 300V345M300 300V345M420 300V345M460 300V345M600 300V345M640 300V345"/>
+<text class="m" x="360" y="374">Clients</text>
+</svg></div>
+<div class="stackd">
+<p>A cluster server adds up what its clients want, and asks its parent for that much. The answer is a lease like any other.</p>
+<ul><li>A child never grants a lease that outlives its own.</li><li>The refresh interval is halved at each level up, so that news travels fast.</li></ul>
+<p class="note">One server is planned for about 8,000 clients: 1,000 requests per second, one per client every 8 s.</p>
+</div></div>
+<div class="cols three">
+<div><span class="big">96.6 %</span>of the capacity handed out on average, in a simulated hour with crashes and spikes</div>
+<div><span class="big">106.05 %</span>handed out at the worst moment: a parent gave a child less than the child had already lent</div>
+<div><span class="big">2 min</span>at most to hand out everything again after a big shift in demand</div>
+</div></div>
+</section>
+
+<section class="slide" data-t="Side by side">
+<div class="top"><b>sonnette</b><span>docs/design/sources.md, deviations.md</span></div>
+<h2>Side by side: where sonnette takes each answer</h2>
+<div class="body"><div class="tbl"><table><thead><tr><th style="width:19%">Question</th><th style="width:25%">DynamoDB GAC</th><th style="width:26%">Doorman</th><th>sonnette</th></tr></thead><tbody>
+<tr><td>Who enforces</td><td>Request router, token bucket</td><td>Client, evenly spaced calls, no burst</td><td><b>Client, token bucket</b> of one second</td></tr>
+<tr><td>How shares are computed</td><td>Not described</td><td>None, Static, Proportional, Fair</td><td><b>The same four</b>, with exact max-min for FairShare</td></tr>
+<tr><td>How a grant ends</td><td>Tokens expire, length not given</td><td>Lease with an expiry time</td><td><b>Lease</b>, given as a duration</td></tr>
+<tr><td>Server unreachable</td><td>Not described</td><td>Pessimistic, optimistic, safe</td><td><b>All three</b>, safe capacity by default</td></tr>
+<tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b></td></tr>
+<tr><td>Fair between</td><td>Routers of one table</td><td>Clients</td><td><b>Tenants</b>, then the machines of each</td></tr>
+<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>One allocator</b> in v0.1</td></tr>
+</tbody></table></div>
+<p class="note">Dynamo's feedback loop is not in the table: it answers another question, how much one node can take. It can be added later as a local guard.</p>
+</div>
+</section>
+
+<section class="slide" data-t="What sonnette changes: tenants">
+<div class="top"><b>sonnette</b><span>docs/design/algorithms.md, "Two levels"; D7</span></div>
+<h2>The main addition: a tenant gets no more by using more machines</h2>
+<div class="body"><div class="cols two">
+<div class="stackd"><h3>Per client, as in Doorman</h3>
+<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 30 and 30, Y gets 30"><rect class="fa" x="0" y="20" width="178" height="80"/><rect class="fa" x="182" y="20" width="176" height="80"/><rect class="fb" x="362" y="20" width="178" height="80"/><text class="w h m" x="89" y="66">X, machine 1: 30</text><text class="w h m" x="270" y="66">X, machine 2: 30</text><text class="w h m" x="451" y="66">Y, machine 1: 30</text><text class="m" x="180" y="136">Tenant X: 60</text><text class="m" x="451" y="136">Tenant Y: 30</text></svg></div></div>
+<div class="stackd"><h3>Per tenant, as in sonnette</h3>
+<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 22 and 23, Y gets 45"><rect class="fa" x="0" y="20" width="131" height="80"/><rect class="fa" x="135" y="20" width="133" height="80"/><rect class="fb" x="272" y="20" width="268" height="80"/><text class="w h m" x="65" y="66">X, m1: 22</text><text class="w h m" x="201" y="66">X, m2: 23</text><text class="w h m" x="406" y="66">Y, machine 1: 45</text><text class="m" x="134" y="136">Tenant X: 45</text><text class="m" x="406" y="136">Tenant Y: 45</text></svg></div></div>
+</div>
+<p>Capacity 90. X runs on two machines, Y on one, and each machine wants 60. sonnette runs the algorithm twice: between tenants, with weights, then between the machines of each tenant.</p>
+<div class="cols three">
+<div><h3>Durations, not dates</h3><p>Clocks of two machines differ. A grant says "for 60 s", and each side counts on its own clock. The client stops a little early.</p></div>
+<div><h3>Whole numbers</h3><p>Shares are integers, rounded down. The same inputs give the same outputs everywhere.</p></div>
+<div><h3>No IO</h3><p>The library has no network, clock or thread. You pass the time and the messages in.</p></div>
+</div></div>
+</section>
+
+<section class="slide" data-t="The whole cycle in code">
+<div class="top"><b>sonnette</b><span>crates/sonnette/README.md, "Quick start"</span></div>
+<h2>The whole cycle, in code</h2>
+<div class="body"><div class="cols wide">
+<pre>// The allocator: 100 writes/s, lease 60 s, refresh 16 s
+let mut allocator = Allocator::new(start, EqualWeights);
+let writes = ResourceConfig::new(
+    100, Box::new(FairShare),
+    NanosDuration::from_secs(60),
+    NanosDuration::from_secs(16),
+)?
+.with_learning_mode_duration(NanosDuration::from_secs(0));
+allocator.set_resource(start, "writes", writes);
+
+// A machine that works for the tenant "shop"
+let mut client = Client::new("machine-1", ClientConfig::default());
+client.add(start, "shop", "writes", 30);
+
+if let Some(request) = client.poll(start) {
+    let response = allocator.on_request(start, &amp;request);
+    client.on_response(start, &amp;response);
+}
+let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1);</pre>
+<ul>
+<li><code>FairShare</code>, the lease and the refresh are <b>Doorman</b>.</li>
+<li>The learning mode is zero here because this is the very first allocator. Keep the default for any later one.</li>
+<li><code>poll</code> and <code>on_response</code> are where <b>your</b> network goes.</li>
+<li><code>try_acquire</code> is the local bucket of a <b>GAC</b> router. It asks nobody.</li>
+</ul>
+</div></div>
+</section>
+
+<section class="slide" data-t="What comes later, and sources">
+<div class="top"><b>sonnette</b><span>docs/design/sources.md</span></div>
+<h2>What to remember, and where to read more</h2>
+<div class="body"><div class="cols two">
+<div class="stackd">
+<ol>
+<li><b>Decide centrally, enforce locally.</b> The slow part runs every few seconds, the fast part on each request.</li>
+<li><b>Lend, never give.</b> With an end date on each grant, a crash repairs itself.</li>
+<li><b>Let the clients remember.</b> The server can then lose everything.</li>
+<li><b>Keep a second guard</b> close to the resource.</li>
+</ol>
+<h3>Not in v0.1</h3>
+<p>Fairness across several resources at once, such as writes and bytes (Dominant Resource Fairness, planned for v0.2). Trees of allocators. Guards based on latency, as in Dynamo or Bouncer.</p>
+</div>
+<div class="zone stackd"><h3>Sources</h3>
+<p><a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/dynamo.pdf">Dynamo: Amazon's Highly Available Key-value Store</a>, DeCandia et al., SOSP 2007, section 6.5</p>
+<p><a href="https://www.usenix.org/system/files/atc22-elhemali.pdf">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a>, Elhemali et al., USENIX ATC 2022, section 4</p>
+<p><a href="https://github.com/youtube/doorman/blob/e2b69e17fa85f7ccda14032ebf0daed034e2e7f7/doc/design.md">Doorman design document</a> and its <a href="https://github.com/youtube/doorman/blob/e2b69e17fa85f7ccda14032ebf0daed034e2e7f7/doc/algorithms.md">algorithms</a>, YouTube</p>
+<p><a href="https://github.com/PierreZ/sonnette-rs/tree/main/docs/design">The design of sonnette</a>, with the source of each mechanism</p></div>
+</div></div>
+</section>
+</main>
+
+<nav id="bar" aria-label="Slides"><button id="prev" aria-label="Previous slide">←</button><button id="next" aria-label="Next slide">→</button><select id="toc" aria-label="Go to slide"></select><span id="pos"></span><button id="full">Full screen</button></nav>
+
+<script>
+{
+const $=id=>document.getElementById(id),root=document.documentElement;
+/* Playground: the four algorithms of docs/design/algorithms.md, in exact numbers. */
+const names=['A','B','C'],colours=['a','b','c'];
+const sum=xs=>xs.reduce((x,y)=>x+y,0);
+const fair=(cap,wants)=>{const out=[];let left=cap,n=wants.length;
+  for(const i of wants.map((_,i)=>i).sort((i,j)=>wants[i]-wants[j])){out[i]=Math.min(wants[i],left/n);left-=out[i];n--}
+  return out};
+const proportional=(cap,wants)=>{const eq=cap/wants.length;if(sum(wants)<=cap)return wants;
+  const sure=wants.map(w=>Math.min(w,eq)),extra=cap-sum(sure),need=sum(wants)-sum(sure);
+  return wants.map((w,i)=>sure[i]+(w-sure[i])*extra/need)};
+const algorithms=[['None',(c,w)=>w],['Static',(c,w)=>w.map(x=>Math.min(x,c))],['ProportionalShare',proportional],['FairShare',fair]];
+const fmt=x=>String(Math.round(x*10)/10);
+$('sl').innerHTML=[['Capacity','cap',300,120],...names.map((n,i)=>[n+' wants','w'+i,1000,[1000,50,10][i]])]
+  .map(([l,id,max,v],i)=>`<label style="--k:var(--${i?colours[i-1]:'ink'})"><span>${l}</span><input type="range" id="${id}" min="${i?0:10}" max="${max}" step="${i?5:10}" value="${v}"><output id="${id}o" for="${id}"></output></label>`).join('');
+const ids=['cap','w0','w1','w2'];
+const draw=()=>{
+  const [cap,...wants]=ids.map(id=>+$(id).value);ids.forEach(id=>$(id+'o').textContent=$(id).value);
+  const scale=cap*1.6; /* the track shows 160 % of the capacity */
+  $('algs').innerHTML=algorithms.map(([name,f])=>{const got=f(cap,wants),total=sum(got),over=total>cap+1e-6;
+    return `<div class="alg"><header><b>${name}</b><span class="${over?'over':''}">${got.map((g,i)=>names[i]+' '+fmt(g)).join(', ')}. ${over?'Total '+fmt(total)+', too much':'Total '+fmt(total)}</span></header><div class="track">${got.map((g,i)=>{const p=g/scale*100;return `<i style="width:${p}%;background:var(--${colours[i]})">${p>8?names[i]:''}</i>`}).join('')}<u style="left:62.5%"></u></div></div>`}).join('')+'<p class="note" style="margin-top:14px">The black line is the capacity.</p>'};
+const preset=(id,values)=>$(id).onclick=()=>{ids.forEach((k,i)=>$(k).value=values[i]);draw()};
+preset('p1',[120,1000,50,10]);preset('p2',[120,60,40,10]);preset('p3',[120,400,300,200]);
+$('sl').oninput=draw;draw();
+
+/* Deck: one slide at a time on a wide window, a plain page on a narrow one. */
+const slides=[...document.querySelectorAll('.slide')],wide=matchMedia('(min-width:760px)');
+let at=0;
+$('toc').innerHTML=slides.map((s,i)=>`<option value="${i}">${i+1}. ${s.dataset.t}</option>`).join('');
+const show=(i,write=true)=>{at=Math.max(0,Math.min(slides.length-1,i));
+  slides.forEach((s,j)=>s.classList.toggle('on',j===at));
+  $('toc').value=at;$('pos').textContent=`${at+1} / ${slides.length}`;
+  if(write)try{history.replaceState(null,'','#'+(at+1))}catch{}};
+const fit=()=>{root.classList.toggle('deck',wide.matches);root.style.setProperty('--z',Math.min(innerWidth/1280,(innerHeight-52)/720))};
+const fromHash=()=>show((parseInt(location.hash.slice(1),10)||1)-1,false);
+slides.forEach((s,i)=>s.id=String(i+1));
+addEventListener('resize',fit);addEventListener('hashchange',fromHash);
+addEventListener('beforeprint',()=>{root.classList.remove('deck');root.classList.add('pr')});
+addEventListener('afterprint',()=>{root.classList.remove('pr');fit()});
+$('prev').onclick=()=>show(at-1);$('next').onclick=()=>show(at+1);
+$('toc').onchange=e=>{show(+e.target.value);e.target.blur()};
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():root.requestFullscreen?.();
+addEventListener('keydown',e=>{
+  if(!wide.matches||e.ctrlKey||e.metaKey||e.altKey||e.target.closest?.('input,select'))return;
+  if(e.key===' '&&e.target.closest?.('button,a'))return;
+  const to={ArrowRight:at+1,PageDown:at+1,' ':at+1,ArrowLeft:at-1,PageUp:at-1,Home:0,End:slides.length-1}[e.key];
+  if(to!==undefined){e.preventDefault();show(to)}});
+fit();fromHash();
+}
+</script>
+</body>
+</html>

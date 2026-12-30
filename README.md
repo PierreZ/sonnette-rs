@@ -21,6 +21,11 @@ the time and the messages in, and you get values back.
 The design, and the source of each mechanism, is in
 [docs/design](docs/design/README.md).
 
+New to the subject? [These slides](https://pierrez.github.io/sonnette-rs/)
+explain the papers behind it: Dynamo, DynamoDB and Doorman. The source is
+[docs/slides](docs/slides/index.html), one HTML file that also opens from a
+local copy.
+
 ## Try it
 
 ```sh
