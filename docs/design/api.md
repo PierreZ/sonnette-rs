@@ -231,7 +231,8 @@ pub struct Allocator<C, T, R, Q, I, W = EqualWeights, S = MemoryStore<(T, C), Q,
 impl Allocator {
     /// A new allocator. Every resource is in learning mode, counted from `now`.
     pub fn new(now: I, weights: W) -> Self;
-    /// Adds or replaces the configuration of a resource.
+    /// Adds or replaces the configuration of a resource. The end of learning
+    /// mode is fixed when the resource is added.
     /// Keeps the leases of a resource that exists. For a store with `Default`.
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>);
     /// The same for any store. `store` is called only for a new resource.

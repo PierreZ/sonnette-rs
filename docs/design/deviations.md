@@ -25,6 +25,7 @@ adds an entry in the same pull request.
 | D14 | behaviour | ProportionalShare tests the overload with the new `wants` |
 | D15 | Rust idiom | Time is not in whole seconds |
 | D16 | determinism | Leases are visited in key order |
+| D17 | behaviour | Learning mode includes its last instant |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -130,7 +131,8 @@ negative. The last branch of `FairShare` can return more than `wants`
 (algorithm.go:204).
 
 **sonnette.** The grant is at least zero and, for an algorithm that
-respects the capacity, at most `wants`.
+respects the capacity, at most `wants`. Learning mode runs no algorithm: its
+grant is the `has` of the client, as in the source (algorithm.go:297-302).
 
 **Why.** A negative capacity has no meaning for an unsigned quantity or for
 a token bucket (ratelimiter.go:105-106 would read it as "unlimited"). More
@@ -238,3 +240,16 @@ every store. The default is a `BTreeMap`.
 **Why.** The same inputs must give the same outputs. The position of a claim
 breaks ties in the algorithms ([algorithms.md](algorithms.md)), so a random
 order would change the grants.
+
+## D17. Learning mode includes its last instant
+
+**Source.** A resource learns while its end time is after now
+(resource.go:108), so no longer at the end time itself. A lease is still
+valid at its expiry (store.go:174).
+
+**sonnette.** A request at exactly the start plus the learning mode
+duration is still learned. The next instant is not.
+
+**Why.** A lease that the old allocator granted just before the restart is
+valid up to and including that instant. The algorithm must not hand out its
+capacity while it is.

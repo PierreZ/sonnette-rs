@@ -57,7 +57,12 @@ lease of the old allocator was either reported by its client or has
 expired (resource.go:149-152).
 
 - The duration counts from the start of the allocator, not from the first
-  request for the resource (server.go:179).
+  request for the resource (server.go:179). A resource that is configured
+  later shares that start, and may have no learning mode left.
+- The last instant is included, because a lease is still valid at its expiry
+  (D17).
+- The end is fixed when the resource is added. A new configuration does not
+  move it (resource.go:115-125, 142-166).
 - A duration of zero means no learning mode at all (server.go:172-177).
 - A shorter duration is allowed for those who trust every client to refresh
   in time; a longer one is allowed and useless (doorman.proto:157-165).
@@ -79,8 +84,10 @@ The store can then hold more than the capacity: learning mode does not
 check the sum of the claims (server_test.go:339-383 shows it). The
 allocator then grants nothing new until enough leases have shrunk or
 expired, because "available" is zero or less
-([algorithms.md](algorithms.md), "The contract"). The shares are right
-again two refresh rounds later.
+([algorithms.md](algorithms.md), "The contract"). The books are at most the
+capacity once every client has asked one time. The shares are right again
+after two refresh rounds, because the allocator already knows the wants. A
+client that it did not hear in learning mode adds the usual third round.
 
 ### What a restart costs
 
