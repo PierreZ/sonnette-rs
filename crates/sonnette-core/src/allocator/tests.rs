@@ -112,6 +112,15 @@ fn two_rounds_are_not_enough_in_any_order() {
     assert_eq!(grants, [100, 0, 0, 50, 50, 50]);
 }
 
+/// The same section: what counts is the rounds, not the refreshes of each
+/// client.
+#[test]
+fn three_refreshes_are_not_three_rounds_if_a_client_comes_late() {
+    let mut allocator = allocator(EqualWeights, 100, FairShare);
+    let grants = [1, 1, 1, 2, 2, 2].map(|client| allocator.ask(0, (), client, 100));
+    assert_eq!(grants, [100, 100, 100, 0, 0, 0]);
+}
+
 #[test]
 fn asking_for_less_frees_the_difference_at_once() {
     let mut allocator = allocator(EqualWeights, 100, FairShare);

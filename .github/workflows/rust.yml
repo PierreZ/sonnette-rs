@@ -49,3 +49,6 @@ jobs:
         run: nix develop --command cargo nextest run --workspace --all-features --no-tests=pass
       - name: Doc tests
         run: nix develop --command cargo test --workspace --doc --all-features
+      # It ends by itself, and fails if the shares are not the fair ones.
+      - name: Example of the core
+        run: nix develop --command cargo run -p sonnette-core --example in_process
