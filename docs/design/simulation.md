@@ -52,7 +52,7 @@ the same parts:
 
 | Part | Paros file | In sonnette-sim |
 |---|---|---|
-| Processes, each in a group | `src/register.rs`, `src/candidate.rs` | `allocator.rs`, `client.rs` |
+| Processes, each in a group | `src/register.rs`, `src/candidate.rs` | `allocator.rs`, `client.rs` (with its `machine.rs`) |
 | One event stream, in the state of the iteration, stamped with world time | `src/event.rs` (`Registry`) | `event.rs` |
 | The rules written a second time, with no crate under test | `src/truth.rs` | `oracle.rs` |
 | Judges: pure functions of the event stream | `src/judge.rs`, `tests/judges.rs` (each judge on histories written by hand) | `judge.rs`, `tests/judges.rs` |
@@ -100,6 +100,32 @@ One piece of the work of a tenant costs a drawn amount of each resource, such as
 writes and bytes, and each client has its own rate of pieces. So the wants of a
 tenant move together, and the heaviest resource differs between tenants. The
 resources are independent: each one is shared and judged alone.
+
+## Machines
+
+On seven seeds of ten, most clients have a machine under them
+([machine-limit.md](machine-limit.md)), shared by all the tenants of the client.
+The others have only their quotas (`machine.rs`).
+
+The machine is a queue. A piece of work costs 1000 for each unit that it needs,
+and at most what the machine does in one second. The machine can do from 0.3
+to 1.5 times what the quotas let its client admit at the start, so many are full
+while every tenant is within its quota. A restart of the client empties the
+queue.
+
+The usage is the part of the time that the machine was busy since the last
+measure, on the clock of the client. It is measured every 2 to 5 s and reaches
+sonnette up to half of that time later. On some machines a measure gets lost, an old
+value comes again up to five times, or no report comes for up to eleven
+measures. These are faults of the program and not of the network, so every
+level has them, until the end of the run.
+
+The thresholds are drawn: a limit from 70 to 95 %, a signal up to 29 points
+lower, and a margin up to 10. Nobody moves work to another machine, and the wants do
+not follow what a machine refuses: that is up to the program.
+
+A few pieces of work also need a resource that the client never uses, so that all
+the reasons of a refusal occur.
 
 ## Workloads
 
@@ -193,12 +219,19 @@ The others speak during the whole run.
 | `limit` | I5 | The token bucket never drops tokens above its size |
 | `learning` | I6 | Learning mode grants a share to a client with no `has`; learning mode ends at once |
 | `fair` | I7 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
+| `answer` | I10, I11.1 to I11.4 | A refusal by the machine still charges the tenant |
+| `relief` | I11.5 | The budget is halved once and not again |
 | `replay` | I8 | Covered by `check_determinism`, no planted break |
 
 The **oracle** computes, at each change of demand, the ideal share of each
 client: max-min fairness with weights over tenants, then over the clients
 of a tenant (and the matching rule for ProportionalShare and Static). It
 is written in sonnette-sim with no code of sonnette-core.
+
+`answer` and `relief` read the clock of the client from the stream, because the
+rates of a machine are those of that clock. The rule from a usage to a budget is
+in one function, `next_budget` in `judge/machine.rs`: with another rule, change that
+one and the numbers of the histories in `tests/machine.rs`.
 
 The report of a campaign prints the largest `held / capacity` seen
 (invariants.md, I3) and the longest time from the last change to fair shares.
@@ -212,7 +245,11 @@ A judge that never sees a situation proves nothing about it. A campaign
 fails if no seed did one of these. The mixed campaign without a fault asks for
 each move of "Workloads", an early refresh, a claim that was forged, runs with
 one, two and three resources, work admitted on several at once, and tenants
-whose heaviest resource differs. The rest needs the faults, and the campaign at the level Top asks for all of it.
+whose heaviest resource differs. It also asks for each answer of a client with a
+machine, a full machine with every tenant within its quota, a quiet tenant that
+is not refused beside one that is, a second report at the limit, the end of a
+limitation, a signal without a limitation, and usages that are lost, frozen or
+stop. The rest needs the faults, and the campaign at the level Top asks for all of it.
 
 - the allocator restarted, also while it was in learning mode; a grant was
   given back in learning mode; a new client got zero in learning mode; learning

@@ -12,6 +12,10 @@
 //!   and lasts as long as configured.
 //! - **fair** (I7): clients ask in time, and three rounds after the last
 //!   change each one holds its share.
+//! - **answer** (I10, I11): each answer to a piece of work is the one that the
+//!   quotas and the machine have to give, and a refusal took nothing.
+//! - **relief** (I11): the usage of a machine that limits goes back under the
+//!   limit in time.
 //!
 //! [`Measures`] has the numbers that have no bound (I3).
 //!
@@ -21,6 +25,7 @@
 //! fastest clock of the simulation can do, and no more.
 
 mod fair;
+mod machine;
 
 use std::collections::BTreeMap;
 
@@ -59,6 +64,14 @@ pub const ALL: &[Judge] = &[
     Judge {
         name: "fair",
         check: fair::fair,
+    },
+    Judge {
+        name: "answer",
+        check: machine::answer,
+    },
+    Judge {
+        name: "relief",
+        check: machine::relief,
     },
 ];
 
