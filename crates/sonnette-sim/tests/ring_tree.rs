@@ -1,15 +1,13 @@
 //! Campaigns on a ring of roots with a tree below.
 
-mod common;
-
-use common::JUDGES;
+use sonnette_sim::judge::OF_CAMPAIGNS;
 use sonnette_sim::level::Level;
 use sonnette_sim::must_reach_on_ring_tree;
 use sonnette_sim::system::{campaign, campaign_twice};
 use sonnette_sim::workload::Shape;
 
 fn is_green(level: Level, seeds: usize) {
-    let report = campaign(Shape::RingTree, level, seeds, JUDGES);
+    let report = campaign(Shape::RingTree, level, seeds, OF_CAMPAIGNS);
     println!("{level:?}: {report}");
     assert!(report.is_green(), "{report}");
 }
@@ -19,7 +17,7 @@ fn resources_move_between_the_roots() {
     let mut unreached = must_reach_on_ring_tree(Level::Calm);
     // Some need several things at once, so 25 seeds can miss one by chance.
     for _ in 0..6 {
-        let report = campaign(Shape::RingTree, Level::Calm, 25, JUDGES);
+        let report = campaign(Shape::RingTree, Level::Calm, 25, OF_CAMPAIGNS);
         println!("{report}");
         assert!(report.is_green(), "{report}");
         unreached = report.unreached(&unreached);
@@ -52,6 +50,6 @@ fn everything_goes_wrong() {
 
 #[test]
 fn a_seed_gives_the_same_run_twice() {
-    let report = campaign_twice(Shape::RingTree, Level::Top, 3, JUDGES);
+    let report = campaign_twice(Shape::RingTree, Level::Top, 3, OF_CAMPAIGNS);
     assert!(report.is_green(), "{report}");
 }

@@ -68,9 +68,13 @@ resources move, and what the machines notice.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+cargo test --workspace --all-features --profile campaigns
 cargo doc --workspace --no-deps --all-features
 ```
+
+The profile `campaigns` is release code with the checks of a debug build. The simulation
+takes about ten times as long without it. To run many of its seeds, see
+[sonnette-sim](crates/sonnette-sim/README.md).
 
 ## Releases
 

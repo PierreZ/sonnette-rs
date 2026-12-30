@@ -496,15 +496,34 @@ A campaign on both asks for all of a ring and of a tree, and for these: a node w
 two roots; a list within the safe time of the machines at the bottom; and a resource that moved
 while a node was listening after its start.
 
+The lists within the safe time are asked for at Calm and Clocks only. They count when nothing
+else happens close to the move, as for the judge `move`. With faults that was so on 0 to 4 of
+125 seeds on the ring, and on 1 to 10 of 125 with a tree below.
+
 `must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring,
 `must_reach_on_tree` that of a tree, `must_reach_on_ring_tree` that of both, and `moves::reached` finds in
 the event stream what a run did.
 
 ## Running it
 
-- `cargo nextest run -p sonnette-sim` runs a small number of seeds per
-  campaign, in CI on every pull request.
-- A `campaigns` Cargo profile (release code with debug assertions and
-  overflow checks, as in Paros's root `Cargo.toml`) runs many seeds.
-- `sonnette-campaign run <seeds>` and `sonnette-campaign replay <seed>`
-  run by hand.
+Everything runs in the Cargo profile `campaigns`: release code with debug assertions and
+overflow checks, as in Paros's root `Cargo.toml`. It checks what a debug build does, about ten
+times as fast.
+
+| When | What |
+|---|---|
+| Every pull request | The tests: a small number of seeds per campaign, and each planted bug |
+| Every push to `main`, and by hand (`rust.yml`, job `campaigns`) | 500 seeds of each level, or 20 minutes for a level |
+| Every night, and by hand (`nightly.yml`) | 10,000 seeds of each level, or an hour |
+
+The last two run `sonnette-campaign`:
+
+- `run <level> <seeds> [<file>] [--minutes <n>]` draws new seeds and spreads them evenly over the
+  four shapes with a script: `Mixed`, `Ring`, `Tree` and `RingTree`. `Steady` has nothing that
+  `Mixed` does not have, and `Doorman` is one scenario, so only the tests run these two. It fails on a red
+  seed, and on a move that a shape must reach at that level and no seed made. The rarest ones happen on about 3 %
+  of the seeds, so a shape that misses one gets as many seeds again, up to three times in all.
+- `replay <level> <seed>` prints the plan and the event stream of a seed. The seed also says its shape
+  (the rest of its division by four), so the report has to name nothing else.
+
+A nightly run opens no issue: it fails, and its log names the seeds.

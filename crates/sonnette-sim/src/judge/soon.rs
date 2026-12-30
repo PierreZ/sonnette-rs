@@ -1,15 +1,10 @@
-//! What the campaigns share.
+//! What a campaign asks of each run beside the invariants: the judge `fair` could speak,
+//! and the shares were fair soon.
 
-use sonnette_sim::event::Event;
-use sonnette_sim::judge::Measures;
-use sonnette_sim::system::Judge;
-use sonnette_sim::tree::convergence;
-use sonnette_sim::workload::Plan;
-
-pub const JUDGES: &[Judge] = &[Judge {
-    name: "soon",
-    check: soon,
-}];
+use super::{Measures, RETRY, SECOND, slowest};
+use crate::event::Event;
+use crate::tree::convergence;
+use crate::workload::Plan;
 
 /// The judge `fair` had its three rounds at the end of the run, and the shares
 /// are fair three refresh intervals after the last change, on the slowest
@@ -17,11 +12,9 @@ pub const JUDGES: &[Judge] = &[Judge {
 /// most: learning mode, and two until the resource is settled. After faults, a
 /// client can also have to wait until it tries again. In a group, the judge must
 /// not have allowed much rounding.
-fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
+pub(super) fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     /// To see the change, and for the messages.
-    const MARGIN: u64 = 3_000_000_000;
-    /// The request timeout, and the longest wait after a failure.
-    const RETRY: u64 = 65_000_000_000;
+    const MARGIN: u64 = 3 * SECOND;
     let measures = Measures::of(events, plan);
     if !measures.judged {
         return Err("the stable period was too short for the judge `fair`".into());
@@ -30,7 +23,6 @@ fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     if measures.rounding.is_some_and(|permille| permille > 10) {
         return Err("the judge `fair` allows more than 1 % of rounding".into());
     }
-    let slowest = |time: u64| time * 100 / 95 + 1;
     let resources = || plan.resources.values();
     let refresh = resources().map(|it| it.refresh_interval.0).max();
     let lease = resources().map(|it| it.lease_length.0).max();
