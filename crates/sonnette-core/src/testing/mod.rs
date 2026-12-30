@@ -9,6 +9,7 @@
 
 mod algorithm;
 mod fallback_policy;
+mod group_algorithm;
 mod lease_store;
 mod local_limiter;
 mod quantity;
@@ -17,6 +18,7 @@ mod timestamp;
 
 pub use algorithm::algorithm;
 pub use fallback_policy::fallback_policy;
+pub use group_algorithm::group_algorithm;
 pub use lease_store::lease_store;
 #[cfg(test)]
 pub(crate) use local_limiter::Admissions;

@@ -231,7 +231,8 @@ the tenants, then between the clients of each tenant. The rounding is stated
 on the part of its wants that a client gets, not in units
 ([dimensions.md](dimensions.md), "In integers"). The second level works on
 rounded capacities, so the errors of the two levels add up. A run with a group
-therefore uses wants of many thousands of units.
+therefore uses wants of many thousands of units, of a similar size on
+every resource: with very different sizes the rounding has no useful bound.
 
 **Between tenants**, tested in the core on `Drf` alone, within the rounding:
 
