@@ -13,7 +13,9 @@ use moonpool_sim::{
 use sonnette::core::Allocator;
 use sonnette::{LeaseStore, MemoryStore, Nanos, NanosDuration, Release, Request, StoredLease};
 
-use crate::event::{ClientId, Key, Registry, ResourceId, Settings, TenantId, What, nanos};
+use crate::event::{
+    ClientId, Key, LastWord, Registry, ResourceId, Settings, TenantId, What, nanos,
+};
 use crate::wire::{LARGEST, Message, PORT};
 use crate::workload::{Plan, PlannedResource, TenantWeights};
 
@@ -39,6 +41,7 @@ impl Process for AllocatorProcess {
         let socket = ctx.network().bind_udp(&at).await?;
         let now = || Nanos(nanos(ctx.time().now()));
 
+        let _last = LastWord(registry.clone(), What::AllocatorStopped);
         let mut server = Server::boot(now(), plan, registry);
         let mut tick = now().0 + TICK.0;
         let mut datagram = vec![0; LARGEST];
@@ -61,7 +64,8 @@ impl Process for AllocatorProcess {
             match Message::decode(&datagram[..length]) {
                 Some(Message::Request(request)) => {
                     let response = server.on_request(now(), &request);
-                    socket.send_to(&response.encode(), from).await?;
+                    // The client asks again if this fails.
+                    let _ = socket.send_to(&response.encode(), from).await;
                 }
                 Some(Message::Release(release)) => server.on_release(now(), &release),
                 Some(Message::Response(_)) | None => {}

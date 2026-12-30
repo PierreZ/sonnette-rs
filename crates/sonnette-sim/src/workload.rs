@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload,
+    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload, in_chaos,
 };
 use sonnette::{
     Algorithm, FairShare, NanosDuration, NoAlgorithm, ProportionalShare, ResourceConfig, Static,
@@ -20,9 +20,11 @@ use sonnette::{
 
 use crate::client;
 use crate::event::{
-    ClientId, Event, HEAVIEST_DIFFERS, Key, Mode, RESOURCES, Registry, ResourceId, TenantId, What,
+    ClientId, Event, HEALED, HEAVIEST_DIFFERS, Key, Mode, RESOURCES, Registry, ResourceId, SPLIT,
+    TenantId, What, nanos,
 };
-use crate::judge::{self, Measures, slowest};
+use crate::judge::{self, Measures, RETRY, slowest};
+use crate::level::{AFTERMATH, Level};
 use crate::oracle::Rule;
 use crate::script::{self, Step};
 use crate::system::{Findings, Judge};
@@ -56,6 +58,8 @@ pub struct Plan {
     pub demand: BTreeMap<Key, u64>,
     /// What changes later, in order.
     pub script: Vec<Step>,
+    /// How long there are faults, from the start of the run.
+    pub faults: Duration,
 }
 
 /// The configuration of a resource.
@@ -103,7 +107,7 @@ impl Plan {
     /// Draws a plan for `clients` clients: one to three resources, and three to
     /// five tenants. Each client works for one tenant or more, each tenant has
     /// a client, and each client uses every resource.
-    fn draw(shape: Shape, clients: ClientId, random: &impl RandomProvider) -> Self {
+    fn draw(shape: Shape, level: Level, clients: ClientId, random: &impl RandomProvider) -> Self {
         let tenants: TenantId = random.random_range(3..clients.min(5) + 1);
         let weights = (0..tenants)
             .map(|tenant| {
@@ -175,6 +179,7 @@ impl Plan {
             modes,
             demand,
             script: Vec::new(),
+            faults: level.window(),
         };
         if shape == Shape::Mixed {
             plan.script = script::draw(&mut plan, random);
@@ -201,20 +206,29 @@ impl Plan {
         heaviest.collect()
     }
 
-    /// How long nothing changes at the end of the run: until the resources are
-    /// settled (`docs/design/invariants.md`, "Words"), then four refreshes. A
-    /// lease that was left silently is gone by then too.
-    fn quiet(&self) -> Duration {
+    /// When the run ends. Once the script and the faults are over, nothing
+    /// changes until the resources are settled (`docs/design/invariants.md`,
+    /// "Words"), and then for four refreshes. A lease that was left silently is
+    /// gone by then too.
+    fn end(&self) -> Duration {
         let longest = |time: fn(&PlannedResource) -> NanosDuration| {
             self.resources.values().map(|one| time(one).0).max()
         };
         let lease = longest(|one| one.lease_length).unwrap_or(0);
         let refresh = longest(|one| one.refresh_interval).unwrap_or(0);
         let rounds = slowest(ROUNDS * refresh);
-        // Learning mode is one lease length, and then come two more.
         let last = self.script.last().map_or(0, |step| step.at.0);
-        let learning = slowest(lease).saturating_sub(last);
-        Duration::from_nanos(learning + slowest(2 * lease) + rounds + SLACK.0)
+        // The faults leave an allocator that starts again, and clients that
+        // wait after many failures.
+        let (started, retry) = if self.faults.is_zero() {
+            (0, 0)
+        } else {
+            (nanos(self.faults + AFTERMATH), RETRY)
+        };
+        // Learning mode is one lease length, and then come two more.
+        let learned = started + slowest(lease);
+        let settled = last.max(learned) + slowest(2 * lease);
+        Duration::from_nanos(settled + slowest(retry) + rounds + SLACK.0)
     }
 }
 
@@ -223,18 +237,20 @@ impl Plan {
 /// one of [`judge::ALL`], and those of the campaign.
 pub struct Driver {
     shape: Shape,
+    level: Level,
     judges: &'static [Judge],
     findings: Findings,
 }
 
 impl Driver {
-    /// A workload of this shape that asks each of `judges` too at the end, and
+    /// A workload of this shape, for processes with the faults of `level`, that asks each of `judges` too at the end, and
     /// adds what it saw to `findings`.
     #[must_use]
-    pub fn new(shape: Shape, judges: &'static [Judge], findings: &Findings) -> Self {
+    pub fn new(shape: Shape, level: Level, judges: &'static [Judge], findings: &Findings) -> Self {
         let findings = findings.clone();
         Self {
             shape,
+            level,
             judges,
             findings,
         }
@@ -249,7 +265,7 @@ impl Workload for Driver {
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
-        let plan = Plan::draw(self.shape, clients as ClientId, ctx.random());
+        let plan = Plan::draw(self.shape, self.level, clients as ClientId, ctx.random());
         let kind = RESOURCES[plan.resources.len() - 1];
         let differs = plan.heaviest().len() > 1;
         let registry = Registry::of(ctx.state());
@@ -263,23 +279,35 @@ impl Workload for Driver {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (registry, plan) = Registry::ready(ctx).await?;
-        let sleep = async |time| {
-            let slept = ctx.time().sleep(time).await;
+        let start = ctx.time().now();
+        let until = async |at: Duration| {
+            let left = (start + at).saturating_sub(ctx.time().now());
+            let slept = ctx.time().sleep(left).await;
             slept.map_err(std::io::Error::other)
         };
-        let mut now = 0;
+        let mut has_faults = !plan.faults.is_zero();
         for step in &plan.script {
-            sleep(Duration::from_nanos(step.at.0 - now)).await?;
-            now = step.at.0;
+            let at = Duration::from_nanos(step.at.0);
+            if has_faults && at >= plan.faults {
+                until(plan.faults).await?;
+                faults_end(ctx, &registry).await?;
+                has_faults = false;
+            }
+            until(at).await?;
             step.play(&registry);
         }
-        Ok(sleep(plan.quiet()).await?)
+        if has_faults {
+            until(plan.faults).await?;
+            faults_end(ctx, &registry).await?;
+        }
+        Ok(until(plan.end()).await?)
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (registry, plan) = Registry::ready(ctx).await?;
         let events = registry.events();
-        self.findings.add(Measures::of(&events, &plan), &events);
+        let measures = Measures::of(&events, &plan);
+        self.findings.add(measures, &events, &plan);
         let red: Vec<_> = judge::ALL
             .iter()
             .chain(self.judges)
@@ -296,10 +324,38 @@ impl Workload for Driver {
     }
 }
 
-/// The moves of a run with their times, to explain a red seed.
+/// Waits until moonpool has stopped every fault, and tells the judges.
+async fn faults_end(ctx: &SimContext, registry: &Registry) -> SimulationResult<()> {
+    while in_chaos() {
+        let slept = ctx.time().sleep(Duration::from_millis(1)).await;
+        slept.map_err(std::io::Error::other)?;
+    }
+    registry.record(What::FaultsEnded);
+    Ok(())
+}
+
+/// The moves of a run and its restarts with their times, to explain a red seed.
 fn log(events: &[Event]) -> String {
     let line = |event: &Event| match event.what {
-        What::Moved(made) => Some(format!("\n    at {} ns: {}", event.at, made.name())),
+        What::Moved(_)
+        | What::AllocatorBooted
+        | What::AllocatorStopped
+        | What::ClientBooted { .. }
+        | What::ClientStopped { .. }
+        | What::FaultsEnded
+        | What::Count(SPLIT | HEALED) => {
+            let client = match event.what {
+                What::ClientBooted { client } | What::ClientStopped { client } => {
+                    format!(" {client}")
+                }
+                _ => String::new(),
+            };
+            Some(format!(
+                "\n    at {} ns: {}{client}",
+                event.at,
+                event.what.kind()
+            ))
+        }
         _ => None,
     };
     events.iter().filter_map(line).collect()

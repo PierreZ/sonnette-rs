@@ -15,9 +15,12 @@ const ROUNDS: u32 = 3;
 const FLOOR: u64 = 5 * SECOND;
 /// A request with no answer has failed after the request timeout of 5 s, and
 /// the wait after a failure is 60 s at most.
-const RETRY: u64 = 65 * SECOND;
+pub(crate) const RETRY: u64 = 65 * SECOND;
 /// For a process to wake up and send.
 const LATE: u64 = SECOND / 10;
+/// The same at the end of the faults: a process can have been frozen until then,
+/// or its timer delayed.
+const THAW: u64 = SECOND;
 
 /// I7: the judge.
 pub(super) fn fair(events: &[Event], plan: &Plan) -> Result<(), String> {
@@ -179,6 +182,9 @@ struct Run<'a> {
     /// The keys with a lease in the books of the allocator.
     booked: BTreeSet<Key>,
     held: BTreeMap<Key, u64>,
+    /// The latest time at which each of these leases is in use. A frozen client
+    /// drops it later.
+    in_use: BTreeMap<Key, u64>,
     /// The place in the stream of each request.
     sent: BTreeMap<(ClientId, u64), usize>,
     askers: BTreeMap<ClientId, Asker>,
@@ -188,6 +194,12 @@ struct Run<'a> {
     /// The resources of which a client has claimed what it does not hold, until
     /// they are settled again.
     forged: BTreeSet<ResourceId>,
+    /// What each client is about to claim falsely, and the requests that did.
+    lies: BTreeSet<Key>,
+    told_lies: BTreeSet<(Key, u64)>,
+    /// When the judge starts to speak: once the faults are over, at the start
+    /// of a run without any. `None` until then.
+    quiet_since: Option<u64>,
     /// The weight of each tenant now.
     weights: BTreeMap<TenantId, u64>,
     peak: Option<Peak>,
@@ -205,11 +217,15 @@ impl<'a> Run<'a> {
             demand: BTreeMap::new(),
             booked: BTreeSet::new(),
             held: BTreeMap::new(),
+            in_use: BTreeMap::new(),
             sent: BTreeMap::new(),
             askers: BTreeMap::new(),
             shares: BTreeMap::new(),
             ceilings: BTreeMap::new(),
             forged: BTreeSet::new(),
+            lies: BTreeSet::new(),
+            told_lies: BTreeSet::new(),
+            quiet_since: plan.faults.is_zero().then_some(0),
             weights: weights.map(|(it, weight)| (*it, weight.get())).collect(),
             peak: None,
             to_fair: None,
@@ -252,11 +268,35 @@ impl<'a> Run<'a> {
                 self.weights.insert(tenant, weight);
                 self.change_all(place, event);
             }
-            // Its lease is worth what it said, and not what was granted.
-            What::ClaimForged { key, .. } => {
-                self.forged.insert(key.resource);
+            What::ClientStopped { client } => {
+                self.held.retain(|key, _| key.client != client);
+                self.lies.retain(|key| key.client != client);
             }
-            What::Granted { key, wants, .. } => {
+            // I7 needs that no message is lost, so nothing before counts.
+            What::FaultsEnded => {
+                self.quiet_since = Some(event.at);
+                self.change_all(place, event);
+            }
+            What::ClaimForged { key, .. } => {
+                self.lies.insert(key);
+            }
+            What::RequestSent { client, seq } => {
+                let told = self.lies.extract_if(.., |key| key.client == client);
+                self.told_lies.extend(told.map(|key| (key, seq)));
+            }
+            What::Granted {
+                key,
+                wants,
+                seq,
+                learning,
+                ..
+            } => {
+                // Its lease is worth what it said, and not what an allocator
+                // decided. The request can reach an allocator that has started
+                // since.
+                if learning && self.told_lies.contains(&(key, seq)) {
+                    self.forged.insert(key.resource);
+                }
                 self.booked.insert(key);
                 // The allocator does not know the demand yet.
                 if self.demand.get(&key) != Some(&wants) {
@@ -272,9 +312,13 @@ impl<'a> Run<'a> {
                 }
             }
             What::ResponseApplied {
-                key, seq, capacity, ..
+                key,
+                seq,
+                capacity,
+                expires_in,
             } => {
                 self.held.insert(key, capacity);
+                self.in_use.insert(key, event.at + slowest(expires_in));
                 self.refreshed(place, key, seq);
                 touched = Some(key.resource);
             }
@@ -293,8 +337,18 @@ impl<'a> Run<'a> {
 
     /// Each client that uses something asks in time, or no round would end.
     fn in_time(&self, event: &Event) -> Result<(), String> {
+        let Some(quiet_since) = self.quiet_since else {
+            return Ok(());
+        };
+        // Without a fault, nothing is late at the start.
+        let thawed = if quiet_since > 0 {
+            quiet_since + THAW
+        } else {
+            0
+        };
         for (client, asker) in &self.askers {
-            if let Some(deadline) = asker.deadline().filter(|it| event.at > *it) {
+            let deadline = asker.deadline().map(|it| it.max(thawed));
+            if let Some(deadline) = deadline.filter(|it| event.at > *it) {
                 let why = format!("client {client} had to ask again before {deadline} ns");
                 return red(event, why);
             }
@@ -306,6 +360,9 @@ impl<'a> Run<'a> {
         match event.what {
             What::ClientBooted { client } => {
                 self.askers.insert(client, Asker::default());
+            }
+            What::ClientStopped { client } => {
+                self.askers.remove(&client);
             }
             What::DemandSeen { key, wants } => {
                 let asker = self.askers.entry(key.client).or_default();
@@ -401,7 +458,8 @@ impl<'a> Run<'a> {
             return;
         };
         let sent = self.sent.get(&(key.client, seq));
-        if sent.is_some_and(|sent| *sent >= shares.from) && shares.waiting.remove(&key) {
+        let is_new = self.quiet_since.is_some() && sent.is_some_and(|sent| *sent >= shares.from);
+        if is_new && shares.waiting.remove(&key) {
             if !shares.waiting.is_empty() {
                 return;
             }
@@ -462,6 +520,7 @@ impl<'a> Run<'a> {
         };
         let held = self.held.iter();
         let held = held.filter(|(key, _)| key.resource == resource);
+        let held = held.filter(|(key, _)| event.at <= self.in_use[key]);
         let held = held.map(|(_, held)| u128::from(*held)).sum();
         if event.at >= configured.settled {
             self.ceilings.insert(resource, configured.capacity);

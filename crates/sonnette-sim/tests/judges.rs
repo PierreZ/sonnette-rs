@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use moonpool_sim::ClockModel;
 use sonnette::{ClientConfig, NanosDuration, SafeCapacity};
@@ -40,6 +41,7 @@ struct History {
     held: BTreeMap<Key, u64>,
     booted: u64,
     seq: u64,
+    faults: Duration,
 }
 
 impl History {
@@ -59,6 +61,7 @@ impl History {
             held: BTreeMap::new(),
             booted: 0,
             seq: 0,
+            faults: Duration::ZERO,
         };
         history.boot(0);
         for client in 0..3 {
@@ -201,6 +204,7 @@ impl History {
             modes: (0..).zip(MODES).collect(),
             demand: self.wants.clone(),
             script: Vec::new(),
+            faults: self.faults,
         }
     }
 
@@ -1043,6 +1047,71 @@ fn a_client_with_no_answer_asks_again() {
         .refused_by("fair", "client 0 had to ask again");
 }
 
+/// Wrong shares and clients that ask late are no error before the end of the
+/// faults, and three whole rounds come after it.
+#[test]
+fn the_shares_count_from_the_end_of_the_faults() {
+    let run = |rounds: u64| {
+        let mut history = shared(JUDGED + 10_000, [60, 40]);
+        history.faults = Duration::from_secs(1);
+        let ended = history.events.last().unwrap().at / 1_000_000 + 70_000;
+        history.at(ended, What::FaultsEnded);
+        refreshes(&mut history, ended, ended + rounds * 5_002, [60, 40]);
+        history
+    };
+    let early = run(2);
+    early.accepted_by("fair");
+    let measures = Measures::of(&early.events, &early.plan());
+    assert_eq!((measures.judged, measures.to_fair), (false, None));
+    let error = run(3).ask("fair").unwrap_err();
+    assert!(error.contains("after 3 rounds"), "{error}");
+}
+
+/// A client that was frozen until the end of the faults has one second.
+#[test]
+fn a_frozen_client_asks_soon_after_the_faults() {
+    let mut history = asked(10);
+    history.faults = Duration::from_secs(1);
+    history.at(80_000, What::FaultsEnded);
+    history.clone().send(80_900, 0).accepted_by("fair");
+    history
+        .send(81_100, 0)
+        .refused_by("fair", "client 0 had to ask again");
+}
+
+#[test]
+fn a_client_that_is_down_does_not_ask() {
+    let mut history = asked(10);
+    history.at(31_000, What::ClientStopped { client: 0 });
+    history.at(90_000, What::ClientBooted { client: 0 });
+    history.demand(90_000, 0, 10);
+    history.clone().send(90_050, 0).accepted_by("fair");
+    history
+        .send(90_200, 0)
+        .refused_by("fair", "client 0 had to ask again");
+}
+
+/// The part held by what client 0 has, once client 1 holds 60 too.
+#[test]
+fn only_a_lease_that_can_be_used_is_held() {
+    let peak = |after: u64, is_down: bool| {
+        let mut history = History::new();
+        history.faults = Duration::from_secs(60);
+        history.refresh(30_000, 0, 60);
+        if is_down {
+            history.at(30_500, What::ClientStopped { client: 0 });
+        }
+        history.refresh(30_002 + after, 1, 60);
+        let measures = Measures::of(&history.events, &history.plan());
+        measures.peak.unwrap().held
+    };
+    assert_eq!(peak(1_000, false), 120);
+    assert_eq!(peak(1_000, true), 60);
+    // It is frozen, and drops the lease of 18 s when it wakes up.
+    assert_eq!(peak(18_900, false), 120);
+    assert_eq!(peak(19_000, false), 60);
+}
+
 #[test]
 fn a_lower_capacity_counts_once_the_old_leases_are_gone() {
     let mut history = shared(JUDGED, [50, 50]);
@@ -1076,6 +1145,25 @@ fn what_a_client_invents_is_not_in_the_largest_part_held() {
         capacity: 100,
     };
     assert_eq!((run(false), run(true)), (Some(peak), None));
+}
+
+/// The lie is told to an allocator that knows better, and arrives again at the
+/// next one, which believes it.
+#[test]
+fn a_lie_counts_where_it_is_believed() {
+    let mut history = shared(JUDGED, [50, 50]);
+    let from = history.events.last().unwrap().at / 1_000_000 + 4_800;
+    let has = Some(500);
+    history.at(from, What::ClaimForged { key: key(0), has });
+    history.refresh(from, 0, 50);
+    history.boot(from + 100);
+    history.grant(from + 101, 0, 500).apply(from + 102, 0, 500);
+    let peak = Measures::of(&history.events, &history.plan()).peak;
+    let honest = Peak {
+        held: 100,
+        capacity: 100,
+    };
+    assert_eq!(peak, Some(honest));
 }
 
 #[test]

@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 
 use moonpool_sim::ClockModel;
 
+pub(crate) use fair::RETRY;
 pub use fair::{Measures, Peak};
 
 use crate::event::{Event, Key, Mode, ResourceId, What};

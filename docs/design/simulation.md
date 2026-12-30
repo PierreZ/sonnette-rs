@@ -57,7 +57,8 @@ the same parts:
 | The rules written a second time, with no crate under test | `src/truth.rs` | `oracle.rs` |
 | Judges: pure functions of the event stream | `src/judge.rs`, `tests/judges.rs` (each judge on histories written by hand) | `judge.rs`, `tests/judges.rs` |
 | Planted breaks: a bug put in on purpose that a judge must catch | `src/planted.rs`, `tests/campaigns.rs` | `planted.rs`, `tests/campaigns.rs` |
-| Moves that some seed must reach, or the campaign fails | `src/lib.rs` (`MOVES`, `must_reach`) | `lib.rs` (`must_reach`), `script.rs` (`Move`) |
+| Moves that some seed must reach, or the campaign fails | `src/lib.rs` (`MOVES`, `must_reach`) | `lib.rs` (`must_reach`), `script.rs` (`Move`), `moves.rs` |
+| Fault levels | `journal-sim/src/level.rs` | `level.rs`, `faults.rs` |
 | Phases: faults on, faults off, quiet tail | `src/workload.rs`, README "A run" | `workload.rs` |
 | The runner draws the seeds; no test names one | `tests/campaigns.rs` | the same |
 | A binary to run and replay seeds by hand | `src/bin/election-campaign.rs` | `src/bin/sonnette-campaign.rs` |
@@ -147,18 +148,31 @@ settle and what was left silently expires, and then four refresh intervals.
 
 ## Faults
 
+A campaign has a level (`level::Level`), as in Paros. Each of the first levels
+has one family of faults, so that a red seed says what it takes.
+
+| Level | Faults |
+|---|---|
+| Calm | None |
+| Network | Lost, late, doubled, reordered and damaged messages, clogs and random splits; splits aimed at the allocator |
+| Restarts | Crashes, clean stops and freezes of any process; restarts aimed at the allocator |
+| Clocks | A clock for each process, up to 5 % wrong |
+| Top | All of them. Each seed draws which ones it has; the clocks are always wrong |
+
 | Fault | How |
 |---|---|
-| Allocator crash and restart | Attrition on the `allocator` group |
-| Client crash and restart | Attrition on the `client` group |
-| Network split between clients and the allocator | Network chaos, and partitions aimed at the allocator |
-| Lost, late, doubled, reordered messages | Datagram chaos |
+| Allocator crash and restart | `Chaos::Attrition` strikes any process every 20 to 90 s. `faults::Crashes` aims at the allocator, often again while it is in learning mode, and stays away for up to 20 s. Sometimes a client then claims what it does not hold |
+| Client crash and restart | The same two, less often aimed at a client |
+| Network split between clients and the allocator | `Chaos::Network`, and `faults::Splits`: the allocator loses some clients or all of them, half of the time for longer than any lease |
+| Lost, late, doubled, reordered messages | The datagram chaos of `Chaos::Network`, made ten times as frequent (30 % at most) and up to 20 s late: more than the request timeout and the shortest lease |
 | Clocks at different speeds | `Chaos::Clocks` |
-| A frozen client or allocator | `Chaos::Pause` |
+| A frozen client or allocator | `Chaos::Pause`, for up to 30 s |
 
-A run has three phases, as in Paros: faults on; faults off while demand
-still changes; a quiet tail with stable demand, where convergence is
-judged.
+A run with faults has three phases, as in Paros: faults on, for 300 s; faults
+off while demand still changes (the last third of the moves of the script); a
+quiet tail with stable demand. The event `FaultsEnded` says when moonpool has
+stopped them. The clocks stay wrong in the quiet tail, and a process that was
+down comes back in it.
 
 ## Judges
 
@@ -167,6 +181,9 @@ function of the event stream and the plan of the run. The stream is shared
 memory of the simulation, outside the processes: it has what the clients and
 the allocator did, in one order, so a judge can compare the two sides at every
 event. An error names the event and its time.
+
+`fair` speaks once the faults are over, because I7 needs that no message is lost.
+The others speak during the whole run.
 
 | Judge | Invariant | A planted break that must turn it red |
 |---|---|---|
@@ -195,21 +212,24 @@ A judge that never sees a situation proves nothing about it. A campaign
 fails if no seed did one of these. The mixed campaign without a fault asks for
 each move of "Workloads", an early refresh, a claim that was forged, runs with
 one, two and three resources, work admitted on several at once, and tenants
-whose heaviest resource differs. The rest needs the faults.
+whose heaviest resource differs. The rest needs the faults, and the campaign at the level Top asks for all of it.
 
-- the allocator restarted; a grant was given back in learning mode; a new
-  client got zero in learning mode; learning mode ended with the books
-  above the capacity
-- a lease expired on a client; a client ran in each fallback mode
-- a response was lost; a request arrived twice; a response arrived after
-  the next request
+- the allocator restarted, also while it was in learning mode; a grant was
+  given back in learning mode; a new client got zero in learning mode; learning
+  mode ended with the books above the capacity
+- a lease expired on a client; after that, a client ran in each fallback mode
+- a request was lost; a response was lost; a request arrived twice; a response
+  arrived after the next request
 - a shrink window: a client held more than its booked capacity
 - a client refreshed early because its wants changed
 - an idle tenant woke up; a tenant left with a release; a tenant left
   without one
 - the capacity went down while leases were out
 - a client crashed and came back with the same identifier
-- the network was split and healed
+- the network was split and healed, also after longer than a lease
+
+`must_reach(level)` has the list of each level, and `moves::reached` finds in
+the event stream what a run did.
 
 ## Running it
 
