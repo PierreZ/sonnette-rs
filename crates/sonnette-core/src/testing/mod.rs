@@ -1,0 +1,14 @@
+//! Conformance suites: one per trait, for any implementation of it.
+//!
+//! Each suite is a function that panics with a clear message when the
+//! implementation breaks the contract of its trait. The default
+//! implementations run them in their own tests; call the same function from
+//! the tests of yours.
+//!
+//! Source: `docs/design/api.md`, "Conformance suites".
+
+mod quantity;
+mod timestamp;
+
+pub use quantity::quantity;
+pub use timestamp::timestamp;

@@ -37,7 +37,7 @@ The core never names a concrete identifier, time or quantity.
 | Parameter | Bound | Default |
 |---|---|---|
 | Client, tenant, resource identifiers | `Ord + Clone + Debug` | none: the caller's types. `()` as tenant turns the tenant level off |
-| `Timestamp` and its `Duration` | the trait below | `u64` nanoseconds since an origin that the caller chooses |
+| `Timestamp` and its `Duration` | the trait below | `Nanos` and `NanosDuration`: `u64` nanoseconds since an origin that the caller chooses. `core::time::Duration` implements both traits too |
 | `Quantity` | the trait below | `u64` |
 
 To keep signatures short, the implementation may gather the five types in
@@ -84,18 +84,19 @@ before, the core uses the later of the two (OQ-S12).
 ```rust
 pub trait Quantity: Copy + Ord + Debug {
     const ZERO: Self;
-    fn saturating_add(self, other: Self) -> Self;
-    fn saturating_sub(self, other: Self) -> Self;
-    /// self × num / den, rounded down. `den` is not zero.
-    fn mul_ratio(self, num: u128, den: u128) -> Self;
-    /// self × num / den, rounded down, for a ratio of two quantities.
-    fn mul_div(self, num: Self, den: Self) -> Self;
+    /// A count of the smallest unit. Keeps the order.
+    fn to_units(self) -> u64;
+    /// The largest value that is at most `units`.
+    fn from_units(units: u64) -> Self;
+    // Provided: from_units_saturating, saturating_add, saturating_sub,
+    // mul_ratio(num, den) (rounded down), cmp_ratio (exact).
 }
 ```
 
-This is all that the algorithms and the token bucket use. No algorithm
-names `f64` (D5). A fixed-point type, or later a vector of quantities, can
-implement it.
+An amount is a count of its smallest unit, so a product of two amounts is
+exact in 128 bits and an implementation writes two conversions, no
+arithmetic. `u64` and `u32` implement it; a fixed-point type can. No
+algorithm names `f64` (D5).
 
 ### `Algorithm`
 

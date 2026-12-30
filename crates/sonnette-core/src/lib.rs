@@ -2,3 +2,17 @@
 //!
 //! No async, no clock, no network, no storage and no randomness: the caller
 //! passes the time in, and every output is a returned value.
+//!
+//! Each public item names the source that it implements: Doorman (by file and
+//! line at commit `e2b69e1`), the `DynamoDB` paper (ATC'22), or an entry of
+//! `docs/design/deviations.md` or `docs/design/open-questions.md`.
+
+mod id;
+mod quantity;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+mod time;
+
+pub use id::Id;
+pub use quantity::Quantity;
+pub use time::{Duration, Nanos, NanosDuration, Timestamp};
