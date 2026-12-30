@@ -176,6 +176,78 @@ then. If that is too long, save the leases:
 shows a restart with and without a storage. The rules are in
 [failover.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/failover.md#stored-leases).
 
+## One resource, many allocators
+
+One resource can have more clients than one allocator can serve, or clients in
+several regions. Then put allocators in a tree. The **root** has the capacity. A
+**leaf** near the clients is a `Node`: an allocator for them, and a client of the
+root. What it may give to a tenant is a lease from the root.
+
+```rust
+use sonnette::prelude::*;
+use sonnette::{Node, NodeConfig};
+
+# let start = Nanos::from_secs(0);
+// The same configuration on every allocator, but for the refresh interval:
+// 10 s at the root, and half of it one level below.
+let config = |level| {
+    let (lease, refresh) = (NanosDuration::from_secs(60), NanosDuration::from_secs(10));
+    let config = ResourceConfig::new(100, Box::new(FairShare), lease, refresh)?;
+    Ok::<_, sonnette::ConfigError>(config.at_level(level))
+};
+let mut root: Allocator<&str, &str, &str> = Allocator::new(start, EqualWeights);
+root.set_resource(start, "writes", config(0)?);
+let mut leaf: Node<&str, &str, &str> = Node::new(start, "leaf-1", NodeConfig::default());
+leaf.set_resource(start, "writes", config(1)?);
+# Ok::<(), sonnette::ConfigError>(())
+```
+
+Pass the requests of the clients to the leaf's `on_request`, as for an
+`Allocator`. Send what its `poll` returns to the root, and pass the answer to its
+`on_response`, as for a `Client`. The clients do not change. The first answer to a
+tenant that is new in a leaf has no grant, and the client asks again by itself.
+
+**When it helps.** The root gets one entry for each tenant and leaf, however many
+machines are behind it. So a tree pays off when a tenant has many machines on the
+same leaf. If each tenant has one machine only, it saves almost nothing. If you have
+many resources with few clients each, give each allocator some of the resources
+instead.
+
+**What it costs.**
+
+- Shares settle later. With steady demand and no lost message, it takes at most three
+  times the sum of the refresh intervals, plus the time of the messages: 45 s for 10 s
+  and 5 s, against 15 s for one allocator with 5 s.
+- The root can lower a leaf below what the leaf has given out. Until the clients of
+  the leaf have asked again, more than the capacity can be in use, and one of them can
+  get nothing for one refresh interval. If messages are lost, this ends at the latest
+  after one lease length.
+- A tenant gets the same share as from one allocator, but the split between its
+  machines can differ when some of them want little. The root knows the sum and the
+  number of the machines behind a leaf, not what each one wants.
+
+**How to choose the times.** Start with the refresh intervals, from the bottom. A
+client waits at least 5 s by default, so 5 s is a good interval for the lowest
+allocators. Double it at each level above. `at_level` does the same from the root
+down. Then choose one lease length for all levels, and check what is left of it for a
+client: at each level take 90 % of it, for the drift of the clocks, and subtract the
+refresh interval.
+
+| Levels of allocators | Refresh intervals, from the root | Lease length | Left for a client |
+|---|---|---|---|
+| 2 | 10 s, 5 s | 60 s | 35 s |
+| 3 | 20 s, 10 s, 5 s | 60 s | 14 s |
+| 4 | 40 s, 20 s, 10 s, 5 s | 60 s | nothing: too short |
+| 4 | 40 s, 20 s, 10 s, 5 s | 120 s | 20 s |
+
+What is left is the time that a lost message or a restart may take before clients
+fall back. A longer lease gives more of it, but the capacity of a machine that dies
+stays reserved for longer.
+
+[`examples/tree.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/tree.rs)
+has two regions, and a tenant with machines in both that gets one share. The rules are
+in [tree.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md).
+
 ## What it does not do
 
 - **No transport.** You send the messages. The feature `serde` makes them
