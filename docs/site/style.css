@@ -48,7 +48,7 @@ svg .ln{stroke:var(--ink);stroke-width:1.5;fill:none}svg .lm{stroke:var(--main);
 svg .bad{fill:none;stroke:var(--bad);stroke-width:2;stroke-dasharray:6 4}
 svg .fa{fill:var(--a)}svg .fb{fill:var(--b)}svg .fc{fill:var(--c)}svg .tr{fill:var(--bad)}
 
-/* Animations and controls: papers/papers.js */
+/* Animations and controls: site.js */
 .live{border:1px solid var(--line);border-radius:6px;padding:16px;margin:4px 0 20px}
 .live>:last-child{margin-bottom:0}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
@@ -63,6 +63,7 @@ button:disabled{opacity:.5;cursor:default}
 .track u{position:absolute;top:0;bottom:0;width:3px;background:var(--ink);transition:left .7s ease}
 .track.thin{height:8px;margin-top:3px}.track.thin i{padding:0;transition:none}
 .quick .track i{transition:width .25s linear}
+.d-x{stroke:var(--bad);stroke-width:3;fill:none}.d-q{stroke:var(--bad);stroke-width:2.5;fill:var(--bg)}
 .over{color:var(--bad);font-weight:600}
 .play label{display:grid;grid-template-columns:80px minmax(0,1fr) 48px;gap:12px;align-items:center;min-height:40px}
 .play output{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
@@ -73,3 +74,4 @@ button:disabled{opacity:.5;cursor:default}
 .water .wait{background:var(--zone);color:var(--ink);outline:2px dashed var(--soft);outline-offset:-2px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{.site,.sub,.next,button{display:none}}
+#demo table{min-width:0}@media(max-width:480px){#demo th,#demo td{padding-left:0;padding-right:6px}}
