@@ -198,7 +198,15 @@ impl fmt::Display for Report {
             ("slowest list that did no harm", self.measures.slowest_safe),
             ("fastest list that did", self.measures.fastest_unsafe),
         ];
-        for (name, permille) in spreads {
+        let [below, lower] = self.measures.slowest_below;
+        let [harmful, harmful_lower] = self.measures.fastest_below;
+        let below = [
+            ("slowest list that did no harm below a node", below),
+            ("fastest list that did", harmful),
+            ("slowest list that did no harm below two nodes", lower),
+            ("fastest list that did", harmful_lower),
+        ];
+        for (name, permille) in spreads.into_iter().chain(below) {
             let Some(permille) = permille else { continue };
             write!(f, "\n{name}: {}.{} % of the ", permille / 10, permille % 10)?;
             write!(f, "safe time")?;

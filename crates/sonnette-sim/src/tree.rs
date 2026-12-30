@@ -3,6 +3,10 @@
 //!
 //! Allocator 0 is the root. The others are nodes: allocators for what is below
 //! them, and clients of their parent.
+//!
+//! With a ring there are several roots, and [`ROOT`] stands for the one that owns the
+//! resource in question by the list of whoever asks (`docs/design/ring.md`, "With a
+//! tree").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -16,7 +20,8 @@ use crate::oracle::Rule;
 use crate::script::{Change, Step};
 use crate::workload::{Plan, PlannedResource, TenantWeights};
 
-/// The allocator with a capacity of its own.
+/// The allocator with a capacity of its own. As a parent in a [`TreePlan`] with a ring
+/// it is any of the roots.
 pub const ROOT: AllocatorId = 0;
 
 /// The identifiers of the nodes at their parents start here. Those of the
@@ -57,7 +62,7 @@ pub struct Outage {
 /// Who asks whom.
 #[derive(Clone, Debug, Default)]
 pub struct TreePlan {
-    /// The parent of each node.
+    /// The parent of each node. An allocator that is not here is a root.
     pub parents: BTreeMap<AllocatorId, AllocatorId>,
     /// The allocator that each machine asks.
     pub servers: BTreeMap<ClientId, AllocatorId>,
@@ -66,6 +71,24 @@ pub struct TreePlan {
 }
 
 impl TreePlan {
+    /// Whether an allocator has a parent, and no capacity of its own.
+    #[must_use]
+    pub fn is_node(&self, allocator: AllocatorId) -> bool {
+        self.parents.contains_key(&allocator)
+    }
+
+    /// The machines and the nodes that ask a root.
+    pub(crate) fn below_roots(&self) -> impl Iterator<Item = ClientId> + '_ {
+        let machines = self.servers.keys().copied();
+        let all = machines.chain(self.parents.keys().copied().map(as_client));
+        all.filter(|it| self.server_of(*it) == Some(ROOT))
+    }
+
+    /// How many nodes are between a machine or a node and the root.
+    pub(crate) fn nodes_above(&self, client: ClientId) -> usize {
+        self.above(client).filter(|it| *it != ROOT).count()
+    }
+
     /// Whom a machine or a node asks.
     #[must_use]
     pub fn server_of(&self, client: ClientId) -> Option<AllocatorId> {
@@ -109,19 +132,24 @@ impl TreePlan {
 /// Draws a tree of two or three levels. Most machines are below the lowest
 /// nodes. A few ask a node in the middle or the root, because an allocator can
 /// have both kinds of children (`design.md:214`).
+///
+/// The first `roots` of the allocators are roots.
 pub(crate) fn draw(
+    roots: AllocatorId,
     allocators: AllocatorId,
     clients: ClientId,
     random: &impl RandomProvider,
 ) -> TreePlan {
     let mut parents = BTreeMap::new();
-    let nodes = allocators - 1;
+    // The tree with one root, whose nodes start at 1.
+    let nodes = allocators - roots;
+    let number = |it: AllocatorId| if it == ROOT { ROOT } else { it + roots - 1 };
     let middle = if nodes >= 2 && random.random_bool(0.6) {
         random.random_range(1..nodes / 2 + 1)
     } else {
         0
     };
-    for node in 1..allocators {
+    for node in 1..=nodes {
         let parent = match node {
             _ if node <= middle => ROOT,
             // Each one in the middle has a leaf first.
@@ -129,18 +157,18 @@ pub(crate) fn draw(
             _ if middle > 0 => random.random_range(1..middle + 1),
             _ => ROOT,
         };
-        parents.insert(node, parent);
+        parents.insert(number(node), number(parent));
     }
-    let leaves: Vec<_> = (middle + 1..allocators).collect();
+    let leaves: Vec<_> = (middle + 1..=nodes).collect();
     let servers = (0..clients).map(|client| {
         let place = usize::try_from(client).expect("a few clients");
         let server = match leaves.get(place) {
             // The first one always, so that the tree is as deep as it looks.
             Some(leaf) if client == 0 || random.random_bool(0.8) => *leaf,
-            _ if random.random_bool(0.1) => random.random_range(0..allocators),
+            _ if random.random_bool(0.1) => random.random_range(0..nodes + 1),
             _ => leaves[random.random_range(0..leaves.len())],
         };
-        (client, server)
+        (client, number(server))
     });
     TreePlan {
         servers: servers.collect(),

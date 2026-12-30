@@ -108,3 +108,12 @@ pub fn must_reach_on_tree(level: Level) -> Vec<&'static str> {
     }
     names
 }
+
+/// The same for a campaign of [`Shape::RingTree`](workload::Shape).
+#[must_use]
+pub fn must_reach_on_ring_tree(level: Level) -> Vec<&'static str> {
+    let mut names = must_reach_on_tree(level);
+    names.extend(moves::RING);
+    names.extend(moves::RING_TREE);
+    names
+}

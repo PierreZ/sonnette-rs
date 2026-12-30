@@ -10,6 +10,7 @@
 //! - **limit** (I5): a client admits no more than its limit and one burst.
 //! - **learning** (I6): learning mode gives back what clients say they hold,
 //!   and lasts as long as configured.
+//! - **claim** (I6): a client says that it holds what it holds, also to a new owner.
 //! - **fair** (I7, I9): clients ask in time, and three rounds after the last
 //!   change each one holds its share, of a resource alone or of a whole group.
 //! - **answer** (I10, I11): each answer to a piece of work is the one that the
@@ -28,7 +29,8 @@
 //!
 //! On a ring and in a tree, I1 and I6 are about each allocator apart. For a node of
 //! a tree, **books** has T2 in place of I1. **fair** compares the tenants there with
-//! those of one flat allocator, and counts three rounds for each level.
+//! those of one flat allocator, and counts three rounds for each level. With both, the
+//! rules of a ring are about the roots and those who ask them.
 //!
 //! [`Measures`] has the numbers that have no bound (I3).
 //!
@@ -37,6 +39,7 @@
 //! about the clock of a process, the judge allows what the slowest or the
 //! fastest clock of the simulation can do, and no more.
 
+mod claim;
 mod fair;
 mod machine;
 mod ring;
@@ -54,7 +57,7 @@ pub use tree::TreeMeasures;
 use crate::event::{AllocatorId, Event, Key, Mode, ResourceId, What};
 use crate::oracle::Rule;
 use crate::system::Judge;
-use crate::tree::{ROOT, node_of, own_entry};
+use crate::tree::{node_of, own_entry};
 use crate::workload::Plan;
 
 /// Every judge. A seed is green when each one accepts its stream.
@@ -78,6 +81,10 @@ pub const ALL: &[Judge] = &[
     Judge {
         name: "learning",
         check: learning,
+    },
+    Judge {
+        name: "claim",
+        check: claim::claim,
     },
     Judge {
         name: "fair",
@@ -286,7 +293,7 @@ fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
                 if !resource.rule.respects_capacity() {
                     continue;
                 }
-                if plan.tree.is_some() && allocator != ROOT {
+                if plan.is_node(allocator) {
                     // T2. Its capacity is a lease for each tenant. The rest of T2
                     // follows: the books grow with a grant only.
                     let own = own_entry(allocator, key);

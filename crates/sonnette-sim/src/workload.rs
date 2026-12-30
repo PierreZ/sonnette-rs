@@ -175,6 +175,8 @@ pub enum Shape {
     Ring,
     /// As [`Mixed`](Self::Mixed), on a tree of three to seven allocators.
     Tree,
+    /// As [`Tree`](Self::Tree), with a ring of two to four roots whose list changes.
+    RingTree,
     /// A run of Doorman's own simulation: 45 clients and a tree of 13
     /// allocators, with or without its mishaps
     /// ([`tree`]).
@@ -191,6 +193,7 @@ impl Shape {
             Self::Steady | Self::Mixed => 1..=1,
             Self::Ring => 2..=4,
             Self::Tree => 3..=7,
+            Self::RingTree => 4..=8,
             Self::Doorman { .. } => 13..=13,
         }
     }
@@ -225,7 +228,8 @@ pub struct Plan {
     /// The lists of allocators, or `None` for a run with one allocator and no
     /// ring.
     pub ring: Option<RingPlan>,
-    /// The tree of allocators, if there is one. Then allocator 0 is its root.
+    /// The tree of allocators, if there is one. Then allocator 0 is its root, or with a
+    /// ring every allocator that is not a node.
     pub tree: Option<TreePlan>,
 }
 
@@ -307,7 +311,14 @@ impl Plan {
         if let Shape::Doorman { mishaps } = shape {
             return tree::scenario(mishaps, random);
         }
-        let tree = (shape == Shape::Tree).then(|| tree::draw(allocators, clients, random));
+        let roots = match shape {
+            Shape::Ring => allocators,
+            // Two nodes at least.
+            Shape::RingTree => random.random_range(2..(allocators - 2).min(4) + 1),
+            _ => 1,
+        };
+        let has_tree = matches!(shape, Shape::Tree | Shape::RingTree);
+        let tree = has_tree.then(|| tree::draw(roots, allocators, clients, random));
         let depth = tree.as_ref().map(TreePlan::depth);
         let tenants: TenantId = random.random_range(3..clients.min(5) + 1);
         let weights = (0..tenants)
@@ -378,10 +389,25 @@ impl Plan {
         if shape != Shape::Steady {
             plan.script = script::draw(&mut plan, random);
         }
-        if shape == Shape::Ring {
-            ring::draw(&mut plan, allocators, random);
+        if matches!(shape, Shape::Ring | Shape::RingTree) {
+            ring::draw(&mut plan, roots, random);
         }
         plan
+    }
+
+    /// Whether an allocator is a node of a tree: its capacity is a lease.
+    #[must_use]
+    pub fn is_node(&self, allocator: AllocatorId) -> bool {
+        self.tree.as_ref().is_some_and(|it| it.is_node(allocator))
+    }
+
+    /// Those that ask the allocators of the ring, and need its list: all the clients,
+    /// or in a tree what is right below the roots.
+    pub(crate) fn ring_clients(&self) -> BTreeSet<ClientId> {
+        match &self.tree {
+            Some(tree) => tree.below_roots().collect(),
+            None => self.modes.keys().copied().collect(),
+        }
     }
 
     /// The resources that are shared together, or none.

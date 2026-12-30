@@ -7,7 +7,7 @@ use crate::event::{
     AllocatorId, Answer, ClientId, Event, Key, Member, Mode, ResourceId, TenantId, What,
 };
 use crate::judge::{Measures, Moved, moved, two_owners};
-use crate::tree::{ROOT, node_of};
+use crate::tree::node_of;
 use crate::workload::Plan;
 
 /// An allocator started again.
@@ -153,6 +153,15 @@ pub const NODE_GAVE_BACK: &str = "lease given back by a node in learning mode";
 /// What a campaign on a tree with restarts must do.
 pub const TREE_RESTARTS: [&str; 3] = [ROOT_RESTARTED, NODE_RESTARTED, NODE_GAVE_BACK];
 
+/// A node held leases of two roots at once.
+pub const TWO_ROOTS: &str = "node with leases of two roots";
+/// A resource moved within the time that is safe for the machines below the nodes.
+pub const SAFE_BELOW: &str = "list within the safe time of the machines";
+/// A node got a list in which a resource had moved, and had not heard all its clients.
+pub const MOVED_LISTENING: &str = "resource moved while a node listened";
+/// What a campaign on a ring with a tree must do beside all of [`RING`] and [`TREE`].
+pub const RING_TREE: [&str; 3] = [TWO_ROOTS, SAFE_BELOW, MOVED_LISTENING];
+
 /// One request of a client.
 struct Asked {
     /// Which start of the client sent it.
@@ -215,6 +224,8 @@ struct Run {
     running: BTreeSet<AllocatorId>,
     lives: BTreeMap<ClientId, u64>,
     asked: BTreeMap<(ClientId, u64), Asked>,
+    /// The nodes that have asked nobody since they started.
+    silent: BTreeSet<ClientId>,
     /// The period of each machine.
     periods: BTreeMap<ClientId, Period>,
 }
@@ -244,6 +255,9 @@ impl Run {
             What::UsageGiven { .. } => self.end_period(event, plan),
             What::ClientBooted { client } => {
                 self.periods.remove(&client);
+                if node_of(client).is_some() {
+                    self.silent.insert(client);
+                }
                 self.lists.remove(&Member::Client(client));
                 let life = self.lives.entry(client).or_default();
                 *life += 1;
@@ -261,6 +275,7 @@ impl Run {
                 allocator,
             } => {
                 self.look_for_owner(client, allocator, plan);
+                self.silent.remove(&client);
                 let asked = Asked {
                     life: self.lives.get(&client).copied().unwrap_or(0),
                     granted: false,
@@ -283,6 +298,12 @@ impl Run {
                 self.expired.remove(&key);
                 let by = self.granters.get(&(key, seq)).copied().unwrap_or(0);
                 self.held.insert(key, (by, capacity));
+                if node_of(key.client).is_some() {
+                    let of_node = self.held.iter().filter(|(it, _)| it.client == key.client);
+                    if of_node.map(|(_, (by, _))| by).any(|it| *it != by) {
+                        self.reached.insert(TWO_ROOTS);
+                    }
+                }
                 self.look_for_shrink(key);
             }
             What::LeaseDropped { key } if node_of(key.client).is_some() => {
@@ -318,7 +339,7 @@ impl Run {
                 if boots.count > 1 {
                     self.reached.insert(RESTARTED);
                     if plan.tree.is_some() {
-                        let is_root = allocator == ROOT;
+                        let is_root = !plan.is_node(allocator);
                         let name = [NODE_RESTARTED, ROOT_RESTARTED][usize::from(is_root)];
                         self.reached.insert(name);
                     }
@@ -343,6 +364,16 @@ impl Run {
                 let before = self.lists.insert(member, version);
                 if before.is_some_and(|before| before + 1 < version) {
                     self.reached.insert(SKIPPED);
+                }
+                if let (Some(before), Some(ring), Member::Client(client)) =
+                    (before, &plan.ring, member)
+                    && self.silent.contains(&client)
+                {
+                    let owners = [before, version].map(|it| &ring.list(it).owners);
+                    let mut all = plan.resources.keys();
+                    if all.any(|it| owners[0].get(it) != owners[1].get(it)) {
+                        self.reached.insert(MOVED_LISTENING);
+                    }
                 }
                 self.given_up
                     .retain(|(it, _)| Member::Allocator(*it) != member);
@@ -370,7 +401,7 @@ impl Run {
                 learning_mode_duration,
                 ..
             } => {
-                if plan.tree.is_none() || allocator == ROOT {
+                if !plan.is_node(allocator) {
                     self.capacities.insert(resource, capacity);
                 }
                 let boots = self.boots.entry(allocator).or_default();
@@ -441,7 +472,7 @@ impl Run {
         }
         let boots = self.boots.get(&allocator).map_or(0, |it| it.count);
         // A node has only what its parent gives.
-        let has_own = plan.tree.is_none() || allocator == ROOT;
+        let has_own = !plan.is_node(allocator);
         if learning && boots > 1 {
             if !has_own && capacity > 0 {
                 self.reached.insert(NODE_GAVE_BACK);
@@ -524,6 +555,9 @@ impl Run {
         let Some(ring) = &plan.ring else {
             return;
         };
+        if plan.is_node(allocator) {
+            return;
+        }
         if !self.running.contains(&allocator) {
             self.reached.insert(NO_ANSWER);
             return;
@@ -553,6 +587,13 @@ impl Run {
             (TWICE, moves.iter().any(Moved::is_out_twice)),
             (SAFE, moves.iter().any(|it| it.is_safe() && !it.is_late)),
             (SAFE_LATE, moves.iter().any(|it| it.is_safe() && it.is_late)),
+            (
+                SAFE_BELOW,
+                plan.tree.as_ref().is_some_and(|tree| {
+                    let nodes = tree.depth() as usize - 1;
+                    moves.iter().any(|it| it.is_safe_below(nodes))
+                }),
+            ),
         ];
         let done = done.into_iter().filter(|(_, is_done)| *is_done);
         self.reached.extend(done.map(|(name, _)| name));
@@ -576,7 +617,7 @@ impl Run {
                 return false;
             };
             let planned = plan.resources.get(&key.resource);
-            allocator != ROOT && planned.is_some_and(|it| lease_length < it.lease_length.0)
+            plan.is_node(allocator) && planned.is_some_and(|it| lease_length < it.lease_length.0)
         };
         let waited = |event: &Event| matches!(event.what, What::Waited { .. });
         let shortfall = Measures::of(events, plan).tree.shortfall;
