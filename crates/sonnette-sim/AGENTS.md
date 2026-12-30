@@ -9,14 +9,15 @@ it, and never make a judge less strict to pass.
   also has the plan, the demand that the clients read, the capacities and the
   weights that the allocator reads, and the first `seq` of a client that starts
   again (OQ-S26).
-- `src/allocator.rs`: the process of the allocator. Its lease store tells
-  what changes, so the stream has the books after each grant and each lease
+- `src/allocator.rs`: the process of the allocator. It takes the
+  changes of its leases, so the stream has the books after each grant and each lease
   that is freed.
 - `src/client.rs`: the process of a client: ask, wait, apply, and do the work
   that the demand asks.
 - `src/wire.rs`: the encoding of a message, with a checksum. Private.
 - `src/oracle.rs`: the ideal shares, in exact fractions, with the range of
-  whole units that rounding allows.
+  whole units that rounding allows. `src/oracle/group.rs` has those of a group
+  (DRF), with fractions of any size.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
   (`judge::ALL`), and the numbers of the report (`Measures`).
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
@@ -33,7 +34,8 @@ it, and never make a judge less strict to pass.
   A new rule needs one that is accepted and one that is refused.
 - `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and
-  against the algorithms of the core.
+  against the algorithms of the core. `tests/groups.rs` does it for a group, and
+  `tests/group_judge.rs` has the histories of a group for the judge `fair`.
 
 Rules:
 

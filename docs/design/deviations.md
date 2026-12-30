@@ -37,6 +37,7 @@ adds an entry in the same pull request.
 | D30 | determinism | The tokens of a ring are computed, not drawn |
 | D31 | behaviour | One owner per resource in a ring, no replicas |
 | D32 | behaviour | A client of a ring asks each owner on its own |
+| D33 | behaviour, optional | Leases can be saved, in a storage that the program implements |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -250,8 +251,7 @@ and tests and simulations want shorter leases than one second allows.
 **Source.** The store is a Go map, and `Map` visits it in a random order
 (store.go:105-107, 203-207).
 
-**sonnette.** `LeaseStore::for_each` visits the leases in key order, for
-every store. The default is a `BTreeMap`.
+**sonnette.** The leases are in a `BTreeMap`, and every visit is in key order.
 
 **Why.** The same inputs must give the same outputs. The position of a claim
 breaks ties in the algorithms ([algorithms.md](algorithms.md)), so a random
@@ -413,3 +413,23 @@ allocator that owns something the client uses ([ring.md](ring.md), "The client")
 With one allocator it is Doorman's client.
 
 **Why.** One slow or dead allocator must not hold back the resources of the others.
+
+## D33. Leases can be saved
+
+**Source.** The state lives in memory only, and learning mode rebuilds it
+(design.md:536-542; ATC'22 §4.2). Doorman's `LeaseStore` (store.go:66-103) is an
+interface, "eventually" with other stores (resource.go:138), but it has one, in
+memory.
+
+**sonnette.** The default is the same: memory, and learning mode after a restart. A
+program can bring a storage ([failover.md](failover.md), "Stored leases"). The core
+returns what changes and takes saved leases back. `sonnette` has the asynchronous trait
+`LeaseStorage` and an allocator that saves before it answers. There is no trait for the
+leases in memory: with the storage outside, a `BTreeMap` is the only plausible one.
+A resource can also be taken over by itself, with its own learning mode, where a Doorman
+master takes everything.
+
+**Why.** Pierre asked for it on 2026-12-30: learning mode costs one lease length in which
+no new client gets anything. A synchronous store does not fit in front of a remote
+database, so the dependency is inverted. The terms, the check before each answer and the
+outcomes are additions that no paper has. They exist only with a storage.

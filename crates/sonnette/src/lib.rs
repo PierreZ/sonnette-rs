@@ -20,22 +20,26 @@
 //! }
 //! ```
 //!
-//! For another quantity, another time, or your own store, limiter or refresh
+//! For another quantity, another time, or your own limiter or refresh
 //! policy, take the generic type of the same name in [`core`].
 //!
 //! [`prelude`] has the names that almost every program needs.
 
 mod aliases;
 pub mod prelude;
+mod stored;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use aliases::{
-    Allocator, Client, ClientConfig, Grant, Lease, Machine, MachineReport, Request, ResourceConfig,
-    ResourceRequest, ResourceStatus, Response,
+    Allocator, Client, ClientConfig, Grant, Lease, LeaseChange, Machine, MachineReport, Request,
+    ResourceConfig, ResourceRequest, ResourceStatus, Response, SavedLease, SavedResource,
 };
 /// All of `sonnette-core`, where every type has all its parameters.
 ///
 /// Source: `docs/design/open-questions.md`, OQ-P1.
 pub use sonnette_core as core;
+pub use stored::{LeaseStorage, Load, Loaded, MemoryStorage, Owned, Saved, StoredAllocator};
 // The aliases above win over the generic types of the same names.
 #[doc(inline)]
 pub use sonnette_core::*;

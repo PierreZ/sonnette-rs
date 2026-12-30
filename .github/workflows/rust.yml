@@ -56,6 +56,8 @@ jobs:
         run: nix develop --command cargo run -p sonnette --example quick_start
       - name: Example of the machine limit
         run: nix develop --command cargo run -p sonnette --example machine_limit
+      - name: Example of stored leases
+        run: nix develop --command cargo run -p sonnette --example stored_leases
       # Threads and a real clock, for a few seconds.
       - name: Example of a service
         run: nix develop --command cargo run -p sonnette --example service

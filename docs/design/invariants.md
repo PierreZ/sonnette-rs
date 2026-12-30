@@ -27,6 +27,11 @@ A resource is **settled** at time `t` if, for the whole time since
 `t − 2L / (1 − ρ)`: the allocator did not restart, the capacity did not go
 down, and the resource was not in learning mode.
 
+A load of stored leases ([failover.md](failover.md), "Stored leases") counts as a
+restart, unless the resource is complete. Complete leases are the books of the earlier
+owner at one moment, so a resource that was settled stays settled. All this is for a
+storage that never says "answer anyway" and always gives a term.
+
 ## I1. The books never exceed the capacity
 
 For a resource whose algorithm respects the capacity:
@@ -69,6 +74,11 @@ every clock stays within `ρ`, and the program does two things: a client that
 restarts under the same identifier starts from a new `seq` (OQ-S26), and a
 client does not use a (tenant, resource) again while a release of it can
 still arrive (OQ-S27).
+
+With stored leases it holds across a load too: the new owner counts each lease from the
+load, which is after the grant, and an owner that was replaced answers nothing more. What
+the storage lets an allocator answer without a save is the exception: such a lease can be
+in use while the next allocator counts it as free, for one lease length at most.
 
 ## I3. What is really out, and the 106 % of the brief
 
@@ -165,6 +175,9 @@ algorithm.go:297-302):
 3. Learning mode ends when the allocator's clock passes its start time
    plus the learning mode duration, and not before. With a duration of
    zero there is none (server.go:172-177).
+4. For a resource that is taken over, 3 counts from that moment, and the duration is
+   at least the lease length and the length of each saved lease. If its leases are
+   complete, there is no learning mode.
 
 ## I7. Fair shares, soon
 

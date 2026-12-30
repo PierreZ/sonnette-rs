@@ -86,8 +86,8 @@ Each process drives its state machine with its own clock (`ctx.time()`):
 the client loop calls `poll`, sleeps until `next_poll`, applies responses,
 and calls `try_acquire` for the work that the workload asks.
 
-The allocator runs on a `LeaseStore` that also tells each lease that is
-assigned or freed, with the books after it. A response alone does not say
+The allocator records what changes in its leases (`Allocator::take_changes`), and
+the process keeps a second copy of the books from it. A response alone does not say
 which leases expired, nor what the books were between two of its grants, and
 I1 is about each grant.
 

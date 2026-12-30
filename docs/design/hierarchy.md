@@ -65,5 +65,5 @@ Both are built in the library, at Pierre's request of 2026-12-30.
 - For the tree: a capacity that can change at any time, a weight per claim, and
   grants that carry durations.
 - For the ring: learning mode is per resource, and an entry without a grant
-  leaves the lease of the client as it is. Learning mode counts from the creation
-  of the `Allocator` value today; #66 lets it start per resource.
+  leaves the lease of the client as it is. It can start for
+  one resource at a time (`Allocator::take_over`).

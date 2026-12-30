@@ -5,6 +5,7 @@ use proptest::prelude::*;
 
 mod groups;
 mod learning;
+mod saved;
 
 const LEASE: u64 = 60;
 const REFRESH: u64 = 16;
@@ -76,13 +77,13 @@ impl<T: Id, W: Weights<T>> Tested<T, W> {
         self.on_release(Nanos(now), &Release { client, resources });
     }
 
-    /// The sum of has in the store.
+    /// The sum of has in the books.
     fn books(&self) -> u128 {
-        self.resources[&'r'].store.sum_has()
+        self.resources[&'r'].books.sum_has()
     }
 
     fn held(&self, tenant: T, client: u8) -> Option<u64> {
-        let lease = self.resources[&'r'].store.get(&(tenant, client));
+        let lease = self.resources[&'r'].books.get(&(tenant, client));
         lease.map(|lease| lease.has)
     }
 }
@@ -185,7 +186,7 @@ fn a_tenant_counts_for_its_weight() {
 }
 
 /// Doorman's `testAlgorithm` (`algorithm_test.go:34-62`): each case asks once
-/// and gets its grant. With `preload`, the store knows the wants before that,
+/// and gets its grant. With `preload`, the books have the wants before that,
 /// with nothing granted.
 #[track_caller]
 fn doorman_test<T: Id, W: Weights<T>, const N: usize>(
@@ -195,18 +196,20 @@ fn doorman_test<T: Id, W: Weights<T>, const N: usize>(
     preload: bool,
     cases: [(T, u8, u64, u64); N],
 ) {
-    let mut store = MemoryStore::new();
+    let mut allocator: Tested<T, W> = Allocator::new(Nanos(0), weights);
+    allocator.set_resource(Nanos(0), 'r', config(capacity, algorithm));
+    let resource = allocator.resources.get_mut(&'r').expect("it was added");
     for (tenant, client, wants, _) in cases.iter().filter(|_| preload) {
         let lease = StoredLease {
             has: 0,
             wants: *wants,
+            clients: NonZeroU64::MIN,
             expiry: Nanos(LEASE),
             refresh_interval: NanosDuration(REFRESH),
         };
-        store.assign((tenant.clone(), *client), lease);
+        let key = (tenant.clone(), *client);
+        resource.books.assign(key, lease, NanosDuration(LEASE));
     }
-    let mut allocator: Tested<T, W> = Allocator::new(Nanos(0), weights);
-    allocator.set_resource_with_store(Nanos(0), 'r', config(capacity, algorithm), || store);
     for (tenant, client, wants, should_get) in cases {
         assert_eq!(allocator.ask(0, tenant, client, wants), should_get);
     }
@@ -340,9 +343,9 @@ fn a_tick_cleans_and_the_status_does_not_count_what_expired() {
     assert_eq!(at(&allocator, LEASE), status(100, 120, 2));
     assert_eq!(at(&allocator, LEASE + 1), status(70, 90, 1));
     // Looking changes nothing; a tick does.
-    assert_eq!(allocator.resources[&'r'].store.len(), 2);
+    assert_eq!(allocator.resources[&'r'].books.len(), 2);
     allocator.on_tick(Nanos(LEASE + 1));
-    assert_eq!(allocator.resources[&'r'].store.len(), 1);
+    assert_eq!(allocator.resources[&'r'].books.len(), 1);
     assert_eq!(at(&allocator, LEASE + 1), status(70, 90, 1));
 }
 
@@ -368,12 +371,10 @@ fn each_lease_is_listed_until_it_expires() {
 }
 
 #[test]
-fn a_new_configuration_does_not_ask_for_a_store() {
+fn a_new_configuration_keeps_the_leases() {
     let mut allocator = allocator(EqualWeights, 100, FairShare);
     allocator.ask(0, (), 0, 100);
-    allocator.set_resource_with_store(Nanos(0), 'r', config(200, FairShare), || {
-        panic!("the resource has a store")
-    });
+    allocator.set_resource(Nanos(0), 'r', config(200, FairShare));
     assert_eq!(allocator.books(), 100);
 }
 

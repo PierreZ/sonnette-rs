@@ -65,7 +65,7 @@ sources and Pierre approved it: OQ-P4, and
 | Crate | Published | Content |
 |---|---|---|
 | `sonnette-core` | yes | The sans-IO core: state machines, traits, default implementations. No async, no clock, no network, no storage, no randomness |
-| `sonnette` | yes | The library that a program depends on. In v0.1 it re-exports the core with ready-made defaults and has the examples (OQ-P1) |
+| `sonnette` | yes | The library that a program depends on. In v0.1 it re-exports the core with ready-made defaults, has the examples (OQ-P1), and has the allocator with stored leases |
 | `sonnette-sim` | no | The simulation of the whole library under moonpool |
 
 [api.md](api.md) has the types and the traits. Both published crates share
@@ -90,7 +90,8 @@ one version (OQ-P2).
 - The algorithms None, Static, FairShare and ProportionalShare, with
   weights.
 - The lease protocol: request, grant, refresh, expiry, release.
-- Learning mode after a restart.
+- Learning mode after a restart. Or, as an option, leases in a storage that the
+  program implements ([failover.md](failover.md), "Stored leases").
 - The client: refresh timing, the three fallback modes, a token bucket.
 - Several resources in one request, each one allocated independently, or
   together as a group with Dominant Resource Fairness
@@ -108,7 +109,7 @@ one version (OQ-P2).
 |---|---|
 | Electing the active allocator, and telling clients where it is (design.md:293-330, 426-437) | [failover.md](failover.md): the program that embeds sonnette does this |
 | A wire format and a transport | The requests and grants are plain Rust types. `serde` is an optional feature |
-| A persistent lease store | The `LeaseStore` trait leaves room for one ([api.md](api.md)) |
+| A database for stored leases | The `LeaseStorage` trait says what is needed ([failover.md](failover.md)), and the program implements it |
 | Gauge resources: a number of operations in flight, not a rate (design.md:73, 849-894) | OQ-S9 |
 | Guessing `wants` from the observed load (adaptive_ratelimiter.go) | OQ-S10 |
 | Guards based on latency (Dynamo §6.5, Bouncer) | [api.md](api.md), "Later work" |

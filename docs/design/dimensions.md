@@ -402,8 +402,8 @@ What a group adds, without changing an existing signature
 - `Allocator::set_group`, which names the resources that are decided together,
   and `Allocator::remove_group`.
 
-The messages, the client and the `LeaseStore` do not change: the store of each
-resource already has the wants per (tenant, client).
+The messages, the client and the leases in memory do not change: the books of each
+resource already have the wants per (tenant, client).
 
 What must stay true for this to work:
 
