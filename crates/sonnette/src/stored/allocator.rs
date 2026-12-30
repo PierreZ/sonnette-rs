@@ -18,9 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 ///   it, and the others are answered as usual. All its leases are in memory after
 ///   that. The resources of a group are loaded together.
 /// - **A response leaves after its leases are saved.** A refresh that changes nothing
-///   writes nothing, but it asks the storage whether the resource is still owned: one
-///   read for each call and resource. Pass requests that arrive together to
-///   [`on_requests`](Self::on_requests), for one save.
+///   writes nothing, but **it still waits for one round trip**: the storage says whether
+///   the resource is still owned. Without this, an allocator that was replaced would go
+///   on renewing leases whose capacity the new one gives to others.
+/// - **So decide requests in batches.** Collect those that arrive during a save, and pass
+///   them to the next [`on_requests`](Self::on_requests). The number of round trips then
+///   does not grow with the number of clients.
 /// - **A resource that another allocator takes over is dropped**, and the others go
 ///   on.
 ///

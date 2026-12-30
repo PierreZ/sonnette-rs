@@ -167,7 +167,8 @@ then. If that is too long, save the leases:
    documentation has the contract, and `testing::lease_storage` checks it (feature
    `testing`).
 2. Use a `StoredAllocator` in place of the `Allocator`, and `load` each resource. It
-   saves what changed before it answers.
+   saves what changed before it answers. Each answer waits for one round trip to the
+   storage, also when nothing changed, so pass requests in batches to `on_requests`.
 3. Decide what a failure means. By default nothing is answered that is not saved, and
    nothing starts that is not loaded. Your storage can say otherwise, at each call.
 

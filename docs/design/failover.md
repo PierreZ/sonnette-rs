@@ -239,16 +239,28 @@ Two allocators must never own the same resource, because each would hand out its
   A program with one list never changes the version. If its allocator loses a resource and
   has to be the active one again, the program creates a new one, as after an election.
 
-**What the check costs:** one call of the storage for each call of `on_request` or
-`on_requests` that has a grant, which reads one term for each resource in it (each resource
-of the group, for a group). With no change it writes nothing. With 1 000 clients that each
-refresh every 16 s this is about 63 reads per second for each resource that all of them
-use, and with batches of 10 requests about 6.
+**What goes wrong without the check.** An earlier owner that is still asked goes on
+renewing leases that did not change, and never finds out. The new owner frees them one
+lease length after its load and grants their capacity to others. The capacity is then out
+twice, for as long as the earlier owner is asked.
 
-The other way was a bound in time: an owner that checked a moment ago answers without a
-check, and a new owner waits for that long before it frees anything. It saves reads, but
-the storage would have to know that time and the clocks would have to agree on it. The
-check needs neither.
+**What the check costs.** Every answer with a grant waits for one round trip to the
+storage, also when nothing changed. That call reads one term for each resource that it
+answers for (for a group, each of its resources), and writes nothing.
+
+- One request at a time: 1 000 clients that refresh every 16 s are about 63 round trips
+  per second.
+- **In batches the round trips do not grow with the clients.** An allocator has one save
+  at a time. Let the requests that arrive meanwhile wait, and pass all of them to the next
+  `on_requests`. With a storage that answers in 5 ms there are then at most 200 round
+  trips per second, for any number of clients.
+- A client does not wait for this to admit work: it has its lease, and asks well before
+  the end.
+
+**A bound in time instead** would let an owner answer from memory for a while after a
+check. It is not built: the new owner would have to count the leases for longer, and a
+client that goes back to the earlier owner in that time could still get what the new one
+has given away. [#106](https://github.com/PierreZ/sonnette-rs/issues/106) has the idea and what is open.
 
 ### Without learning mode
 
