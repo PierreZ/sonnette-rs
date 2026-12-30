@@ -152,6 +152,7 @@ impl History {
             faults: Duration::ZERO,
             ring: None,
             storage: None,
+            tree: None,
         };
         let judge = judge::ALL.iter().find(|judge| judge.name == name);
         (judge.expect("there is such a judge").check)(&self.events, &plan)

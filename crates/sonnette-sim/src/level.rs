@@ -16,7 +16,6 @@ use moonpool_sim::{
 use crate::allocator::AllocatorProcess;
 use crate::client::ClientProcess;
 use crate::faults::{Crashes, Splits};
-use crate::system::CLIENTS;
 use crate::workload::Shape;
 
 /// How long the faults last, from the start of the run. Long enough for some
@@ -83,7 +82,7 @@ impl Level {
         self == family || self == Self::Top
     }
 
-    /// The allocators of `shape` and three to eight clients, with the faults of
+    /// The allocators and the clients of `shape`, with the faults of
     /// this level and no workload.
     ///
     /// They keep nothing on a disk, so a fault may take any of them at any
@@ -93,7 +92,7 @@ impl Level {
         let mut builder = SimulationBuilder::new()
             .processes(shape.allocators(), || Box::new(AllocatorProcess))
             .faults(GroupFaults::Random)
-            .processes(CLIENTS, || Box::new(ClientProcess))
+            .processes(shape.clients(), || Box::new(ClientProcess))
             .faults(GroupFaults::Random);
         if !self.window().is_zero() {
             builder = builder.chaos_duration(self.window());

@@ -1,9 +1,10 @@
 //! What a run does: its plan, drawn from the seed, and the workload that
 //! publishes it and judges the run at its end.
 //!
-//! There are two shapes: steady, where each client wants the same all the time,
+//! There are two main shapes: steady, where each client wants the same all the time,
 //! and mixed, where the moves of a [`script`] change the demand,
-//! the capacities and the weights.
+//! the capacities and the weights. The other shapes have several allocators, or
+//! are Doorman's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -30,7 +31,8 @@ use crate::oracle::Rule;
 use crate::ring::{self, RingPlan};
 use crate::script::{self, Step};
 use crate::storage::StoragePlan;
-use crate::system::{Findings, Judge};
+use crate::system::{CLIENTS, Findings, Judge};
+use crate::tree::{self, TreePlan, long_enough};
 use crate::{allocator, client};
 
 /// How many refresh intervals a run lasts once its resources are settled: the
@@ -175,6 +177,15 @@ pub enum Shape {
     Mixed,
     /// As [`Mixed`](Self::Mixed), on two to four allocators whose list changes.
     Ring,
+    /// As [`Mixed`](Self::Mixed), on a tree of three to seven allocators.
+    Tree,
+    /// A run of Doorman's own simulation: 45 clients and a tree of 13
+    /// allocators, with or without its mishaps
+    /// ([`tree`]).
+    Doorman {
+        /// With one every minute.
+        mishaps: bool,
+    },
 }
 
 impl Shape {
@@ -183,6 +194,16 @@ impl Shape {
         match self {
             Self::Steady | Self::Mixed => 1..=1,
             Self::Ring => 2..=4,
+            Self::Tree => 3..=7,
+            Self::Doorman { .. } => 13..=13,
+        }
+    }
+
+    /// How many clients a seed may run.
+    pub(crate) fn clients(self) -> RangeInclusive<usize> {
+        match self {
+            Self::Doorman { .. } => 45..=45,
+            _ => CLIENTS,
         }
     }
 }
@@ -211,6 +232,8 @@ pub struct Plan {
     /// The storage of the leases, or `None` for a run whose allocators keep them in
     /// memory only.
     pub storage: Option<StoragePlan>,
+    /// The tree of allocators, if there is one. Then allocator 0 is its root.
+    pub tree: Option<TreePlan>,
 }
 
 /// The configuration of a resource.
@@ -288,6 +311,11 @@ impl Plan {
         clients: ClientId,
         random: &impl RandomProvider,
     ) -> Self {
+        if let Shape::Doorman { mishaps } = shape {
+            return tree::scenario(mishaps, random);
+        }
+        let tree = (shape == Shape::Tree).then(|| tree::draw(allocators, clients, random));
+        let depth = tree.as_ref().map(TreePlan::depth);
         let tenants: TenantId = random.random_range(3..clients.min(5) + 1);
         let weights = (0..tenants)
             .map(|tenant| {
@@ -300,7 +328,14 @@ impl Plan {
         let resources = (0..count)
             .map(|resource| {
                 // From the 5 s below which a client does not go.
-                let refresh = random.random_range(5..17_u64);
+                let refresh = if let Some(depth) = depth {
+                    // It halves at each level.
+                    random.random_range(5 * u64::from(depth) - 2..21)
+                } else {
+                    random.random_range(5..17_u64)
+                };
+                let lease = refresh * random.random_range(3..6);
+                let lease = depth.map_or(lease, |depth| long_enough(lease, refresh, depth));
                 let is_grouped = group.contains(&resource);
                 let unit = if is_grouped { GROUP_UNIT } else { 1 };
                 let planned = PlannedResource {
@@ -311,7 +346,7 @@ impl Plan {
                         _ => Rule::FairShare,
                     },
                     capacity: random.random_range(50..2_000) * unit,
-                    lease_length: NanosDuration::from_secs(refresh * random.random_range(3..6)),
+                    lease_length: NanosDuration::from_secs(lease),
                     refresh_interval: NanosDuration::from_secs(refresh),
                 };
                 (resource, planned)
@@ -346,8 +381,9 @@ impl Plan {
             faults: level.window(),
             ring: None,
             storage: None,
+            tree,
         };
-        if random.random_bool(STORED) {
+        if plan.tree.is_none() && random.random_bool(STORED) {
             let leases = plan.resources.values().map(|it| it.lease_length.0);
             let lease = leases.max().unwrap_or(0);
             // It fails with the processes.
@@ -396,13 +432,18 @@ impl Plan {
     /// changes until the resources are settled (`docs/design/invariants.md`,
     /// "Words"), and then for four refreshes. A lease that was left silently is
     /// gone by then too.
-    fn end(&self) -> Duration {
+    fn end(&self, shape: Shape) -> Duration {
+        if let Shape::Doorman { .. } = shape {
+            return Duration::from_nanos(tree::SCENARIO.0);
+        }
         let longest = |time: fn(&PlannedResource) -> NanosDuration| {
             self.resources.values().map(|one| time(one).0).max()
         };
         let lease = longest(|one| one.lease_length).unwrap_or(0);
         let refresh = longest(|one| one.refresh_interval).unwrap_or(0);
-        let rounds = slowest(ROUNDS * refresh);
+        // Three for each level of a tree, and one more.
+        let levels = self.tree.as_ref().map_or(1, |tree| u64::from(tree.depth()));
+        let rounds = slowest(((ROUNDS - 1) * levels + 1) * refresh);
         let last = self.script.last().map_or(0, |step| step.at.0);
         // A new owner learns too, and a client can wait after its failures when
         // an allocator starts.
@@ -521,13 +562,17 @@ impl Workload for Driver {
             until(plan.faults).await?;
             faults_end(ctx, &registry).await?;
         }
-        Ok(until(plan.end()).await?)
+        Ok(until(plan.end(self.shape)).await?)
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (registry, plan) = Registry::ready(ctx).await?;
         let events = registry.events();
-        let measures = Measures::of(&events, &plan);
+        let mut measures = Measures::of(&events, &plan);
+        // Elsewhere the moves decide how much is used, and not sonnette.
+        if !matches!(self.shape, Shape::Doorman { .. }) {
+            measures.used = None;
+        }
         self.findings.add(measures, &events, &plan);
         let red: Vec<_> = judge::ALL
             .iter()

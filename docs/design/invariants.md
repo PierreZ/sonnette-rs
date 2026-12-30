@@ -342,7 +342,9 @@ as `MachineBusy`.
 For the nodes of [tree.md](tree.md). T1, T2.1 to T2.3 and T3 are tested in the core, on one node
 and on a tree of two levels with clocks that drift. T2.4, T4 and the shares are tested there on
 trees of two and three levels with clocks that agree. With the roots on a ring, T1 and T3 are
-tested in the core too. Not judged by the simulation yet: #80 and #81. In a node, `cap(t)` is
+tested in the core too. The simulation judges T1 and T3 in `above`, T2.1 in `books` (T2.2 and
+T2.3 follow from it), and T2.4 and the end of T4 in `shortfall`. The two together, on a ring, come
+with #81. In a node, `cap(t)` is
 the capacity of its lease for one tenant and resource, and zero without a valid
 lease. The books `B(t)` are those of this tenant and resource. The root is an
 allocator with a capacity from its configuration, and I1 to I9 hold for it as they
@@ -371,8 +373,9 @@ the root counts the capacity as granted.
 **T4. What is really out.** What the machines hold is at most the books of the
 root, plus the shortfall `max(0, B − cap)` of every node, plus, for every client
 and node, what it holds above what its parent has booked for it. Every part ends:
-[tree.md](tree.md), "The bound". There is no fixed ratio, so the simulation reports
-the largest one per depth (OQ-P5).
+[tree.md](tree.md), "The bound". The sum follows from I1, T2 and what the words mean, so no
+judge has it. There is no fixed ratio, so the simulation reports the largest one per depth
+(OQ-P5).
 
 **I4 to I6 and I8** hold as they are written, for the machines and for each node. I6
 applies to the grants that a node gives: without a lease of its own it gives none.
@@ -386,6 +389,9 @@ once:
 - each client holds the share that the levels give it ([tree.md](tree.md), "How the
   capacity is split"), which is at least `min(wants, S / N)`. It is **not** always
   the share of the flat allocator (OQ-S35).
+
+With `ProportionalShare`, `N` counts the claims that want nothing too, and the rounds start
+when no allocator has an entry any more that nobody uses (OQ-S73).
 
 ## A ring of allocators
 

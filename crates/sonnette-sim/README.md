@@ -3,11 +3,11 @@
 The simulation of sonnette under
 [moonpool](https://github.com/PierreZ/moonpool). Test only, never published.
 
-One allocator, or a ring of two to four, and three to eight clients run the
-code of `sonnette`, each in a process of its own. They talk by datagrams on a
-simulated network, on simulated clocks, all from one seed: the same seed gives
-the same run. On half of the seeds the allocators save their leases in a storage that
-outlives them, and that fails.
+One allocator, a ring of two to four, or a tree of them, and three to eight
+clients run the code of `sonnette`, each in a process of its own. They talk by
+datagrams on a simulated network, on simulated clocks, all from one seed: the
+same seed gives the same run. On half of the seeds without a tree the allocators
+save their leases in a storage that outlives them, and that fails.
 
 The design is in `docs/design/simulation.md`, and the properties that a run
 must have are in `docs/design/invariants.md`.
@@ -28,7 +28,7 @@ On most seeds, some clients also have a machine that can do less than their
 quotas allow, and that refuses work when it is full. Its usage reaches sonnette late,
 and sometimes not at all.
 
-There are three shapes of run:
+There are five shapes of run:
 
 - **Steady**: every resource is in a group or shared by `FairShare`, and each client wants the
   same until the end.
@@ -43,6 +43,9 @@ There are three shapes of run:
 - **Ring**: as mixed, on two to four allocators whose list changes one to three
   times. The list reaches each process late, and some allocators never hear that
   they are out.
+- **Tree**: as mixed, on a tree of allocators with two or three levels.
+- **Doorman**: the scenario with which Doorman was measured, a tree of 13 allocators
+  and 45 clients for half an hour, with or without its failures.
 
 A campaign also has a level of faults:
 
@@ -79,6 +82,8 @@ A run goes like this:
 | `relief` | A machine that limits goes back under its limit in time |
 | `owner` | Only the owner of a resource grants it, and one lease after the lists agree nobody has a lease of another one |
 | `move` | A list that travels fast enough puts nothing out twice, and costs no client its lease |
+| `above` | In a tree, no lease outlives the one above it, and each allocator above counts a lease in use |
+| `shortfall` | A node that got less is back within it when every child has asked, or after one lease |
 
 With stored leases these judges also check each load, and that no answer leaves
 before it is saved.

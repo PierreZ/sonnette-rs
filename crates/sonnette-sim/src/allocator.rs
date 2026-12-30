@@ -1,7 +1,8 @@
 //! An allocator, in a process of its own.
 //!
 //! On a ring there are several. Each one serves what it owns by its own list
-//! (`docs/design/ring.md`), and grants nothing for the rest.
+//! (`docs/design/ring.md`), and grants nothing for the rest. In a tree, this one is
+//! the root, and the module `node` has the others.
 //!
 //! On most seeds it keeps nothing on a disk: each boot has a new [`Allocator`]
 //! with no lease, so each boot starts in learning mode. On the others it is a
@@ -29,8 +30,10 @@ use crate::event::{
     AllocatorId, ClientId, Key, LastWord, Member, Registry, ResourceId, Settings, TenantId, What,
     nanos,
 };
+use crate::node;
 use crate::ring::RingPlan;
 use crate::storage::{Failed, Storage};
+use crate::tree::TreePlan;
 use crate::wire::{LARGEST, Message, PORT};
 use crate::workload::{Plan, PlannedResource, TenantWeights};
 
@@ -38,7 +41,7 @@ use crate::workload::{Plan, PlannedResource, TenantWeights};
 pub const GROUP: &str = "allocator";
 
 /// How often it removes the expired leases of every resource.
-const TICK: NanosDuration = NanosDuration::from_secs(1);
+pub(crate) const TICK: NanosDuration = NanosDuration::from_secs(1);
 
 /// How often one that is out of order looks if it can start.
 const REST: Duration = Duration::from_millis(250);
@@ -64,7 +67,13 @@ impl Process for AllocatorProcess {
                     _ = ctx.time().sleep(REST) => {}
                 }
             }
-            if let End::Shutdown = serve(ctx, id, &at, &registry, &plan).await? {
+            let is_node = |tree: &TreePlan| tree.parents.contains_key(&id);
+            let end = if plan.tree.as_ref().is_some_and(is_node) {
+                node::serve(ctx, id, &at, &registry, &plan).await?
+            } else {
+                serve(ctx, id, &at, &registry, &plan).await?
+            };
+            if let End::Shutdown = end {
                 return Ok(());
             }
         }
@@ -72,7 +81,7 @@ impl Process for AllocatorProcess {
 }
 
 /// Why an allocator stops.
-enum End {
+pub(crate) enum End {
     /// The simulation asks for it.
     Shutdown,
     /// The plan has it out of order from now on.
@@ -641,6 +650,8 @@ impl Server {
                 wants: entry.wants,
                 has: entry.has,
                 capacity: grant.capacity,
+                lease_length: grant.lease_length.0,
+                refresh_interval: grant.refresh_interval.0,
                 safe_capacity: grant.safe_capacity,
                 learning: status.is_some_and(|status| status.in_learning_mode),
                 books,

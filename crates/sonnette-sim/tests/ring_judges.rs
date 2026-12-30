@@ -183,6 +183,8 @@ impl History {
             wants: 100,
             has: Some(gets),
             capacity: gets,
+            lease_length: LEASE * SECOND,
+            refresh_interval: REFRESH * SECOND,
             safe_capacity: None,
             learning,
             // Only the judge `books` looks at it.
@@ -227,6 +229,7 @@ impl History {
                 off: Vec::new(),
             }),
             storage: None,
+            tree: None,
         }
     }
 

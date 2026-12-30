@@ -140,6 +140,8 @@ impl History {
             wants: 100,
             has: has.or(Some(capacity)).filter(|_| learning).or(has),
             capacity,
+            lease_length: LEASE * SECOND,
+            refresh_interval: REFRESH * SECOND,
             safe_capacity: None,
             learning,
             books: self.books.values().copied().map(u128::from).sum(),
@@ -239,6 +241,7 @@ impl History {
             faults: Duration::ZERO,
             ring: self.has_ring.then_some(ring),
             storage: Some(StoragePlan::sound()),
+            tree: None,
         }
     }
 

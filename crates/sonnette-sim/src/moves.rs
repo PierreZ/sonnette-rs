@@ -7,7 +7,8 @@ use crate::event::{
     AllocatorId, Answer, ClientId, Event, Key, Member, Mode, ResourceId, SaveOutcome, TenantId,
     What,
 };
-use crate::judge::{Moved, moved, two_owners};
+use crate::judge::{Measures, Moved, moved, two_owners};
+use crate::tree::{ROOT, node_of};
 use crate::workload::Plan;
 
 /// An allocator started again.
@@ -152,6 +153,36 @@ pub const RING: [&str; 17] = [
     SAFE_LATE,
 ];
 
+/// How deep a tree is, the root included.
+pub const TREE_DEPTHS: [&str; 2] = ["tree of two levels", "tree of three levels"];
+/// An allocator has a machine and a node right below it.
+pub const BOTH_KINDS: &str = "machines beside nodes";
+/// A node had no lease for what it was asked, and gave no grant.
+pub const NO_GRANT: &str = "no grant without a lease";
+/// A node had given out more than it had.
+pub const SHORT: &str = "shortfall in a node";
+/// A grant was shorter than configured, because the lease of the node was.
+pub const SHORTENED: &str = "grant cut to the lease of the node";
+/// What a campaign on a tree must do too.
+pub const TREE: [&str; 6] = [
+    TREE_DEPTHS[0],
+    TREE_DEPTHS[1],
+    BOTH_KINDS,
+    NO_GRANT,
+    SHORT,
+    SHORTENED,
+];
+/// The lease of a node expired on its clock.
+pub const NODE_EXPIRED: &str = "lease of a node expired";
+/// The root started again.
+pub const ROOT_RESTARTED: &str = "root restarted";
+/// A node started again.
+pub const NODE_RESTARTED: &str = "node restarted";
+/// A node gave back what a child held, after a restart of its own.
+pub const NODE_GAVE_BACK: &str = "lease given back by a node in learning mode";
+/// What a campaign on a tree with restarts must do.
+pub const TREE_RESTARTS: [&str; 3] = [ROOT_RESTARTED, NODE_RESTARTED, NODE_GAVE_BACK];
+
 /// One request of a client.
 struct Asked {
     /// Which start of the client sent it.
@@ -180,6 +211,7 @@ pub fn reached(events: &[Event], plan: &Plan) -> BTreeSet<&'static str> {
     }
     run.count_lost(plan.storage.is_some());
     run.count_moves(events, plan);
+    run.count_tree(events, plan);
     run.reached
 }
 
@@ -257,7 +289,7 @@ impl Run {
                 self.lists.remove(&Member::Client(client));
                 let life = self.lives.entry(client).or_default();
                 *life += 1;
-                if *life > 1 {
+                if *life > 1 && node_of(client).is_none() {
                     self.reached.insert(CLIENT_BACK);
                 }
             }
@@ -296,6 +328,10 @@ impl Run {
                 self.held.insert(key, (by, capacity));
                 self.look_for_shrink(key);
             }
+            What::LeaseDropped { key } if node_of(key.client).is_some() => {
+                self.reached.insert(NODE_EXPIRED);
+                self.held.remove(&key);
+            }
             What::LeaseDropped { key } => {
                 self.reached.insert(EXPIRED);
                 self.held.remove(&key);
@@ -324,6 +360,11 @@ impl Run {
                 boots.count += 1;
                 if boots.count > 1 {
                     self.reached.insert(RESTARTED);
+                    if plan.tree.is_some() {
+                        let is_root = allocator == ROOT;
+                        let name = [NODE_RESTARTED, ROOT_RESTARTED][usize::from(is_root)];
+                        self.reached.insert(name);
+                    }
                     if event.at - boots.last < boots.learning {
                         self.reached.insert(RESTARTED_LEARNING);
                     }
@@ -386,7 +427,9 @@ impl Run {
                 learning_mode_duration,
                 ..
             } => {
-                self.capacities.insert(resource, capacity);
+                if plan.tree.is_none() || allocator == ROOT {
+                    self.capacities.insert(resource, capacity);
+                }
                 if !self.complete.contains(&(allocator, resource)) {
                     let boots = self.boots.entry(allocator).or_default();
                     boots.learning = boots.learning.max(learning_mode_duration);
@@ -506,7 +549,12 @@ impl Run {
             self.reached.insert(KEPT);
         }
         let boots = self.boots.get(&allocator).map_or(0, |it| it.count);
+        // A node has only what its parent gives.
+        let has_own = plan.tree.is_none() || allocator == ROOT;
         if learning && boots > 1 {
+            if !has_own && capacity > 0 {
+                self.reached.insert(NODE_GAVE_BACK);
+            }
             match has {
                 None => self.reached.insert(NOTHING_NEW),
                 Some(_) if capacity > 0 => self.reached.insert(GIVEN_BACK),
@@ -520,6 +568,7 @@ impl Run {
         let limit = self.capacities.get(&key.resource).copied().unwrap_or(0);
         if let Some((before, true)) = before
             && !learning
+            && has_own
             && planned.is_some_and(|it| it.rule.respects_capacity())
             && before > u128::from(limit)
         {
@@ -613,6 +662,42 @@ impl Run {
             (TWICE, moves.iter().any(Moved::is_out_twice)),
             (SAFE, moves.iter().any(|it| it.is_safe() && !it.is_late)),
             (SAFE_LATE, moves.iter().any(|it| it.is_safe() && it.is_late)),
+        ];
+        let done = done.into_iter().filter(|(_, is_done)| *is_done);
+        self.reached.extend(done.map(|(name, _)| name));
+    }
+
+    /// The shape of a tree, and what its nodes did.
+    fn count_tree(&mut self, events: &[Event], plan: &Plan) {
+        let Some(tree) = &plan.tree else {
+            return;
+        };
+        let depth = usize::from(tree.depth() > 2);
+        let mut machines = tree.servers.values();
+        let is_cut = |event: &Event| {
+            let What::Granted {
+                allocator,
+                key,
+                lease_length,
+                ..
+            } = event.what
+            else {
+                return false;
+            };
+            let planned = plan.resources.get(&key.resource);
+            allocator != ROOT && planned.is_some_and(|it| lease_length < it.lease_length.0)
+        };
+        let waited = |event: &Event| matches!(event.what, What::Waited { .. });
+        let shortfall = Measures::of(events, plan).tree.shortfall;
+        let done = [
+            (TREE_DEPTHS[depth], true),
+            (
+                BOTH_KINDS,
+                machines.any(|it| tree.parents.values().any(|parent| parent == it)),
+            ),
+            (NO_GRANT, events.iter().any(waited)),
+            (SHORT, shortfall.iter().flatten().next().is_some()),
+            (SHORTENED, events.iter().any(is_cut)),
         ];
         let done = done.into_iter().filter(|(_, is_done)| *is_done);
         self.reached.extend(done.map(|(name, _)| name));

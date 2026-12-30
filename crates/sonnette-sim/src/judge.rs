@@ -21,7 +21,14 @@
 //! - **move** (O4): a list that travels fast enough puts nothing out twice, and
 //!   costs no client its lease.
 //!
-//! On a ring, I1 and I6 are about each allocator apart.
+//! - **above** (T1, T3): no lease outlasts the one above it, and while a machine
+//!   uses a lease, every allocator above counts it.
+//! - **shortfall** (T4): what a node has given out above its capacity is gone one
+//!   lease later.
+//!
+//! On a ring and in a tree, I1 and I6 are about each allocator apart. For a node of
+//! a tree, **books** has T2 in place of I1. **fair** compares the tenants there with
+//! those of one flat allocator, and counts three rounds for each level.
 //!
 //! With stored leases, a load carries on what the earlier owner had, and the same
 //! judges check it (`docs/design/failover.md`, "Stored leases"):
@@ -46,6 +53,7 @@ mod fair;
 mod machine;
 mod ring;
 mod stored;
+mod tree;
 
 use std::collections::BTreeMap;
 
@@ -55,10 +63,12 @@ pub(crate) use self::ring::{Moved, moved, safe_spread, two_owners};
 use self::stored::Stored;
 pub(crate) use fair::RETRY;
 pub use fair::{Measures, Peak};
+pub use tree::TreeMeasures;
 
 use crate::event::{AllocatorId, Event, Key, Mode, ResourceId, What};
 use crate::oracle::Rule;
 use crate::system::Judge;
+use crate::tree::{ROOT, node_of, own_entry};
 use crate::workload::Plan;
 
 /// Every judge. A seed is green when each one accepts its stream.
@@ -103,6 +113,14 @@ pub const ALL: &[Judge] = &[
         name: "move",
         check: ring::safe,
     },
+    Judge {
+        name: "above",
+        check: tree::above,
+    },
+    Judge {
+        name: "shortfall",
+        check: tree::shortfall,
+    },
 ];
 
 /// One million: rate errors are in parts per million.
@@ -136,7 +154,6 @@ struct Resource {
     rule: Rule,
     capacity: u64,
     lease_length: u64,
-    refresh_interval: u64,
     /// Learning mode counts from here: from the boot of the allocator, or from
     /// the moment when it took the resource over.
     started: u64,
@@ -199,8 +216,8 @@ impl Resources {
                 resource,
                 capacity,
                 lease_length,
-                refresh_interval,
                 learning_mode_duration,
+                ..
             } => {
                 let Some(planned) = plan.resources.get(&resource) else {
                     return red(event, "the plan has no such resource");
@@ -243,7 +260,6 @@ impl Resources {
                     rule: planned.rule,
                     capacity,
                     lease_length,
-                    refresh_interval,
                     started,
                     learning,
                     settled,
@@ -267,11 +283,24 @@ impl Resources {
     }
 }
 
+/// The sum of these leases of the allocator.
+fn sum_of(
+    leases: &BTreeMap<(AllocatorId, Key), u64>,
+    allocator: AllocatorId,
+    is_in: impl Fn(Key) -> bool,
+) -> u128 {
+    let of = leases.iter();
+    let of = of.filter(|((by, key), _)| *by == allocator && is_in(*key));
+    of.map(|(_, has)| u128::from(*has)).sum()
+}
+
 /// I1.
 fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut resources = Resources::default();
     let mut leases: BTreeMap<(AllocatorId, Key), u64> = BTreeMap::new();
     let mut stored = Stored::default();
+    // What each node holds from its parent.
+    let mut capacities: BTreeMap<Key, u64> = BTreeMap::new();
     for event in events {
         resources.follow(event, plan)?;
         let loaded = stored.follow(event).unwrap_or_default();
@@ -295,14 +324,23 @@ fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
                 ..
             } => {
                 let known = resources.known[&(allocator, resource)];
-                let same = leases.iter();
-                let same = same.filter(|((by, it), _)| (*by, it.resource) == (allocator, resource));
-                let sum: u128 = same.map(|(_, has)| u128::from(*has)).sum();
+                let sum = sum_of(&leases, allocator, |it| it.resource == resource);
                 let is_settled = known.rule.respects_capacity() && event.at >= known.settled;
                 if is_settled && sum > capacity.into() {
                     return red(event, format!("a settled resource with books of {sum}"));
                 }
             }
+            What::ClientBooted { client } => capacities.retain(|key, _| key.client != client),
+            What::LeaseDropped { key } => _ = capacities.remove(&key),
+            What::ResponseApplied { key, capacity, .. } if node_of(key.client).is_some() => {
+                capacities.insert(key, capacity);
+            }
+            What::Waited {
+                allocator,
+                key,
+                booked,
+                ..
+            } => _ = leases.insert((allocator, key), booked),
             What::AllocatorBooted { allocator } => leases.retain(|(it, _), _| *it != allocator),
             What::ResourceGivenUp {
                 allocator,
@@ -321,16 +359,28 @@ fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
             } => {
                 let resource = resources.of(event, allocator, key)?;
                 leases.remove(&(allocator, key));
-                let same = leases
-                    .iter()
-                    .filter(|((by, it), _)| (*by, it.resource) == (allocator, key.resource));
-                let others: u128 = same.map(|(_, has)| u128::from(*has)).sum();
+                let others = sum_of(&leases, allocator, |it| it.resource == key.resource);
                 leases.insert((allocator, key), granted);
                 let sum = others + u128::from(granted);
                 if sum != books {
                     return red(event, format!("the leases add up to {sum}"));
                 }
                 if !resource.rule.respects_capacity() {
+                    continue;
+                }
+                if plan.tree.is_some() && allocator != ROOT {
+                    // T2. Its capacity is a lease for each tenant. The rest of T2
+                    // follows: the books grow with a grant only.
+                    let own = own_entry(allocator, key);
+                    let capacity = capacities.get(&own).copied().unwrap_or(0);
+                    let others = sum_of(&leases, allocator, |it| {
+                        (it.tenant, it.resource) == (key.tenant, key.resource) && it != key
+                    });
+                    let available = u128::from(capacity).saturating_sub(others);
+                    if !learning && u128::from(granted) > available {
+                        let why = format!("a grant above the {available} left to the tenant");
+                        return red(event, why);
+                    }
                     continue;
                 }
                 let capacity = u128::from(resource.capacity);
@@ -362,6 +412,14 @@ struct Granted {
     refresh_interval: u64,
 }
 
+impl Granted {
+    /// When it ends on the fastest clock.
+    fn end(&self) -> u64 {
+        let length = u128::from(self.lease_length) * ONE / FAST;
+        self.at + u64::try_from(length).expect("not longer than on the clock")
+    }
+}
+
 /// Every grant that a client can have got so far.
 struct Grants {
     /// The allocators save their leases, so a grant leaves later than it is
@@ -390,16 +448,21 @@ impl Grants {
                 seq,
                 capacity,
                 safe_capacity,
+                lease_length,
+                refresh_interval,
                 ..
             } => {
                 let resource = resources.of(event, allocator, key)?;
+                if lease_length > resource.lease_length {
+                    return red(event, "a lease longer than the configured one");
+                }
                 let granted = Granted {
                     by: allocator,
                     at: event.at,
                     capacity,
                     safe_capacity,
-                    lease_length: resource.lease_length,
-                    refresh_interval: resource.refresh_interval,
+                    lease_length,
+                    refresh_interval,
                 };
                 if self.is_stored {
                     self.decided.push((key, seq, granted));
@@ -466,6 +529,9 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut resources = Resources::default();
     let mut grants = Grants::new(plan);
     let mut held: BTreeMap<Key, Granted> = BTreeMap::new();
+    // Of the leases that a node had without a break, the one that ends last. It
+    // keeps that end (D24), and its parent does so too.
+    let mut longest: BTreeMap<Key, Granted> = BTreeMap::new();
     // When each allocator last freed a lease of each key because it expired.
     let mut freed: BTreeMap<(AllocatorId, Key), u64> = BTreeMap::new();
     let mut stored = Stored::default();
@@ -478,9 +544,13 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
         let loaded = stored.follow(event).unwrap_or_default();
         free.extend(loaded.unknown.into_iter().map(|key| (key, event.at)));
         match event.what {
-            What::ClientBooted { client } => held.retain(|key, _| key.client != client),
+            What::ClientBooted { client } => {
+                held.retain(|key, _| key.client != client);
+                longest.retain(|key, _| key.client != client);
+            }
             What::LeaseDropped { key } | What::ReleaseSent { key } | What::LeftSilently { key } => {
                 held.remove(&key);
+                longest.remove(&key);
             }
             What::Freed {
                 allocator,
@@ -499,18 +569,38 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
                 capacity,
                 expires_in,
             } => {
-                // The oldest one: the client counts from its request, which is
-                // before every grant that answers it.
-                let Some(granted) = grants.matching(key, seq, capacity).next() else {
+                let is_in_time = |granted: &Granted| {
+                    ends_in_time(event.at - granted.at, expires_in, granted.lease_length)
+                };
+                // The client counts from its request, which is before the oldest
+                // grant that answers it. But a node can answer a request that
+                // arrives twice with two lengths, and this lease is then of the
+                // first one that is long enough.
+                let mut matching = grants.matching(key, seq, capacity).peekable();
+                let Some(&oldest) = matching.peek() else {
                     return red(event, "nobody granted this lease");
                 };
-                if !ends_in_time(event.at - granted.at, expires_in, granted.lease_length) {
+                let is_long_enough = |it: &&Granted| {
+                    is_in_time(&Granted {
+                        at: oldest.at,
+                        ..**it
+                    })
+                };
+                let granted = matching.find(is_long_enough);
+                let is_node = node_of(key.client).is_some();
+                let before = longest.get(&key).filter(|_| is_node);
+                if granted.is_none() && !before.is_some_and(is_in_time) {
                     return red(
                         event,
-                        format!("a lease granted at {} ns ends too late", granted.at),
+                        format!("a lease granted at {} ns ends too late", oldest.at),
                     );
                 }
+                let granted = granted.unwrap_or(oldest);
                 held.insert(key, *granted);
+                let last = longest.entry(key).or_insert(*granted);
+                if last.end() <= granted.end() {
+                    *last = *granted;
+                }
             }
             What::Admitted {
                 key, leased: true, ..
@@ -655,6 +745,13 @@ fn expiry(events: &[Event], plan: &Plan) -> Result<(), String> {
                 state.safe = matching.map(|granted| granted.safe_capacity).collect();
                 state.lease = Some((event.at, expires_in));
                 state.bucket = None;
+            }
+            What::ResponseExpired { key, seq } => {
+                let state = keys.entry(key).or_default();
+                let Some(granted) = grants.sent.get(&(key, seq)) else {
+                    return red(event, "nobody granted this lease");
+                };
+                state.safe = granted.iter().map(|it| it.safe_capacity).collect();
             }
             What::LeaseDropped { key } => keys.entry(key).or_default().lease = None,
             What::FallbackEntered { key, mode, limit } => {

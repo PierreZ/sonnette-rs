@@ -135,6 +135,8 @@ impl History {
             wants: self.wants.get(&key).copied().unwrap_or(0),
             has: self.held.get(&key).copied(),
             capacity,
+            lease_length: LEASE * 1_000_000,
+            refresh_interval: self.refresh * 1_000_000,
             safe_capacity: Some(10),
             learning,
             books: self.books.values().copied().map(u128::from).sum(),
@@ -218,6 +220,7 @@ impl History {
             faults: self.faults,
             ring: None,
             storage: None,
+            tree: None,
         }
     }
 
@@ -831,6 +834,8 @@ fn a_round_needs_every_client() {
                 wants: 0,
                 has: None,
                 capacity: 0,
+                lease_length: LEASE * 1_000_000,
+                refresh_interval: 5_000_000_000,
                 safe_capacity: None,
                 learning: ms <= 20_000,
                 books: 0,

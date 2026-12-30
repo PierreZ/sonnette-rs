@@ -6,15 +6,18 @@
 //! of the crates under test. The arithmetic is exact, so a share is a
 //! fraction; [`Ideal`] also has the whole units that rounding allows.
 //!
-//! [`group_ideals`] has the shares of a resource group.
+//! [`group_ideals`] has the shares of a resource group, and [`tree_ideals`] those in
+//! a tree of allocators.
 
 mod group;
 pub mod ring;
+mod tree;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub use group::{Demand, GroupIdeal, group_ideals, parts};
+pub use tree::{TreeIdeals, Units, tree_group_ideals, tree_ideals};
 
 use crate::event::{Key, TenantId};
 
