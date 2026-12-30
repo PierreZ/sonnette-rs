@@ -48,12 +48,12 @@ impl<W: Weights<u8>> Tested<u8, W> {
     }
 
     fn held_of(&self, key: (u8, u8), resource: char) -> Option<u64> {
-        let lease = self.resources[&resource].store.get(&key);
+        let lease = self.resources[&resource].books.get(&key);
         lease.map(|lease| lease.has)
     }
 
     fn books_of(&self, resource: char) -> u128 {
-        self.resources[&resource].store.sum_has()
+        self.resources[&resource].books.sum_has()
     }
 }
 

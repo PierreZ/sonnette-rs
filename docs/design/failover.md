@@ -1,6 +1,6 @@
 # Failover and learning mode
 
-## The state lives in memory only
+## By default the state lives in memory only
 
 Source: design.md:538; ATC'22 §4.2.
 
@@ -10,8 +10,9 @@ Doorman server that wins the election starts with an empty state
 computed from client requests and can be stopped and restarted without
 impact (ATC'22 §4.2).
 
-This is fixed for sonnette: an `Allocator` value starts empty, and the
-library has no way to save or load it.
+This is the default of sonnette: an `Allocator` value starts empty, and nothing
+saves it. A program that wants its leases to survive a restart can bring a
+storage: "Stored leases", below.
 
 ## The problem after a restart
 
@@ -58,7 +59,8 @@ expired (resource.go:149-152).
 
 - The duration counts from the start of the allocator, not from the first
   request for the resource (server.go:179). A resource that is configured
-  later shares that start, and may have no learning mode left.
+  later shares that start, and may have no learning mode left. One that is taken
+  over from another allocator counts from that moment (`take_over`, below).
 - The last instant is included, because a lease is still valid at its expiry
   (D17).
 - The end is fixed when the resource is added. A new configuration does not
@@ -121,7 +123,181 @@ With several allocators in a ring, the new owner of a resource does for this
 resource what a new allocator does for all: empty books, and learning mode from
 that moment, for at least one lease length. The first duty above then holds per
 resource, and lists that differ can break it for a while: [ring.md](ring.md),
-"Two lists at once". Planned, not built yet.
+"Two lists at once".
+
+`Allocator::give_up` and `Allocator::take_over` do this, with no storage: the old
+owner gives the resource up and says nothing about its leases, and the new one takes
+it over with no saved lease. Learning mode then counts from the call, and lasts as
+long as configured but **at least one lease length**, also when the configuration has
+a shorter one or none. The ring itself is planned: #72, #73.
+
+## Stored leases
+
+Optional, and not in the papers (D33). Pierre asked for it on 2026-12-30. An allocator
+that loads its leases can answer at once after a restart, without learning mode.
+
+- `sonnette-core` saves nothing. It says what changes, as values
+  (`Allocator::record_changes`, `take_changes`), and takes saved leases back
+  (`take_over`).
+- `sonnette` declares the storage that it needs, the trait `LeaseStorage` with an
+  asynchronous `load` and `save`, and has the allocator that uses it,
+  `StoredAllocator`. It brings no database and no runtime.
+- The program implements the trait.
+
+The unit of a load is one resource, or one DRF group. All its leases are then in
+memory, because one share needs the wants of all of them (OQ-S63). Saves have only
+what changed.
+
+**While a resource is not loaded, the allocator gives no grant for it**, exactly as for
+one that is not configured. It does not give back what the client has, as learning mode
+does: that would be an answer from an allocator that does not own the resource. The
+client keeps its lease until the expiry, and the other resources of the request are
+answered as usual. No response waits for a load.
+
+### What is saved
+
+For each lease `has`, `wants`, `clients` ([tree.md](tree.md); 1 for a client) and the
+lease length. For each resource, whether it is **complete**: its saved leases are then
+all those that can be out.
+
+| Change | When |
+|---|---|
+| `Set` | A lease is new, or `has`, `wants` or `clients` is not what was saved, or it lasts longer than what was saved |
+| `Gone` | A lease expired or was released |
+| `Cleared` | The resource was removed, or it starts with no lease: nothing that was saved counts any more, and it is not complete |
+| `Learning` | It starts with leases, and is not complete |
+| `Learned` | Its learning mode is over: it is complete |
+
+**No time is saved** (OQ-S59), because the clock of the next allocator has another
+origin. A load counts every lease from its own `now`: `expiry = now + lease length`.
+This is safe. The lease was granted before `now`, so the client drops it before the new
+allocator does, within the same drift bound as always (I2). The cost: the capacity of a
+client that died is held for one more lease length.
+
+So a refresh that changes nothing saves nothing. And the saved length is a bound: it may
+be longer than the last grant, never shorter. In a tree the length of a grant can change
+at every refresh, and most of these changes need no save.
+
+### Save, then answer
+
+A response leaves only after all the changes behind it are saved (OQ-S60). So a saved
+lease always covers what a client was told, unless the storage says to answer anyway.
+
+Requests that arrive together can be decided together, and saved in one call
+(`on_requests`).
+
+### When a save fails
+
+The storage says what it means, at each save (OQ-S64, decided by Pierre):
+
+| Outcome | What the allocator does |
+|---|---|
+| An error | **It does not answer.** For the client it is a lost response: it keeps its lease until the expiry, asks again, and then falls back |
+| Answer anyway | It answers from memory. The changes stay unsaved, and go out with the next save |
+| Not the owner of these resources | It stops serving them, and tries again for the others. It cannot answer anyway: the storage knows that another allocator hands out this capacity |
+
+**The library never decides by itself to go on in memory.** The storage also has the
+timeout: the allocator waits for as long as a save takes.
+
+- Every change that is not saved is kept, the latest one per lease, and is saved before
+  any later response. Otherwise the next request of the client could get the same grant,
+  look like no change, and be answered with nothing saved.
+- It can be unknown whether a save that failed was written. Both are safe. If a grant
+  went up, too much is reserved. If it went down, this is the shrink window that any lost
+  response opens (I3), and it ends with the lease.
+- A future that is dropped in the middle of a save is a save that failed.
+
+**What answering anyway risks**
+
+1. *A restart before the changes are saved.* The saved leases are behind and the mark
+   says complete, so the missing capacity can be granted a second time, for one lease
+   length at most. A storage that cannot write cannot clear the mark either. To be safe,
+   it says at the load that such a resource is not complete.
+2. *A second owner.* An allocator that cannot reach the storage cannot see that it lost a
+   resource. If another one has loaded it, both hand out its capacity for as long as the
+   first one answers anyway. Only a bound in time protects.
+
+### One owner per resource
+
+Two allocators must never own the same resource, because each would hand out its capacity
+(OQ-S62).
+
+- **A load takes over.** The storage gives the resource a new **term**, a number that
+  goes up, in the transaction that reads the leases. From then on a save with an earlier
+  term fails.
+- The earlier owner finds out at its next save, before it answers. It drops the resource,
+  and goes on with the others. What it answered before was saved, so the new owner has
+  loaded it.
+- **An allocator checks its terms before every answer, also when there is nothing to
+  save.** An answer that changes nothing renews a lease that a new owner has already
+  loaded, and counts from that load. The renewal can last longer than that count. So the
+  allocator calls `save` with no change, and the storage only compares the terms.
+- A save that failed or was dropped must never be written later, after a newer one.
+- **The version of the list of allocators** goes with each load ([ring.md](ring.md), OQ-S58).
+  The storage keeps the highest one and refuses a load with a lower one. An allocator that
+  lost a resource does not load it again under the list with which it had loaded it.
+  A program with one list never changes the version. If its allocator loses a resource and
+  has to be the active one again, the program creates a new one, as after an election.
+
+**What goes wrong without the check.** An earlier owner that is still asked goes on
+renewing leases that did not change, and never finds out. The new owner frees them one
+lease length after its load and grants their capacity to others. The capacity is then out
+twice, for as long as the earlier owner is asked.
+
+**What the check costs.** Every answer with a grant waits for one round trip to the
+storage, also when nothing changed. That call reads one term for each resource that it
+answers for (for a group, each of its resources), and writes nothing.
+
+- One request at a time: 1 000 clients that refresh every 16 s are about 63 round trips
+  per second.
+- **In batches the round trips do not grow with the clients.** An allocator has one save
+  at a time. Let the requests that arrive meanwhile wait, and pass all of them to the next
+  `on_requests`. With a storage that answers in 5 ms there are then at most 200 round
+  trips per second, for any number of clients.
+- A client does not wait for this to admit work: it has its lease, and asks well before
+  the end.
+
+**A bound in time instead** would let an owner answer from memory for a while after a
+check. It is not built: the new owner would have to count the leases for longer, and a
+client that goes back to the earlier owner in that time could still get what the new one
+has given away. [#106](https://github.com/PierreZ/sonnette-rs/issues/106) has the idea and what is open.
+
+### Without learning mode
+
+A resource skips learning mode only if all of this holds (OQ-S61):
+
+- the load succeeded, and the resource is complete. For a group, all of its resources;
+- the mark was saved after a learning mode under this storage. A crash in the middle of
+  learning mode therefore learns again;
+- no earlier allocator can still save or answer, by the terms.
+
+In every other case it learns: the first start on an empty storage, a new resource, a
+missing mark. `StoredAllocator::ignoring_marks` is for a program that has answered requests
+without the storage for a while.
+
+### How a resource starts
+
+The storage says it, for each resource or group (OQ-S65, decided by Pierre):
+
+| Outcome | What the allocator does |
+|---|---|
+| The leases, complete | It serves at once with the algorithm |
+| The leases, not complete | It keeps them in the books, and learns |
+| Empty, with a term | It learns with empty books. The data is lost, but the storage answers: earlier owners are locked out, and changes are saved from the first answer on |
+| Empty, without a term | It learns with empty books, and saves nothing. The storage cannot be reached |
+| Not yet, or an error | **It does not start**: no grant until a later load |
+
+- **To start without data is never to start without learning mode.** It counts from the
+  load and lasts one lease length at least, whatever the configuration says. If a saved
+  lease is longer, that one counts. If leases were longer under an earlier configuration
+  and are not in the storage, the program configures a longer learning mode: nobody else
+  can know it.
+- **Without a term nobody is locked out.** Learning mode does not protect against an
+  earlier owner that still answers. Both hand out the capacity for as long as this lasts.
+- **When the storage is back**, the allocator needs another load to get a term
+  (`StoredAllocator::loads` names it). Another allocator may have granted leases in
+  between, and what this one granted was not saved. So neither its memory nor the mark is
+  trusted: the resource learns once more, from that load (OQ-S66).
 
 ## A node of a tree
 

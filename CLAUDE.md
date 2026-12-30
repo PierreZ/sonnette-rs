@@ -17,8 +17,9 @@
 - One pull request per issue. **Conventional Commits** (`feat:`, `fix:`,
   `docs:`, `chore:`, `test:`): release-plz reads them.
 - Only Pierre merges a release pull request.
-- Stop and ask Pierre before changing sans-IO, the in-memory allocator state
-  or the multi-resource API.
+- Stop and ask Pierre before changing sans-IO, the in-memory allocator state as
+  the default, the rules of stored leases (`docs/design/failover.md`, "Stored
+  leases") or the multi-resource API.
 
 Checks before a push: `cargo fmt --all --check`, `cargo clippy --workspace
 --all-targets --all-features -- -D warnings`, `cargo test --workspace
