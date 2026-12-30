@@ -78,18 +78,22 @@ impl Ratio {
     }
 
     fn plus(self, other: Self) -> Self {
-        let left = self.num.checked_mul(other.den).expect(FITS);
-        let right = other.num.checked_mul(self.den).expect(FITS);
-        let den = self.den.checked_mul(other.den).expect(FITS);
+        let (left, right, den) = self.with_one_den(other);
         Self::new(left.checked_add(right).expect(FITS), den)
     }
 
     /// `other` is not larger.
     fn minus(self, other: Self) -> Self {
-        let left = self.num.checked_mul(other.den).expect(FITS);
-        let right = other.num.checked_mul(self.den).expect(FITS);
-        let den = self.den.checked_mul(other.den).expect(FITS);
+        let (left, right, den) = self.with_one_den(other);
         Self::new(left.checked_sub(right).expect("not below zero"), den)
+    }
+
+    /// Both numerators over the smallest common denominator, and that one.
+    fn with_one_den(self, other: Self) -> (u128, u128, u128) {
+        let Self { num, den } = Self::new(self.den, other.den);
+        let left = self.num.checked_mul(den).expect(FITS);
+        let right = other.num.checked_mul(num).expect(FITS);
+        (left, right, self.den.checked_mul(den).expect(FITS))
     }
 
     fn times(self, num: u128, den: u128) -> Self {
@@ -275,7 +279,8 @@ pub fn ideals(
     let claims: Vec<_> = tenants
         .iter()
         .map(|(tenant, clients)| Claim {
-            wants: clients.iter().map(|(_, wants)| wants).sum(),
+            // More than there is of anything makes no difference.
+            wants: clients.iter().fold(0, |sum, it| sum.saturating_add(it.1)),
             weight: weight(*tenant),
         })
         .collect();

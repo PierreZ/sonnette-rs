@@ -273,7 +273,7 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
         grants.follow(event, &resources)?;
         match event.what {
             What::ClientBooted { client } => held.retain(|key, _| key.client != client),
-            What::LeaseDropped { key } | What::ReleaseSent { key } => {
+            What::LeaseDropped { key } | What::ReleaseSent { key } | What::LeftSilently { key } => {
                 held.remove(&key);
             }
             What::Freed {
@@ -418,7 +418,7 @@ fn expiry(events: &[Event], plan: &Plan) -> Result<(), String> {
         grants.follow(event, &resources)?;
         match event.what {
             What::ClientBooted { client } => keys.retain(|key, _| key.client != client),
-            What::ReleaseSent { key } => {
+            What::ReleaseSent { key } | What::LeftSilently { key } => {
                 keys.remove(&key);
             }
             What::DemandSeen { key, wants } => {
@@ -495,7 +495,7 @@ fn limit(events: &[Event], _: &Plan) -> Result<(), String> {
         let at = event.at;
         match event.what {
             What::ClientBooted { client } => keys.retain(|key, _| key.client != client),
-            What::ReleaseSent { key } => {
+            What::ReleaseSent { key } | What::LeftSilently { key } => {
                 keys.remove(&key);
             }
             What::DemandSeen { key, wants } => {

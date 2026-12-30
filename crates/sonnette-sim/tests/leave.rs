@@ -7,13 +7,13 @@ use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationResult, TimeProvider, Workload};
 use sonnette_sim::event::{Event, Registry, What};
 use sonnette_sim::system::{Findings, Judge, processes, run};
-use sonnette_sim::workload::{Plan, SteadyWorkload};
+use sonnette_sim::workload::{Driver, Plan, Shape};
 
 /// The client that stops.
 const LEAVER: u64 = 0;
 
 /// The steady workload, after which one client stops.
-struct Leave(SteadyWorkload);
+struct Leave(Driver);
 
 #[async_trait]
 impl Workload for Leave {
@@ -29,7 +29,7 @@ impl Workload for Leave {
         self.0.run(ctx).await?;
         let registry = Registry::of(ctx.state());
         for key in registry.demand(LEAVER).into_keys() {
-            registry.set_demand(key, None);
+            registry.leave(key, false);
         }
         // The client sees it within half a second.
         let slept = ctx.time().sleep(Duration::from_secs(2)).await;
@@ -78,7 +78,7 @@ fn a_client_that_stops_gives_its_leases_back() {
     let findings = Findings::default();
     let each = findings.clone();
     let builder = processes()
-        .workload_factory(move || Box::new(Leave(SteadyWorkload::new(JUDGES, &each))))
+        .workload_factory(move || Box::new(Leave(Driver::new(Shape::Steady, JUDGES, &each))))
         .set_iterations(5);
     let report = run(builder, &findings);
     assert!(report.is_green(), "{report}");

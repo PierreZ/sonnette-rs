@@ -1,8 +1,9 @@
 //! What a run does: its plan, drawn from the seed, and the workload that
 //! publishes it and judges the run at its end.
 //!
-//! There is one shape of demand so far, the steady one: each client wants the
-//! same all the time.
+//! There are two shapes: steady, where each client wants the same all the time,
+//! and mixed, where the moves of a [`script`] change the demand,
+//! the capacities and the weights.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -18,9 +19,10 @@ use sonnette::{
 };
 
 use crate::client;
-use crate::event::{ClientId, Key, Mode, Registry, ResourceId, TenantId};
+use crate::event::{ClientId, Event, Key, Mode, Registry, ResourceId, TenantId, What};
 use crate::judge::{self, Measures, slowest};
 use crate::oracle::Rule;
+use crate::script::{self, Step};
 use crate::system::{Findings, Judge};
 
 /// How many refresh intervals a run lasts once its resources are settled: the
@@ -29,6 +31,15 @@ const ROUNDS: u64 = 4;
 
 /// For the messages of those refreshes, and for the start.
 const SLACK: NanosDuration = NanosDuration::from_secs(30);
+
+/// What a run looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// Nothing changes, and every resource is shared by `FairShare`.
+    Steady,
+    /// The moves of a script, and some resources with another algorithm.
+    Mixed,
+}
 
 /// What the seed drew for a run.
 #[derive(Clone, Debug)]
@@ -41,6 +52,8 @@ pub struct Plan {
     pub modes: BTreeMap<ClientId, Mode>,
     /// What each client wants at the start, in units per second.
     pub demand: BTreeMap<Key, u64>,
+    /// What changes later, in order.
+    pub script: Vec<Step>,
 }
 
 /// The configuration of a resource.
@@ -85,23 +98,27 @@ impl Weights<TenantId> for TenantWeights {
 }
 
 impl Plan {
-    /// Draws a plan for `clients` clients: one or two resources, and two to
-    /// four tenants. Each client works for one tenant or more, and uses every
-    /// resource.
-    fn draw(clients: ClientId, random: &impl RandomProvider) -> Self {
-        let tenants: TenantId = random.random_range(2..5);
+    /// Draws a plan for `clients` clients: one to three resources, and three to
+    /// five tenants. Each client works for one tenant or more, each tenant has
+    /// a client, and each client uses every resource.
+    fn draw(shape: Shape, clients: ClientId, random: &impl RandomProvider) -> Self {
+        let tenants: TenantId = random.random_range(3..clients.min(5) + 1);
         let weights = (0..tenants)
             .map(|tenant| {
                 let weight = NonZeroU64::new(random.random_range(1..4));
                 (tenant, weight.expect("at least 1"))
             })
             .collect();
-        let resources = (0..random.random_range(1..3))
+        let resources = (0..random.random_range(1..4))
             .map(|resource| {
                 // From the 5 s below which a client does not go.
                 let refresh = random.random_range(5..17_u64);
                 let planned = PlannedResource {
-                    rule: Rule::FairShare,
+                    rule: match random.random_range(0..10) {
+                        0..3 if shape == Shape::Mixed => Rule::ProportionalShare,
+                        3 if shape == Shape::Mixed => Rule::Static,
+                        _ => Rule::FairShare,
+                    },
                     capacity: random.random_range(50..2_000),
                     lease_length: NanosDuration::from_secs(refresh * random.random_range(3..6)),
                     refresh_interval: NanosDuration::from_secs(refresh),
@@ -118,7 +135,11 @@ impl Plan {
 
         let mut works_for = Vec::new();
         for client in 0..clients {
-            let one = random.random_range(0..tenants);
+            let one = if client < tenants {
+                client
+            } else {
+                random.random_range(0..tenants)
+            };
             let served = (0..tenants).filter(|tenant| *tenant == one || random.random_bool(0.3));
             works_for.extend(served.map(|tenant| (client, tenant)));
         }
@@ -136,68 +157,91 @@ impl Plan {
                 demand.insert(key, random.random_range(1..2 * each + 2));
             }
         }
-        Self {
+        let mut plan = Self {
             resources,
             weights: TenantWeights(weights),
             modes,
             demand,
+            script: Vec::new(),
+        };
+        if shape == Shape::Mixed {
+            plan.script = script::draw(&mut plan, random);
         }
+        plan
     }
 
-    /// How long the run lasts: until the resources are settled
-    /// (`docs/design/invariants.md`, "Words"), then four refreshes.
-    fn length(&self) -> Duration {
+    /// How long nothing changes at the end of the run: until the resources are
+    /// settled (`docs/design/invariants.md`, "Words"), then four refreshes. A
+    /// lease that was left silently is gone by then too.
+    fn quiet(&self) -> Duration {
         let longest = |time: fn(&PlannedResource) -> NanosDuration| {
             self.resources.values().map(|one| time(one).0).max()
         };
         let lease = longest(|one| one.lease_length).unwrap_or(0);
         let refresh = longest(|one| one.refresh_interval).unwrap_or(0);
-        // Learning mode is one lease length, and then come two more.
         let rounds = slowest(ROUNDS * refresh);
-        Duration::from_nanos(slowest(3 * lease) + rounds + SLACK.0)
+        // Learning mode is one lease length, and then come two more.
+        let last = self.script.last().map_or(0, |step| step.at.0);
+        let learning = slowest(lease).saturating_sub(last);
+        Duration::from_nanos(learning + slowest(2 * lease) + rounds + SLACK.0)
     }
 }
 
-/// The driver of a run: it draws the plan, waits, and asks the judges: each
+/// The driver of a run: it draws the plan, plays its script, waits, and asks
+/// the judges: each
 /// one of [`judge::ALL`], and those of the campaign.
-pub struct SteadyWorkload {
+pub struct Driver {
+    shape: Shape,
     judges: &'static [Judge],
     findings: Findings,
 }
 
-impl SteadyWorkload {
-    /// A workload that asks each of `judges` too at the end, and adds what it
-    /// measured to `findings`.
+impl Driver {
+    /// A workload of this shape that asks each of `judges` too at the end, and
+    /// adds what it saw to `findings`.
     #[must_use]
-    pub fn new(judges: &'static [Judge], findings: &Findings) -> Self {
+    pub fn new(shape: Shape, judges: &'static [Judge], findings: &Findings) -> Self {
         let findings = findings.clone();
-        Self { judges, findings }
+        Self {
+            shape,
+            judges,
+            findings,
+        }
     }
 }
 
 #[async_trait]
-impl Workload for SteadyWorkload {
+impl Workload for Driver {
     fn name(&self) -> &'static str {
-        "steady"
+        "driver"
     }
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
-        let plan = Plan::draw(clients as ClientId, ctx.random());
+        let plan = Plan::draw(self.shape, clients as ClientId, ctx.random());
         Registry::of(ctx.state()).start(ctx.time().clone(), plan);
         Ok(())
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let (_, plan) = Registry::ready(ctx).await?;
-        let slept = ctx.time().sleep(plan.length()).await;
-        Ok(slept.map_err(std::io::Error::other)?)
+        let (registry, plan) = Registry::ready(ctx).await?;
+        let sleep = async |time| {
+            let slept = ctx.time().sleep(time).await;
+            slept.map_err(std::io::Error::other)
+        };
+        let mut now = 0;
+        for step in &plan.script {
+            sleep(Duration::from_nanos(step.at.0 - now)).await?;
+            now = step.at.0;
+            step.play(&registry);
+        }
+        Ok(sleep(plan.quiet()).await?)
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (registry, plan) = Registry::ready(ctx).await?;
         let events = registry.events();
-        self.findings.add(Measures::of(&events, &plan));
+        self.findings.add(Measures::of(&events, &plan), &events);
         let red: Vec<_> = judge::ALL
             .iter()
             .chain(self.judges)
@@ -209,6 +253,16 @@ impl Workload for SteadyWorkload {
         if red.is_empty() {
             return Ok(());
         }
-        Err(SimulationError::InvalidState(red.join("; ")))
+        let (red, log) = (red.join("; "), log(&events));
+        Err(SimulationError::InvalidState(format!("{red}{log}")))
     }
+}
+
+/// The moves of a run with their times, to explain a red seed.
+fn log(events: &[Event]) -> String {
+    let line = |event: &Event| match event.what {
+        What::Moved(made) => Some(format!("\n    at {} ns: {}", event.at, made.name())),
+        _ => None,
+    };
+    events.iter().filter_map(line).collect()
 }

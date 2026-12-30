@@ -13,9 +13,9 @@ use moonpool_sim::{
 use sonnette::core::Allocator;
 use sonnette::{LeaseStore, MemoryStore, Nanos, NanosDuration, Release, Request, StoredLease};
 
-use crate::event::{ClientId, Key, Registry, ResourceId, TenantId, What, nanos};
+use crate::event::{ClientId, Key, Registry, ResourceId, Settings, TenantId, What, nanos};
 use crate::wire::{LARGEST, Message, PORT};
-use crate::workload::{Plan, TenantWeights};
+use crate::workload::{Plan, PlannedResource, TenantWeights};
 
 /// The group of the allocator, and the name of its process.
 pub const GROUP: &str = "allocator";
@@ -39,7 +39,7 @@ impl Process for AllocatorProcess {
         let socket = ctx.network().bind_udp(&at).await?;
         let now = || Nanos(nanos(ctx.time().now()));
 
-        let mut server = Server::boot(now(), &plan, registry);
+        let mut server = Server::boot(now(), plan, registry);
         let mut tick = now().0 + TICK.0;
         let mut datagram = vec![0; LARGEST];
         loop {
@@ -49,6 +49,8 @@ impl Process for AllocatorProcess {
                 received = socket.recv_from(&mut datagram) => Some(received?),
                 _ = ctx.time().sleep(wait) => None,
             };
+            // Before any decision, so that a change counts from its instant.
+            server.follow_settings(now());
             if now().0 >= tick {
                 server.on_tick(now());
                 tick = now().0 + TICK.0;
@@ -73,33 +75,64 @@ struct Server {
     allocator: Allocator<ClientId, TenantId, ResourceId, u64, Nanos, TenantWeights, WatchedStore>,
     changes: Changes,
     registry: Registry,
+    plan: Arc<Plan>,
+    settings: Settings,
 }
 
 impl Server {
-    fn boot(now: Nanos, plan: &Plan, registry: Registry) -> Self {
+    fn boot(now: Nanos, plan: Arc<Plan>, registry: Registry) -> Self {
         registry.record(What::AllocatorBooted);
-        let changes = Changes::default();
-        let mut allocator = Allocator::new(now, plan.weights.clone());
-        for (&resource, planned) in &plan.resources {
-            let config = planned.config();
-            registry.record(What::ResourceConfigured {
-                resource,
-                capacity: config.capacity(),
-                lease_length: config.lease_length().0,
-                refresh_interval: config.refresh_interval().0,
-                learning_mode_duration: config.learning_mode_duration().0,
-            });
-            allocator.set_resource_with_store(now, resource, config, || WatchedStore {
-                leases: MemoryStore::new(),
-                resource,
-                changes: changes.clone(),
-            });
-        }
-        Self {
-            allocator,
-            changes,
+        let settings = registry.settings(None).expect("the run has started");
+        let mut server = Self {
+            allocator: Allocator::new(now, settings.weights.clone()),
+            changes: Changes::default(),
             registry,
+            plan,
+            settings,
+        };
+        let resources: Vec<_> = server.plan.resources.keys().copied().collect();
+        for resource in resources {
+            server.configure(now, resource);
         }
+        server
+    }
+
+    /// Takes the new settings, if there are any.
+    fn follow_settings(&mut self, now: Nanos) {
+        let Some(new) = self.registry.settings(Some(self.settings.version)) else {
+            return;
+        };
+        self.allocator.set_weights(new.weights.clone());
+        let old = std::mem::replace(&mut self.settings, new).capacities;
+        for (resource, capacity) in self.settings.capacities.clone() {
+            if old.get(&resource) != Some(&capacity) {
+                self.configure(now, resource);
+            }
+        }
+    }
+
+    /// Configures a resource with its capacity of now.
+    fn configure(&mut self, now: Nanos, resource: ResourceId) {
+        let planned = PlannedResource {
+            capacity: self.settings.capacities[&resource],
+            ..self.plan.resources[&resource]
+        };
+        let config = planned.config();
+        self.registry.record(What::ResourceConfigured {
+            resource,
+            capacity: config.capacity(),
+            lease_length: config.lease_length().0,
+            refresh_interval: config.refresh_interval().0,
+            learning_mode_duration: config.learning_mode_duration().0,
+        });
+        let changes = &self.changes;
+        let store = || WatchedStore {
+            leases: MemoryStore::new(),
+            resource,
+            changes: changes.clone(),
+        };
+        self.allocator
+            .set_resource_with_store(now, resource, config, store);
     }
 
     fn on_request(
