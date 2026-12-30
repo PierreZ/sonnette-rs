@@ -26,7 +26,7 @@
 <tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b>, or leases saved in your own storage</td></tr>
 <tr><td>Fair between</td><td>Routers of one table</td><td>Clients</td><td><b>Tenants</b>, then the machines of each</td></tr>
 <tr><td>A full machine</td><td>A bucket for the storage node, under those of its partitions</td><td>Not covered</td><td><b>A machine limit</b> under the quotas, from a usage percentage. The rule is our own</td></tr>
-<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>Both</b>, but not together yet</td></tr>
+<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>Both</b>, alone or together</td></tr>
 </tbody></table></div>
 <p class="note">Dynamo's feedback loop is not in the table: it answers another question, how much one node can take. It can be added later as a local guard.</p>
 <p class="src">Source: docs/design/sources.md, deviations.md</p>
@@ -78,13 +78,14 @@ let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1).is_ok();</pre>
 <ul>
 <li><b>A hash ring</b> of allocators, as in <a href="dynamodb.html#why">DynamoDB</a>, spreads many resources over several servers. The paper does not say which server has which bucket, so the mapping follows Dynamo. When a resource moves, clients keep their leases, and the new owner starts in learning mode.</li>
 <li><b>A tree</b> of allocators, as in <a href="doorman.html#tree">Doorman</a>, is for one resource with more clients than one server can handle. Doorman sends one sum per resource to the server above. sonnette sends one per tenant, so that a tenant gets no more by using more servers.</li>
+<li><b>Both together:</b> the servers at the top of the trees form the ring, and each resource has one of them as its root.</li>
 </ul>
-<p class="src">Source: docs/design/ring.md, tree.md</p>
+<p class="src">Source: docs/design/ring.md, tree.md, hierarchy.md</p>
 </section>
 <section id="later">
 <h2>What comes later</h2>
 <h3>Planned for v0.1, not built yet</h3>
-<p>The ring and the tree used together, and the examples and simulations of each.</p>
+<p>An example of the ring, and the simulations of the tree and of both together.</p>
 <h3>Not in v0.1</h3>
 <p>Guards based on latency, as in Dynamo or Bouncer.</p>
 
