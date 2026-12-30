@@ -219,12 +219,14 @@ where
     /// Sets the version of the list of allocators, for a program that has several of
     /// them ([`Load::version`]). It is zero at the start, and a lower one is ignored.
     ///
-    /// With a new list, call this first. Then [`give_up`](Self::give_up) what the list
-    /// takes away, add what it gives with [`set_resource`](Self::set_resource), and do
-    /// the [`loads`](Self::loads). [`Ring::moves`](crate::Ring::moves) tells both.
+    /// With a new list, first [`give_up`](Self::give_up) what the list takes away.
+    /// Then call this, add what the list gives with
+    /// [`set_resource`](Self::set_resource), and do the [`loads`](Self::loads).
+    /// [`Ring::moves`](crate::Ring::moves) tells both.
     ///
     /// A resource that this allocator has lost or given up can be loaded again only
-    /// with a higher version.
+    /// with a higher version. After a missed list, `moves` has resources in both: with
+    /// this call before `give_up`, they would wait for one more list.
     ///
     /// Source: `docs/design/ring.md`, "With stored leases";
     /// `docs/design/open-questions.md`, OQ-S58.
@@ -282,7 +284,8 @@ where
     /// Stops serving a resource that another allocator serves from now on, with all
     /// its group, and returns their configurations. The saved leases stay.
     ///
-    /// Call it when a new list says so, also for a resource that is not loaded: it
+    /// Call it when a new list says so, before
+    /// [`set_list_version`](Self::set_list_version), also for a resource that is not loaded: it
     /// must not be among the next [`loads`](Self::loads), because a load would take it
     /// from its owner. For the allocator in memory it is not needed for safety: the
     /// other one takes the resource over with its load.

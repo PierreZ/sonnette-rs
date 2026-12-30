@@ -195,9 +195,8 @@ impl Server {
     /// Takes a new list of allocators, if one has reached it. As the program of
     /// `docs/design/ring.md`, "A resource moves".
     ///
-    /// Lists can come late and in the wrong order, so it can have missed one, and
-    /// that one can have given a resource to somebody else for a while. So it goes
-    /// through every list in order, and such a resource starts again.
+    /// Lists can come late and in the wrong order, so it can jump over some. Then
+    /// `Ring::moves` starts again what it still owns.
     fn follow_list(&mut self, now: Nanos) {
         let plan = self.plan.clone();
         let Some(ring) = &plan.ring else {
@@ -208,15 +207,10 @@ impl Server {
             return;
         };
         self.registry.record(What::ListSeen { member, version });
-        match self.list.replace(version) {
-            Some(before) => {
-                for version in before + 1..=version {
-                    self.move_to(now, ring, &ring.ring(version - 1), version);
-                }
-            }
-            // One that starts owned nothing before.
-            None => self.move_to(now, ring, &Ring::new(0, []), version),
-        }
+        // One that starts owned nothing before.
+        let before = self.list.replace(version);
+        let before = before.map_or_else(|| Ring::new(0, []), |it| ring.ring(it));
+        self.move_to(now, ring, &before, version);
         // They say that the new books are empty.
         self.allocator.take_changes();
     }

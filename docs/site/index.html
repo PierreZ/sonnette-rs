@@ -21,7 +21,7 @@
 <p>A central <b>allocator</b> splits a fixed capacity, for example 100 writes per second, between tenants. It hands out <b>leases</b>: a rate that one machine may use for a limited time. Each machine runs a <b>client</b> that enforces its lease locally, so admitting work costs no network call.</p>
 <ul>
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
-<li><b>Several resources at once.</b> Writes and bytes used by the same work can be shared together, with Dominant Resource Fairness.</li>
+<li><b>Several resources at once.</b> Writes and bytes used by the same work can be shared together, with Dominant Resource Fairness: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/multi_resource.rs">multi_resource</a>.</li>
 <li><b>Safe machines.</b> A machine that gets full admits less, shares it fairly, and tells your balancer which tenants are the heaviest.</li>
 <li><b>Built for failures.</b> A lease that is not renewed ends by itself. A client without a lease falls back to what you chose. A restarted allocator learns the leases from its clients, or loads them from your storage.</li>
 <li><b>Made to grow.</b> Use one allocator, a hash ring of them, or a tree.</li>
@@ -108,9 +108,10 @@ if machine.should_rebalance() {
 <h2 id="grow">When one allocator is not enough</h2>
 <ul>
 <li><b>A hash ring</b> spreads many resources over several allocators, as in <a href="papers/dynamodb.html#why">DynamoDB</a>. Each resource has one owner. <a href="api/sonnette/struct.Ring.html"><code>Ring</code></a> finds it, and a <a href="api/sonnette/type.RingClient.html"><code>RingClient</code></a> asks the right allocator, also when a resource moves. You give the list of allocators. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/ring.md">Design</a></li>
-<li><b>A tree</b> spreads one resource with too many clients for one allocator, as in <a href="papers/doorman.html#tree">Doorman</a>. A <a href="api/sonnette/type.Node.html"><code>Node</code></a> gets its capacity as a lease from the allocator above it. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md">Design</a></li>
+<li><b>A tree</b> spreads one resource with too many clients for one allocator, as in <a href="papers/doorman.html#tree">Doorman</a>. A <a href="api/sonnette/type.Node.html"><code>Node</code></a> gets its capacity as a lease from the allocator above it. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/tree.rs">Example</a>, <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md">design</a></li>
+<li><b>Both together</b> serve many resources with many clients: the roots of the trees form a ring, and a <a href="api/sonnette/type.RingNode.html"><code>RingNode</code></a> asks the root of each resource.</li>
 </ul>
-<p class="soft">Both are new: their examples and simulations are still to come, and using them together is not built yet.</p>
+<p class="soft">The ring is tested in simulation. Still to come: an example of the ring, and the simulations of the tree and of both together.</p>
 
 <h2 id="storage">Leases that survive a restart</h2>
 <p>An allocator keeps its state in memory. After a restart it learns the leases from its clients, and a new client gets nothing for one lease length. If that is too long, implement <a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a> for your database and use a <a href="api/sonnette/struct.StoredAllocator.html"><code>StoredAllocator</code></a>: it saves what changed before it answers. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/stored_leases.rs">stored_leases</a> shows a restart with and without it.</p>

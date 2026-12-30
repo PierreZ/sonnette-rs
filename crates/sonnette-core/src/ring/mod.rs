@@ -29,9 +29,9 @@ const TOKENS_PER_WEIGHT: u32 = 256;
 /// resources that move go to it, and when one leaves, only its own move. It
 /// spreads resources, not load: a busy resource stays on one allocator.
 ///
-/// The **version** goes up with each new list, and one version is one list.
-/// The program decides who is in the list and brings it to every process
-/// (`docs/design/deviations.md`, D12).
+/// The **version** goes up by exactly one with each new list, and one version is
+/// one list. The program decides who is in the list and brings it to every
+/// process (`docs/design/deviations.md`, D12).
 ///
 /// ```
 /// use sonnette_core::Ring;
@@ -129,10 +129,15 @@ impl<A: Id + RingKey> Ring<A> {
     /// `None` when the version of `next` is not above this one: an old list
     /// must change nothing, so keep this one.
     ///
-    /// **Go through every list, in order.** Between two lists that are not next to
-    /// each other, a resource may have been with another allocator and come back,
-    /// and this does not show it. An allocator that missed a list and cannot get it
-    /// gives up all that it owns, and takes it over again.
+    /// When the version of `next` is more than one above this one, the allocator
+    /// **missed a list**. That list can have given a resource to another
+    /// allocator for a while, so each resource that `me` owns by both lists is
+    /// then in `given_up` and in `gained`. Give up first, then take over: the
+    /// resource starts again, in learning mode or with a load from the storage.
+    ///
+    /// The cost: a program whose versions have gaps, such as a revision that it
+    /// shares with other data, gets a learning mode on every new list. That is
+    /// safe, but new clients wait for one lease length each time.
     ///
     /// An allocator gives it every resource that it could own. When it starts,
     /// it gains the resources that [`owner`](Self::owner) gives it.
@@ -141,7 +146,7 @@ impl<A: Id + RingKey> Ring<A> {
     /// `docs/design/ring.md`, "The list" and "A resource moves";
     /// `docs/design/open-questions.md`, OQ-S71.
     #[must_use]
-    pub fn moves<R: RingKey>(
+    pub fn moves<R: RingKey + Clone>(
         &self,
         next: &Self,
         me: &A,
@@ -150,6 +155,7 @@ impl<A: Id + RingKey> Ring<A> {
         if next.version <= self.version {
             return None;
         }
+        let missed_a_list = next.version - self.version > 1;
         let mut moves = Moves {
             gained: Vec::new(),
             given_up: Vec::new(),
@@ -158,6 +164,10 @@ impl<A: Id + RingKey> Ring<A> {
             let before = self.owner(&resource) == Some(me);
             let after = next.owner(&resource) == Some(me);
             match (before, after) {
+                (true, true) if missed_a_list => {
+                    moves.given_up.push(resource.clone());
+                    moves.gained.push(resource);
+                }
                 (false, true) => moves.gained.push(resource),
                 (true, false) => moves.given_up.push(resource),
                 _ => {}
@@ -179,7 +189,8 @@ impl<A: fmt::Debug> fmt::Debug for Ring<A> {
 
 /// What a new list changes for one allocator, from [`Ring::moves`].
 ///
-/// Both lists are in the order in which the resources were given.
+/// Both lists are in the order in which the resources were given. A resource is in
+/// both when the allocator missed a list: give up first, then take over.
 ///
 /// Source: `docs/design/ring.md`, "A resource moves".
 #[derive(Clone, Debug, PartialEq, Eq)]

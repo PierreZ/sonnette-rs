@@ -414,20 +414,19 @@ impl World {
                 let Some(running) = self.roots.get_mut(name) else {
                     return;
                 };
-                // A root goes through every list, in order.
-                for next in &self.lists[..=list] {
-                    let Some(moves) = running.ring.moves(next, &name, RESOURCES) else {
-                        continue;
-                    };
-                    for resource in &moves.given_up {
-                        running.root.give_up(resource);
-                    }
-                    for resource in moves.gained {
-                        let saved = SavedResource::default();
-                        running.root.take_over(now, resource, config(0), saved);
-                    }
-                    running.ring = next.clone();
+                // It may have missed some in between: `Ring::moves` finds out.
+                let next = self.lists[list].clone();
+                let Some(moves) = running.ring.moves(&next, &name, RESOURCES) else {
+                    return;
+                };
+                for resource in &moves.given_up {
+                    running.root.give_up(resource);
                 }
+                for resource in moves.gained {
+                    let saved = SavedResource::default();
+                    running.root.take_over(now, resource, config(0), saved);
+                }
+                running.ring = next;
             }
         }
     }

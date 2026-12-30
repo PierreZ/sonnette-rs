@@ -463,4 +463,14 @@ fn a_run_on_a_ring_has_its_moves() {
     assert!(history.reaches(moves::NEVER_TOLD));
     history.see(END, OLD, 3).see(END, NEW, 3);
     assert!(!history.reaches(moves::NEVER_TOLD));
+
+    // It gave the resource up with the list before, or with this one.
+    history.gain(END, 0);
+    assert!(!history.reaches(moves::STARTED_AGAIN));
+    let given_up = What::ResourceGivenUp {
+        allocator: 0,
+        resource: 0,
+    };
+    history.at(END, given_up).gain(END, 0);
+    assert!(history.reaches(moves::STARTED_AGAIN));
 }
