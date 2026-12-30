@@ -126,7 +126,7 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S8 | How large is the token bucket? DynamoDB does not say | One second of the granted rate; a parameter of the default limiter | design.md:846 |
 | OQ-S9 | Gauge resources (a count of work in flight, design.md:73, 849-894) | Not in v0.1. `LocalLimiter` is for rates | The brief asks for a token bucket; a gauge needs a "done" call and its own invariants |
 | OQ-S10 | Who computes `wants`? | The program, with `set_wants`. No estimator in v0.1 | Doorman's estimator (adaptive_ratelimiter.go:129-156) divides by a count that looks wrong (line 155) and is not in the brief |
-| OQ-S11 | Tree or ring, when one allocator is not enough? | Neither in v0.1. A ring can be built outside the library on v0.1; a tree comes later in the library | [hierarchy.md](hierarchy.md) |
+| OQ-S11 | Tree or ring, when one allocator is not enough? | Both, in v0.1 and in the library (Pierre, 2026-12-30). They solve different problems | [hierarchy.md](hierarchy.md) |
 | OQ-S12 | What if the caller passes a time that goes backwards? | The core uses the latest time it has seen | A state machine must not panic on its input. Sources: nothing |
 | OQ-S13 | How long does a client wait for a response before it counts a failure? | The request timeout, a parameter; 5 s by default | Sources: nothing (gRPC decides in Doorman). 5 s is the value of Doorman's minimum refresh interval (connection.go:78) |
 | OQ-S14 | A request that arrives twice or late at the allocator | Handled as any request. The client ignores the answer by its `seq` | Doorman has no rule. Remembering the last `seq` per client would lock out a client that restarts and counts from zero again |
