@@ -6,11 +6,11 @@ control with capacity leases.
 **Most programs should depend on `sonnette` instead.** It re-exports all of
 this crate, with the default types filled in.
 
-This crate holds the two state machines, `Allocator` and `Client`, the traits
-where projects differ, and a default implementation of each trait. It has no
-async, no clock, no network, no storage and no randomness: the caller passes
-the time in, and every output is a returned value. It depends on nothing by
-default.
+This crate holds the state machines `Allocator` and `Client`, `Machine` for the
+limit of one machine from a usage percentage, the traits where projects differ,
+and a default implementation of each trait. It has no async, no clock, no
+network, no storage and no randomness: the caller passes the time in, and every
+output is a returned value. It depends on nothing by default.
 
 | Feature | Adds |
 |---|---|

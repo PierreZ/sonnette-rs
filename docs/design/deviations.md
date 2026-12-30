@@ -33,6 +33,7 @@ adds an entry in the same pull request.
 | D22 | Rust idiom | The algorithm of a node comes from its configuration, not from its parent |
 | D23 | behaviour | A node counts only the clients that want something |
 | D24 | behaviour | The end of a lease never goes back |
+| D25 | behaviour, OQ-S41 | The machine's limit follows a usage percentage, not a fixed rate |
 | D30 | determinism | The tokens of a ring are computed, not drawn |
 | D31 | behaviour | One owner per resource in a ring, no replicas |
 | D32 | behaviour | A client of a ring asks each owner on its own |
@@ -359,6 +360,24 @@ allocator that renews a lease records the later expiry.
 counts it from its request (D3). After a slow answer the new end can be a little
 before the old one, and the leases below could then outlive the lease of the node
 (T1 in [invariants.md](invariants.md)). Counting a lease longer is always safe.
+
+## D25. The machine's limit follows a usage percentage
+
+**Source.** A DynamoDB node has a token bucket with a rate, checked with the
+buckets of the partition (ATC'22 §4.1.1). A percentage of the node's maximum
+only triggers a move, not a refusal (§4.3). Dynamo's controller goes from a
+measure and a threshold to an amount of work, for background tasks only
+(SOSP'07 §6.5).
+
+**sonnette.** The program gives the usage. At a first threshold the machine
+signals; at a second one it admits half of what it admitted, and half again at
+each report that is still at the threshold, split between tenants with
+`FairShare` ([machine-limit.md](machine-limit.md)).
+
+**Why.** Pierre asked for a percentage as the input, because a program knows
+how busy its machine is and not how many units per second it can do. Refusing
+on that percentage, the halving and the split are additions. They were compared
+with refusing everybody and with a proportional controller.
 
 ## D30. The tokens of a ring are computed
 

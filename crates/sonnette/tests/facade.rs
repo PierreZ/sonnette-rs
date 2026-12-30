@@ -1,7 +1,9 @@
 //! A program can use the library through the names of the facade alone.
 
 use sonnette::prelude::*;
-use sonnette::{ProportionalShare, TokenBucket, Weights};
+use sonnette::{
+    Machine, MachineConfig, MachineReport, Percent, ProportionalShare, TokenBucket, Weights,
+};
 use std::num::NonZeroU64;
 
 const START: Nanos = Nanos::from_secs(0);
@@ -139,12 +141,24 @@ fn the_limiter_can_be_replaced() {
     assert!(client.try_acquire(Nanos::from_secs(2), &1, &7, 180));
 }
 
+#[test]
+fn a_machine_needs_the_tenants_only() {
+    let config = MachineConfig::new(Percent(80), Percent(95)).expect("valid thresholds");
+    let mut machine: Machine<u64> = Machine::new(START, config, EqualWeights);
+    assert!(machine.try_acquire(Nanos::from_secs(1), &1, 30));
+    machine.set_usage(Nanos::from_secs(1), Percent(87));
+    let report: MachineReport<u64> = machine.report(Nanos::from_secs(1));
+    assert!(report.rebalance && !report.limiting);
+    assert_eq!(report.tenants[0].admitted, 30);
+}
+
 /// A program can move them to a thread, and share them behind a lock.
 #[test]
 fn the_state_machines_are_send() {
     fn check<S: Send>() {}
     check::<Allocator<u64, u64, u64>>();
     check::<Client<u64, u64, u64>>();
+    check::<sonnette::Machine<u64>>();
     check::<Client<u64, u64, u64, Optimistic>>();
     check::<Client<u64, u64, u64, Pessimistic>>();
     check::<sonnette::core::Allocator<String, String, String, u32, std::time::Duration>>();

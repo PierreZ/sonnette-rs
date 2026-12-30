@@ -64,6 +64,21 @@ pub type ResourceStatus = core::ResourceStatus<u64>;
 /// Source: Doorman doorman.proto:20-26.
 pub type Lease = core::Lease<u64, Nanos>;
 
+/// Refuses work when the machine that does it is full, and tells when some of
+/// the work should move.
+///
+/// The parameters are the identifiers of tenants (`T`) and their weights
+/// (`W`). [`core::Machine`] is the generic type.
+///
+/// Source: `docs/design/machine-limit.md`; `docs/design/deviations.md`, D25.
+pub type Machine<T, W = EqualWeights> = core::Machine<T, u64, Nanos, W>;
+
+/// What a [`Machine`] says about itself, for a program that talks to a
+/// balancer.
+///
+/// Source: `docs/design/machine-limit.md`, "The report".
+pub type MachineReport<T> = core::MachineReport<T, NanosDuration>;
+
 /// What a client asks for. The program carries it to the allocator.
 ///
 /// Source: Doorman doorman.proto:37-43; `docs/design/lease-protocol.md`,
