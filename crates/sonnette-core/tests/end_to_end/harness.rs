@@ -6,13 +6,13 @@
 
 use crate::checks::{Checks, DRIFT, Granted, Key, LEASE, Mode, SECOND};
 use sonnette_core::{
-    Allocator, Client, ClientConfig, EqualWeights, FairShare, Limit, Nanos, NanosDuration, Release,
-    Request, ResourceConfig, Response,
+    Allocator, Client, ClientConfig, Drf, EqualWeights, FairShare, Limit, Nanos, NanosDuration,
+    Release, Request, ResourceConfig, Response,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The only resource.
-const DISK: char = 'd';
+/// The only resource, unless a test makes a group.
+pub const DISK: char = 'd';
 /// The longest time between two steps.
 const TICK: u64 = SECOND / 10;
 /// Longer than three refreshes after the longest wait of a client.
@@ -102,7 +102,8 @@ struct Server {
 struct Member {
     clock: Clock,
     client: Client<u8, char, char, u64, Nanos, Mode>,
-    tenants: BTreeSet<char>,
+    /// The tenants and the resources that it uses.
+    uses: BTreeSet<(char, char)>,
     /// The `seq` of the last request, and its local time.
     asked: Option<(u64, u64)>,
     /// The `seq` of the last request before the current round.
@@ -120,14 +121,17 @@ pub struct World {
     /// By delivery time, then in the order of sending.
     network: BTreeMap<(u64, u64), Message>,
     numbers: u64,
-    capacity: u64,
+    /// By resource. With more than one, they are decided together.
+    capacities: BTreeMap<char, u64>,
+    /// Of each resource.
     safe_capacity: Option<u64>,
     server: Option<Server>,
     members: BTreeMap<u8, Member>,
-    checks: Checks,
-    /// What each client admitted since the start.
+    /// The invariants hold for each resource apart.
+    checks: BTreeMap<char, Checks>,
+    /// What each client admitted on [`DISK`] since the start.
     pub admitted: BTreeMap<Key, u64>,
-    /// The most that the clients held together since the script reset it.
+    /// The most of [`DISK`] that the clients held together since the script reset it.
     pub peak: u64,
 }
 
@@ -135,6 +139,16 @@ impl World {
     /// An allocator that has been alone for so long that the resource is
     /// settled. `rate` is that of its clock, in parts per million.
     pub fn new(seed: u64, capacity: u64, safe_capacity: Option<u64>, rate: u64) -> Self {
+        Self::with_group(seed, &[(DISK, capacity)], safe_capacity, rate)
+    }
+
+    /// The same with several resources, which are decided together.
+    pub fn with_group(
+        seed: u64,
+        capacities: &[(char, u64)],
+        safe_capacity: Option<u64>,
+        rate: u64,
+    ) -> Self {
         let clock = Clock { origin: 0, rate };
         let mut world = Self {
             now: 0,
@@ -143,11 +157,14 @@ impl World {
             cut: BTreeSet::new(),
             network: BTreeMap::new(),
             numbers: 0,
-            capacity,
+            capacities: capacities.iter().copied().collect(),
             safe_capacity,
             server: None,
             members: BTreeMap::new(),
-            checks: Checks::new(capacity, 0, clock.read(0)),
+            checks: capacities
+                .iter()
+                .map(|&(resource, capacity)| (resource, Checks::new(capacity, 0, clock.read(0))))
+                .collect(),
             admitted: BTreeMap::new(),
             peak: 0,
         };
@@ -162,17 +179,24 @@ impl World {
         let origin = self.dice.up_to(1_000_000 * SECOND);
         let clock = Clock { origin, rate };
         let local = clock.read(self.now);
-        let fair = Box::new(FairShare);
-        let refresh = NanosDuration::from_secs(16);
-        let mut config =
-            ResourceConfig::new(self.capacity, fair, NanosDuration(LEASE), refresh).unwrap();
-        if let Some(safe_capacity) = self.safe_capacity {
-            config = config.with_safe_capacity(safe_capacity);
-        }
         let mut allocator = Allocator::new(Nanos(local), EqualWeights);
-        allocator.set_resource(Nanos(local), DISK, config);
+        for (&resource, &capacity) in &self.capacities {
+            let fair = Box::new(FairShare);
+            let refresh = NanosDuration::from_secs(16);
+            let mut config =
+                ResourceConfig::new(capacity, fair, NanosDuration(LEASE), refresh).unwrap();
+            if let Some(safe_capacity) = self.safe_capacity {
+                config = config.with_safe_capacity(safe_capacity);
+            }
+            allocator.set_resource(Nanos(local), resource, config);
+        }
+        if self.capacities.len() > 1 {
+            allocator.set_group(self.capacities.keys().copied(), Box::new(Drf));
+        }
         self.server = Some(Server { clock, allocator });
-        self.checks.restarted(self.now, local);
+        for checks in self.checks.values_mut() {
+            checks.restarted(self.now, local);
+        }
     }
 
     /// The allocator loses everything. What is sent to it is lost.
@@ -195,6 +219,21 @@ impl World {
         rate: u64,
         drift: u64,
     ) {
+        let on_disk = |&(tenant, wants)| (tenant, DISK, wants);
+        let uses: Vec<_> = uses.iter().map(on_disk).collect();
+        self.join_group(id, mode, &uses, rate, drift);
+    }
+
+    /// The same, where `uses` has a tenant, a resource and what the client
+    /// wants of it.
+    pub fn join_group(
+        &mut self,
+        id: u8,
+        mode: Mode,
+        uses: &[(char, char, u64)],
+        rate: u64,
+        drift: u64,
+    ) {
         let origin = self.dice.up_to(1_000_000 * SECOND);
         let clock = Clock { origin, rate };
         let local = clock.read(self.now);
@@ -202,14 +241,15 @@ impl World {
             .with_fallback(mode)
             .with_max_clock_drift(u32::try_from(drift).unwrap());
         let mut client = Client::new(id, config);
-        for &(tenant, wants) in uses {
-            assert!(client.add(Nanos(local), tenant, DISK, wants));
-            self.checks.added((id, tenant), local, mode, wants, drift);
+        for &(tenant, resource, wants) in uses {
+            assert!(client.add(Nanos(local), tenant, resource, wants));
+            self.on(resource)
+                .added((id, tenant), local, mode, wants, drift);
         }
         let member = Member {
             clock,
             client,
-            tenants: uses.iter().map(|(tenant, _)| *tenant).collect(),
+            uses: uses.iter().map(|&(t, resource, _)| (t, resource)).collect(),
             asked: None,
             before_round: None,
             refreshed: false,
@@ -218,18 +258,24 @@ impl World {
     }
 
     pub fn set_wants(&mut self, id: u8, tenant: char, wants: u64) {
+        self.set_wants_of(id, tenant, DISK, wants);
+    }
+
+    pub fn set_wants_of(&mut self, id: u8, tenant: char, resource: char, wants: u64) {
         let member = self.members.get_mut(&id).unwrap();
         let local = member.clock.read(self.now);
-        member.client.set_wants(Nanos(local), &tenant, &DISK, wants);
-        self.checks.wants((id, tenant), local, wants);
+        member
+            .client
+            .set_wants(Nanos(local), &tenant, &resource, wants);
+        self.on(resource).wants((id, tenant), local, wants);
     }
 
     /// The client stops for good and says so.
     pub fn leave(&mut self, id: u8) {
         let mut member = self.forget(id);
         let local = Nanos(member.clock.read(self.now));
-        for tenant in &member.tenants {
-            let release = member.client.remove(local, tenant, &DISK).unwrap();
+        for (tenant, resource) in &member.uses {
+            let release = member.client.remove(local, tenant, resource).unwrap();
             self.send(Message::Release(release));
         }
     }
@@ -241,8 +287,8 @@ impl World {
 
     fn forget(&mut self, id: u8) -> Member {
         let member = self.members.remove(&id).unwrap();
-        for tenant in &member.tenants {
-            self.checks.removed((id, *tenant));
+        for (tenant, resource) in &member.uses {
+            self.on(*resource).removed((id, *tenant));
         }
         member
     }
@@ -259,18 +305,22 @@ impl World {
     /// What each client holds for each tenant, in order. Everybody must have
     /// a lease.
     pub fn held(&self) -> Vec<u64> {
-        let leases = self.leases();
+        self.held_of(DISK)
+    }
+
+    pub fn held_of(&self, resource: char) -> Vec<u64> {
+        let leases = self.leases(resource);
         let held = leases.into_iter();
         held.map(|(key, lease)| lease.unwrap_or_else(|| panic!("{key:?} has no lease")))
             .collect()
     }
 
-    fn leases(&self) -> Vec<(Key, Option<u64>)> {
+    fn leases(&self, resource: char) -> Vec<(Key, Option<u64>)> {
         let mut leases = Vec::new();
         for (&id, member) in &self.members {
             let local = Nanos(member.clock.read(self.now));
-            for tenant in &member.tenants {
-                let lease = member.client.lease(local, tenant, &DISK);
+            for (tenant, _) in member.uses.iter().filter(|(_, used)| *used == resource) {
+                let lease = member.client.lease(local, tenant, &resource);
                 leases.push(((id, *tenant), lease.map(|lease| lease.capacity)));
             }
         }
@@ -279,13 +329,17 @@ impl World {
 
     /// The limits of the clients, none of which may have a lease.
     pub fn fallbacks(&mut self) -> Vec<u64> {
-        let leases = self.leases();
+        self.fallbacks_of(DISK)
+    }
+
+    pub fn fallbacks_of(&mut self, resource: char) -> Vec<u64> {
+        let leases = self.leases(resource);
         assert!(leases.iter().all(|(_, lease)| lease.is_none()));
         let mut limits = Vec::new();
         for member in self.members.values_mut() {
             let local = Nanos(member.clock.read(self.now));
-            for tenant in &member.tenants {
-                match member.client.limit(local, tenant, &DISK) {
+            for (tenant, _) in member.uses.iter().filter(|(_, used)| *used == resource) {
+                match member.client.limit(local, tenant, &resource) {
                     Some(Limit::Rate(rate)) => limits.push(rate),
                     other => panic!("expected a rate, got {other:?}"),
                 }
@@ -296,9 +350,13 @@ impl World {
 
     /// What the allocator believes is out.
     pub fn books(&self) -> u128 {
+        self.books_of(DISK)
+    }
+
+    pub fn books_of(&self, resource: char) -> u128 {
         let server = self.server.as_ref().unwrap();
         let local = Nanos(server.clock.read(self.now));
-        server.allocator.status(local, &DISK).unwrap().sum_has
+        server.allocator.status(local, &resource).unwrap().sum_has
     }
 
     pub fn run(&mut self, seconds: u64) {
@@ -338,8 +396,10 @@ impl World {
         if let Some(((at, _), _)) = self.network.first_key_value() {
             next = next.min(*at);
         }
-        if let Some(at) = self.checks.next_bound(self.now) {
-            next = next.min(at);
+        for checks in self.checks.values() {
+            if let Some(at) = checks.next_bound(self.now) {
+                next = next.min(at);
+            }
         }
         for member in self.members.values() {
             let local = Nanos(member.clock.read(self.now));
@@ -365,6 +425,10 @@ impl World {
         let at = self.now + shortest + self.dice.up_to(longest - shortest);
         let number = self.number();
         self.network.insert((at, number), message);
+    }
+
+    fn on(&mut self, resource: char) -> &mut Checks {
+        self.checks.get_mut(&resource).unwrap()
     }
 
     fn number(&mut self) -> u64 {
@@ -406,7 +470,8 @@ impl World {
                 safe_capacity: grant.safe_capacity,
                 at: self.now,
             };
-            self.checks.granted(answer, key, local, entry.has, granted);
+            self.on(grant.resource)
+                .granted(answer, key, local, entry.has, granted);
         }
         self.send(Message::Response(request.client, answer, response));
     }
@@ -417,8 +482,8 @@ impl World {
         };
         let local = Nanos(server.clock.read(self.now));
         server.allocator.on_release(local, release);
-        for (tenant, _) in &release.resources {
-            self.checks.released((release.client, *tenant));
+        for (tenant, resource) in &release.resources {
+            self.on(*resource).released((release.client, *tenant));
         }
     }
 
@@ -433,23 +498,30 @@ impl World {
         };
         let local = member.clock.read(self.now);
         let leases = |member: &Member| {
-            let lease = |tenant| member.client.lease(Nanos(local), tenant, &DISK);
-            member.tenants.iter().map(lease).collect::<Vec<_>>()
+            let lease = |(tenant, resource): &(char, char)| {
+                member.client.lease(Nanos(local), tenant, resource)
+            };
+            member.uses.iter().map(lease).collect::<Vec<_>>()
         };
         let before = leases(member);
         member.client.on_response(Nanos(local), response);
         let after = leases(member);
         // Each request gives another expiry, so a lease that is the same is
         // the old one: the client ignored the response.
-        for ((tenant, before), after) in member.tenants.iter().zip(before).zip(after) {
+        for (((tenant, resource), before), after) in member.uses.iter().zip(before).zip(after) {
             let Some(lease) = after.filter(|_| after != before) else {
                 continue;
             };
             let (seq, sent) = member.asked.unwrap();
             assert_eq!(response.seq, seq, "I2: the answer to an older request");
             let key = (id, *tenant);
-            self.checks
-                .applied(answer, key, sent, local, lease.capacity);
+            self.checks.get_mut(resource).unwrap().applied(
+                answer,
+                key,
+                sent,
+                local,
+                lease.capacity,
+            );
             member.refreshed |= Some(seq) != member.before_round;
         }
     }
@@ -475,13 +547,19 @@ impl World {
                 continue;
             }
             let local = member.clock.read(self.now);
-            for tenant in &member.tenants {
+            for (tenant, resource) in &member.uses {
+                let checks = self.checks.get_mut(resource).unwrap();
                 let key = (id, *tenant);
                 let n = 1 + self.dice.up_to(3);
-                let leased = member.client.lease(Nanos(local), tenant, &DISK).is_some();
-                while member.client.try_acquire(Nanos(local), tenant, &DISK, n) {
-                    self.checks.admitted(key, self.now, local, leased, n);
-                    *self.admitted.entry(key).or_default() += n;
+                let leased = member
+                    .client
+                    .lease(Nanos(local), tenant, resource)
+                    .is_some();
+                while member.client.try_acquire(Nanos(local), tenant, resource, n) {
+                    checks.admitted(key, self.now, local, leased, n);
+                    if *resource == DISK {
+                        *self.admitted.entry(key).or_default() += n;
+                    }
                 }
             }
         }
@@ -491,12 +569,14 @@ impl World {
         let mut held = 0;
         for (&id, member) in &mut self.members {
             let local = member.clock.read(self.now);
-            for tenant in &member.tenants {
-                let lease = member.client.lease(Nanos(local), tenant, &DISK);
-                let limit = member.client.limit(Nanos(local), tenant, &DISK).unwrap();
-                self.checks
-                    .observed((id, *tenant), local, lease.is_some(), limit);
-                held += lease.map_or(0, |lease| lease.capacity);
+            for (tenant, resource) in &member.uses {
+                let lease = member.client.lease(Nanos(local), tenant, resource);
+                let limit = member.client.limit(Nanos(local), tenant, resource).unwrap();
+                let checks = self.checks.get_mut(resource).unwrap();
+                checks.observed((id, *tenant), local, lease.is_some(), limit);
+                if *resource == DISK {
+                    held += lease.map_or(0, |lease| lease.capacity);
+                }
             }
         }
         self.peak = self.peak.max(held);
@@ -509,8 +589,9 @@ impl World {
         if self.dice.percent(10) {
             server.allocator.on_tick(Nanos(local));
         }
-        let status = server.allocator.status(Nanos(local), &DISK).unwrap();
-        self.checks
-            .books(self.now, local, status.sum_has, status.in_learning_mode);
+        for (resource, checks) in &mut self.checks {
+            let status = server.allocator.status(Nanos(local), resource).unwrap();
+            checks.books(self.now, local, status.sum_has, status.in_learning_mode);
+        }
     }
 }

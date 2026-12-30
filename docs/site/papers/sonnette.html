@@ -81,7 +81,6 @@ let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1);</pre>
 <h2>What comes later</h2>
 <h3>Planned for v0.1, not built yet</h3>
 <ul>
-<li>Fairness across several resources at once, such as writes and bytes: Dominant Resource Fairness.</li>
 <li>A hash ring of allocators, as in <a href="dynamodb.html#why">DynamoDB</a>, to spread many resources over several servers.</li>
 <li>A tree of allocators, as in <a href="doorman.html#tree">Doorman</a>, for one resource with more clients than one server can handle.</li>
 </ul>

@@ -7,6 +7,7 @@
 
 mod bites;
 mod checks;
+mod groups;
 mod harness;
 
 use checks::{DRIFT, Mode, SECOND};

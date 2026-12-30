@@ -5,7 +5,7 @@ bytes per second, open streams. This file describes the two ways to share
 them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
-`Drf` is built. The groups in the allocator (#31), the examples (#32) and the
+`Drf` and the groups in the allocator are built. The examples (#32) and the
 simulation (#33) are not yet.
 
 ## Independent resources
@@ -243,6 +243,11 @@ FairShare twice ([algorithms.md](algorithms.md), "Two levels"; D7, D18):
 2. Inside the **tenant**, between its clients, with the tenant's shares as the
    capacities and the weight 1 for each.
 
+**Rounding** happens at both levels, so a client can get a bit less than its
+ tenant even when it is the only one. In the example "Writes and bytes" above,
+ the tenant A has (714, 1 428 571) and its only client gets (714, 1 428 000):
+ the bytes of 714 writes.
+
 **What it costs.** When the clients of a tenant all have the same mix of
  resources, they can use all of the tenant's shares. When their mixes differ,
  a part can stay unused. Example: the tenant's shares are (100, 50), its first
@@ -298,6 +303,10 @@ Consequences:
 - **Each resource keeps its own** capacity, lease length, refresh interval,
   learning mode and safe capacity (OQ-S33). A member that is not configured is
   not counted.
+- **A group that changes.** `set_group` and `remove_group` keep the leases, and
+  apply from the next decision. The shares are the new ones after three rounds,
+  and the books of each resource stay within its capacity meanwhile, by step 4.
+- **What an entry costs.** It reads the leases of every resource of the group.
 - **Capacity.** A new capacity of one resource moves the shares on all of the
   group. The books of each resource stay within its own capacity, by step 4.
 
@@ -318,7 +327,8 @@ each resource of the group:
  `Client` always does: it sends all of them
  ([lease-protocol.md](lease-protocol.md), "Messages"). A prototype of the two
  levels and the bound agreed on 3 000 random groups with random orders of
- requests.
+ requests, and the allocator's property tests check it from any state that a
+ random history leaves.
 
 ### Properties
 
