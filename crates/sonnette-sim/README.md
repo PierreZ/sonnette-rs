@@ -20,13 +20,16 @@ three times the capacity. A piece of work costs some of each resource, so what a
 tenant wants of them moves together, and the heaviest one differs between
 tenants.
 
+On about half of the seeds, two or three resources are a group that is shared by
+Dominant Resource Fairness (`Drf`), and a third one can be beside it.
+
 On most seeds, some clients also have a machine that can do less than their
 quotas allow, and that refuses work when it is full. Its usage reaches sonnette late,
 and sometimes not at all.
 
 There are two shapes of run:
 
-- **Steady**: every resource is shared by `FairShare`, and each client wants the
+- **Steady**: every resource is in a group or shared by `FairShare`, and each client wants the
   same until the end.
 - **Mixed**: some resources have another algorithm, and a script drawn from the
   seed changes the run on its way. It has about half of 16 moves, in a random
@@ -66,7 +69,7 @@ A run goes like this:
 | `expiry` | Without a lease, only the fallback of the configured mode admits work |
 | `limit` | A client admits no more than its limit and one burst |
 | `learning` | Learning mode gives back what clients hold, and lasts as long as configured |
-| `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds |
+| `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds. A group is judged as a whole |
 | `answer` | Each piece of work gets the answer that the quotas and the machine have to give, and a refusal takes nothing |
 | `relief` | A machine that limits goes back under its limit in time |
 

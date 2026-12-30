@@ -300,12 +300,32 @@ impl<R: RandomProvider> Draw<'_, R> {
     }
 
     /// The most that a client may want. The exact fractions of the oracle set
-    /// the bound for `ProportionalShare`.
+    /// the bound for `ProportionalShare`. In a group, the sum of a tenant has
+    /// to fit too: at the largest number, the allocator would change its mix.
     fn largest_wants(&self, resource: ResourceId) -> u64 {
-        match self.plan.resources.get(&resource) {
-            Some(planned) if planned.rule == Rule::ProportionalShare => 200_000,
+        match self.plan.resources.get(&resource).map(|it| it.rule) {
+            Some(Rule::ProportionalShare) => 200_000,
+            Some(Rule::Drf) => 1 << 58,
             _ => u64::MAX,
         }
+    }
+
+    /// The most that the client of `key` may want of it. In a group, it wants
+    /// as many times more of the other resources: next to wants of another size,
+    /// rounding has no useful bound (`docs/design/dimensions.md`, "In
+    /// integers").
+    fn huge(&self, key: Key) -> Vec<(Key, u64)> {
+        let most = self.largest_wants(key.resource);
+        let group = self.plan.group();
+        if !group.contains(&key.resource) {
+            return vec![(key, most)];
+        }
+        let members = group.into_iter().map(|resource| Key { resource, ..key });
+        let wants: Vec<_> = members.map(|key| (key, self.demand[&key])).collect();
+        let largest = wants.iter().map(|(_, wants)| *wants).max().unwrap_or(0);
+        let factor = most / largest.max(1);
+        let huge = wants.into_iter().map(|(key, wants)| (key, wants * factor));
+        huge.collect()
     }
 
     /// For the same reason, the most that a tenant may weigh.
@@ -408,7 +428,7 @@ impl<R: RandomProvider> Draw<'_, R> {
             }
             Move::HugeWants => {
                 let (key, _) = own[self.random.random_range(0..own.len())];
-                let huge = [(key, self.largest_wants(key.resource))];
+                let huge = self.huge(key);
                 if self.random.random_bool(0.7) {
                     let time = self.within(SECOND..3 * self.refresh);
                     self.want_for(one, time, &huge);
@@ -424,13 +444,18 @@ impl<R: RandomProvider> Draw<'_, R> {
                 // wants all of a resource: more than the share of the tenant.
                 let factor = own.iter().filter_map(|(key, wants)| {
                     let planned = self.plan.resources.get(&key.resource)?;
-                    Some(planned.capacity.div_ceil((*wants).max(1)))
+                    let is_used = *wants > 0 || planned.rule != Rule::Drf;
+                    is_used.then(|| planned.capacity.div_ceil((*wants).max(1)))
                 });
                 let factor = factor.min().unwrap_or(1) * self.within(1..4);
                 let mut awake = Vec::new();
                 for (key, wants) in own {
                     let most = self.largest_wants(key.resource);
-                    let wants = wants.max(1).saturating_mul(factor).min(most);
+                    // A tenant that needs nothing of a resource of a group still
+                    // needs nothing.
+                    let is_grouped = self.plan.group().contains(&key.resource);
+                    let least = u64::from(!is_grouped);
+                    let wants = wants.max(least).saturating_mul(factor).min(most);
                     self.demand.insert(key, wants);
                     awake.push(Change::Wants(key, wants));
                 }

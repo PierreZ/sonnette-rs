@@ -245,7 +245,7 @@ gives the same event stream.
 ## I9. Groups: fair dominant shares
 
 For a resource group with DRF ([dimensions.md](dimensions.md)). Tested in the
-core; not judged in the simulation yet: #33.
+core, and judged in the simulation by the same judge as I7.
 
 **Each resource alone.** I1 to I6 hold on each resource of the group as they
  are written, with its own capacity, lease length and learning mode. A new
@@ -267,7 +267,8 @@ on the part of its wants that a client gets, not in units
 ([dimensions.md](dimensions.md), "In integers"). The second level works on
 rounded capacities, so the errors of the two levels add up. A run with a group
 therefore uses wants of many thousands of units, of a similar size on
-every resource: with very different sizes the rounding has no useful bound.
+every resource: with very different sizes the rounding has no useful bound. The simulation reports how much rounding
+the judge allowed, and its campaigns refuse more than 1 % of the wants.
 
 **Between tenants**, tested in the core on `Drf` alone, within the rounding:
 

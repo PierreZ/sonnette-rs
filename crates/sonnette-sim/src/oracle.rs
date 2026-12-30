@@ -5,9 +5,15 @@
 //! `docs/design/algorithms.md` ("Two levels") for the tenants. It uses nothing
 //! of the crates under test. The arithmetic is exact, so a share is a
 //! fraction; [`Ideal`] also has the whole units that rounding allows.
+//!
+//! [`group_ideals`] has the shares of a resource group.
+
+mod group;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+
+pub use group::{Demand, GroupIdeal, group_ideals, parts};
 
 use crate::event::{Key, TenantId};
 
@@ -24,13 +30,17 @@ pub enum Rule {
     ProportionalShare,
     /// Max-min fairness (`doc/algorithms.md:57-69`).
     FairShare,
+    /// Together with the other resources that have this rule: they are a group
+    /// (`docs/design/dimensions.md`). [`group_ideals`] has the shares. For a
+    /// resource alone it is the same as [`FairShare`](Self::FairShare).
+    Drf,
 }
 
 impl Rule {
     /// Whether the shares together are at most the capacity.
     #[must_use]
     pub fn respects_capacity(self) -> bool {
-        matches!(self, Self::ProportionalShare | Self::FairShare)
+        matches!(self, Self::ProportionalShare | Self::FairShare | Self::Drf)
     }
 
     /// A share in whole units is above the exact one minus this, for one level
@@ -147,7 +157,7 @@ pub fn split(rule: Rule, capacity: Ratio, claims: &[Claim]) -> Vec<Ratio> {
         Rule::None => claims.iter().map(wants).collect(),
         Rule::Static => claims.iter().map(|it| wants(it).min(capacity)).collect(),
         Rule::ProportionalShare => proportional(capacity, claims),
-        Rule::FairShare => max_min(capacity, claims),
+        Rule::FairShare | Rule::Drf => max_min(capacity, claims),
     }
 }
 

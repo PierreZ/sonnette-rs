@@ -14,7 +14,8 @@ pub const JUDGES: &[Judge] = &[Judge {
 /// are fair three refresh intervals after the last change, on the slowest
 /// clock. If leases had to expire first, that wait is three lease lengths at
 /// most: learning mode, and two until the resource is settled. After faults, a
-/// client can also have to wait until it tries again.
+/// client can also have to wait until it tries again. In a group, the judge must
+/// not have allowed much rounding.
 fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     /// To see the change, and for the messages.
     const MARGIN: u64 = 3_000_000_000;
@@ -23,6 +24,10 @@ fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     let measures = Measures::of(events, plan);
     if !measures.judged {
         return Err("the stable period was too short for the judge `fair`".into());
+    }
+    // Or it would accept wrong shares of a group.
+    if measures.rounding.is_some_and(|permille| permille > 10) {
+        return Err("the judge `fair` allows more than 1 % of rounding".into());
     }
     let slowest = |time: u64| time * 100 / 95 + 1;
     let resources = || plan.resources.values();

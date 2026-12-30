@@ -12,7 +12,7 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, SimContext, SimulationResult, TimeProvider,
 };
 use sonnette::core::Allocator;
-use sonnette::{LeaseChange, Nanos, NanosDuration, Release, Request};
+use sonnette::{Drf, LeaseChange, Nanos, NanosDuration, Release, Request};
 
 use crate::event::{
     ClientId, Key, LastWord, Registry, ResourceId, Settings, TenantId, What, nanos,
@@ -102,6 +102,8 @@ impl Server {
         for resource in resources {
             server.configure(now, resource);
         }
+        let group = server.plan.group();
+        server.allocator.set_group(group, Box::new(Drf));
         server
     }
 
@@ -144,8 +146,10 @@ impl Server {
         request: &Request<ClientId, TenantId, ResourceId>,
     ) -> Message {
         let response = self.allocator.on_request(now, request);
-        // The leases that expired come first for each resource, and then its
-        // grants, in order. One that repeats the last one is no change.
+        // The leases that expired come first for each resource, or for all its
+        // group, and then its grants, in order. One that repeats the last one is
+        // no change.
+        let group = self.plan.group();
         let mut changes = self.allocator.take_changes().into_iter().peekable();
         for grant in &response.grants {
             let key = Key {
@@ -154,7 +158,9 @@ impl Server {
                 resource: grant.resource,
             };
             let is_before = |change: &Change| {
-                *change.resource() == key.resource && !matches!(change, Change::Set { .. })
+                let both = [change.resource(), &key.resource];
+                let is_together = both[0] == both[1] || both.iter().all(|it| group.contains(it));
+                is_together && !matches!(change, Change::Set { .. })
             };
             let mut before = Vec::new();
             while let Some(change) = changes.next_if(is_before) {

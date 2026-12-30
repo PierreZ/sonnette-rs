@@ -1,10 +1,10 @@
-//! I7: fair shares, soon. And the numbers of a run that have no bound.
+//! I7 and I9: fair shares, soon. And the numbers of a run that have no bound.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Grants, Resources, SECOND, red, slowest};
 use crate::event::{ClientId, Event, Key, ResourceId, TenantId, What};
-use crate::oracle::{Ideals, ideals};
+use crate::oracle::{group_ideals, ideals};
 use crate::workload::Plan;
 
 /// After so many rounds each client holds its share.
@@ -22,7 +22,7 @@ const LATE: u64 = SECOND / 10;
 /// or its timer delayed.
 const THAW: u64 = SECOND;
 
-/// I7: the judge.
+/// I7 and I9: the judge.
 pub(super) fn fair(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut run = Run::new(plan);
     for (place, event) in events.iter().enumerate() {
@@ -61,6 +61,11 @@ pub struct Measures {
     /// The longest time to fair shares from the start of the rounds: without
     /// the wait for leases that had to expire first.
     pub in_rounds: Option<u64>,
+    /// How far apart the least and the most are that a client of a group may
+    /// hold, where the judge `fair` spoke: in thousandths of what it wants,
+    /// rounded up. The rounding of a group is not in units, so a judge that
+    /// allows too much of it would prove nothing.
+    pub rounding: Option<u64>,
     /// At the end, the judge `fair` had three rounds to speak about each
     /// resource. If not, the run proves nothing about I7.
     pub judged: bool,
@@ -82,8 +87,9 @@ impl Measures {
             peak: run.peak,
             to_fair: run.to_fair,
             in_rounds: run.in_rounds,
+            rounding: run.rounding,
             judged: !run.shares.is_empty()
-                && shares.all(|it| it.rounds >= ROUNDS || it.ideals.clients.is_empty()),
+                && shares.all(|it| it.rounds >= ROUNDS || it.ideals.is_empty()),
         }
     }
 
@@ -98,15 +104,22 @@ impl Measures {
             }),
             to_fair: self.to_fair.max(other.to_fair),
             in_rounds: self.in_rounds.max(other.in_rounds),
+            rounding: self.rounding.max(other.rounding),
             judged: self.judged && other.judged,
         }
     }
 }
 
-/// The way of one resource to fair shares.
+/// The way to fair shares of what is shared together: one resource, or a group
+/// (I9).
 #[derive(Default)]
 struct Shares {
-    ideals: Ideals,
+    /// The least and the most that each client should hold.
+    ideals: BTreeMap<Key, (u64, u64)>,
+    /// The same for all of them together, for a resource alone.
+    total: Option<(u128, u128)>,
+    /// See [`Measures::rounding`]. `None` for a resource alone.
+    rounding: Option<u64>,
     /// When the demand, the clients or the capacity last changed.
     changed: u64,
     /// Since when the rounds count: later than the change if a lease had to
@@ -176,6 +189,8 @@ fn is_large(before: u64, now: u64) -> bool {
 /// The whole system, as the stream shows it.
 struct Run<'a> {
     plan: &'a Plan,
+    /// The resources that are shared together.
+    group: BTreeSet<ResourceId>,
     resources: Resources,
     grants: Grants,
     demand: BTreeMap<Key, u64>,
@@ -188,6 +203,7 @@ struct Run<'a> {
     /// The place in the stream of each request.
     sent: BTreeMap<(ClientId, u64), usize>,
     askers: BTreeMap<ClientId, Asker>,
+    /// By resource, and for a group by its first one: see [`Self::place_of`].
     shares: BTreeMap<ResourceId, Shares>,
     /// The largest capacity of each resource since it was last settled.
     ceilings: BTreeMap<ResourceId, u64>,
@@ -205,6 +221,7 @@ struct Run<'a> {
     peak: Option<Peak>,
     to_fair: Option<u64>,
     in_rounds: Option<u64>,
+    rounding: Option<u64>,
 }
 
 impl<'a> Run<'a> {
@@ -212,6 +229,7 @@ impl<'a> Run<'a> {
         let weights = plan.weights.0.iter();
         Self {
             plan,
+            group: plan.group(),
             resources: Resources::default(),
             grants: Grants::default(),
             demand: BTreeMap::new(),
@@ -230,6 +248,7 @@ impl<'a> Run<'a> {
             peak: None,
             to_fair: None,
             in_rounds: None,
+            rounding: None,
         }
     }
 
@@ -413,31 +432,64 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The shares of `resource` are others from now on.
+    /// Where the shares of `resource` are.
+    fn place_of(&self, resource: ResourceId) -> ResourceId {
+        match self.group.first() {
+            Some(first) if self.group.contains(&resource) => *first,
+            _ => resource,
+        }
+    }
+
+    /// The shares of `resource` are others from now on, and those of its group.
     fn change(&mut self, place: usize, event: &Event, resource: ResourceId) {
         let Some(configured) = self.resources.known.get(&resource) else {
             return;
         };
-        let demand = self.demand.iter();
-        let demand = demand.filter(|(key, _)| key.resource == resource);
+        let leader = self.place_of(resource);
+        let demand = self.demand.iter().filter(|(key, _)| {
+            self.place_of(key.resource) == leader
+                && self.resources.known.contains_key(&key.resource)
+        });
         let demand = demand.map(|(key, wants)| (*key, *wants)).collect();
         let weight = |tenant| self.weights.get(&tenant).copied().unwrap_or(1);
+        let (ideals, total) = if self.group.contains(&resource) {
+            let known = self.resources.known.iter();
+            let members = known.filter(|(it, _)| self.group.contains(it));
+            let capacities = members.map(|(it, one)| (*it, one.capacity)).collect();
+            let ideals = group_ideals(&capacities, &demand, weight).into_iter();
+            let ideals = ideals.map(|(key, it)| (key, (it.least, it.most)));
+            (ideals.collect::<BTreeMap<_, _>>(), None)
+        } else {
+            let all = ideals(configured.rule, configured.capacity, &demand, weight);
+            let ideals = all.clients.into_iter();
+            let ideals = ideals.map(|(key, it)| (key, (it.least, it.most)));
+            (ideals.collect(), all.total)
+        };
+        let apart = |(key, (least, most)): (&Key, &(u64, u64))| {
+            let wants = u128::from(self.demand[key]).max(1);
+            let permille = (u128::from(most - least) * 1_000).div_ceil(wants);
+            u64::try_from(permille).expect("at most all that it wants")
+        };
+        let is_group = self.group.contains(&resource);
         let shares = Shares {
-            ideals: ideals(configured.rule, configured.capacity, &demand, weight),
+            rounding: ideals.iter().filter(|_| is_group).map(apart).max(),
+            ideals,
+            total,
             changed: event.at,
             ..Shares::default()
         };
-        self.shares.insert(resource, shares);
+        self.shares.insert(leader, shares);
         self.restart(place, event, resource);
     }
 
-    /// Counts the rounds of `resource` from the next event on.
+    /// Counts the rounds of `resource` and its group from the next event on.
     fn restart(&mut self, place: usize, event: &Event, resource: ResourceId) {
-        if let Some(shares) = self.shares.get_mut(&resource) {
+        let leader = self.place_of(resource);
+        if let Some(shares) = self.shares.get_mut(&leader) {
             shares.counted = event.at;
             shares.rounds = 0;
             shares.from = place + 1;
-            shares.waiting = shares.ideals.clients.keys().copied().collect();
+            shares.waiting = shares.ideals.keys().copied().collect();
         }
     }
 
@@ -459,7 +511,8 @@ impl<'a> Run<'a> {
     /// A round ends when each client has sent a request in it and applied the
     /// answer.
     fn refreshed(&mut self, place: usize, key: Key, seq: u64) {
-        let Some(shares) = self.shares.get_mut(&key.resource) else {
+        let leader = self.place_of(key.resource);
+        let Some(shares) = self.shares.get_mut(&leader) else {
             return;
         };
         let sent = self.sent.get(&(key.client, seq));
@@ -470,27 +523,30 @@ impl<'a> Run<'a> {
             }
             shares.rounds += 1;
             shares.from = place + 1;
-            shares.waiting = shares.ideals.clients.keys().copied().collect();
+            shares.waiting = shares.ideals.keys().copied().collect();
         }
     }
 
     /// Compares what is held with the ideal.
     fn look(&mut self, event: &Event, resource: ResourceId) -> Result<(), String> {
         self.measure(event, resource);
-        let Some(shares) = self.shares.get_mut(&resource) else {
+        let leader = self.place_of(resource);
+        let Some(shares) = self.shares.get_mut(&leader) else {
             return Ok(());
         };
         let mut wrong = None;
         let mut sum = 0;
-        for (key, ideal) in &shares.ideals.clients {
+        for (key, (least, most)) in &shares.ideals {
             let held = self.held.get(key).copied().unwrap_or(0);
             sum += u128::from(held);
-            if held < ideal.least || held > ideal.most {
-                wrong = Some(format!("{key:?} holds {held}, and its share is {ideal:?}"));
+            if held < *least || held > *most {
+                wrong = Some(format!(
+                    "{key:?} holds {held}, and its share is {least} to {most}"
+                ));
             }
         }
         if wrong.is_none()
-            && let Some((least, most)) = shares.ideals.total
+            && let Some((least, most)) = shares.total
             && (sum < least || sum > most)
         {
             wrong = Some(format!(
@@ -504,6 +560,7 @@ impl<'a> Run<'a> {
                 self.to_fair = self.to_fair.max(Some(since - shares.changed));
                 let in_rounds = since.saturating_sub(shares.counted);
                 self.in_rounds = self.in_rounds.max(Some(in_rounds));
+                self.rounding = self.rounding.max(shares.rounding);
             }
             return Ok(());
         };
