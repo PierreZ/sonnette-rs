@@ -34,7 +34,7 @@ pub mod testing;
 pub use aliases::{
     Allocator, Client, ClientConfig, Grant, Lease, LeaseChange, Machine, MachineReport, Node,
     NodeConfig, ParentLease, Request, ResourceConfig, ResourceRequest, ResourceStatus, Response,
-    RingClient, SavedLease, SavedResource,
+    RingClient, RingNode, SavedLease, SavedResource,
 };
 /// All of `sonnette-core`, where every type has all its parameters.
 ///

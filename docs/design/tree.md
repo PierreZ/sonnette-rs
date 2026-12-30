@@ -513,5 +513,5 @@ for longer than its own lease was caught in 24 runs out of 24.
 - **Finding the parent.** The program knows it (D12).
 - **Another parent for the same node while leases are out.** Its old parent still
   counts them. The program lets the lease end first, or starts a new node.
-  When the parent is a ring, the old parent stops being the owner, and the node
-  takes its lease along: [ring.md](ring.md), "With a tree", and #81.
+  When the roots are on a ring, the old root stops being the owner, and the node
+  takes its lease along. This is `RingNode`: [ring.md](ring.md), "With a tree".

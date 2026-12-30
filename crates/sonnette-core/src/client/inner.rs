@@ -208,10 +208,12 @@ where
         });
     }
 
-    /// What the last request to its owner asked zero of, and still wants none.
-    pub(super) fn asked_zero(&self) -> impl Iterator<Item = (&T, &R)> {
-        let zero =
-            |entry: &Entry<A, Q, I, L>| entry.asked == Some(Q::ZERO) && entry.wants == Q::ZERO;
+    /// What the last request to this owner asked zero of, and still wants none.
+    pub(super) fn asked_zero(&self, owner: &A) -> impl Iterator<Item = (&T, &R)> {
+        let zero = move |entry: &Entry<A, Q, I, L>| {
+            let asked = entry.asked == Some(Q::ZERO) && entry.wants == Q::ZERO;
+            asked && entry.owner.as_ref() == Some(owner)
+        };
         self.entries.iter().flat_map(move |(tenant, resources)| {
             let idle = resources.iter().filter(move |(_, entry)| zero(entry));
             idle.map(move |(resource, _)| (tenant, resource))
@@ -301,23 +303,19 @@ where
         times.min()
     }
 
-    /// Returns whether the response counts. Each grant that does goes to `applied`,
-    /// with the end of its lease on this client's clock.
+    /// The owner whose response this is, or `None` if it does not count. Each grant
+    /// that does goes to `applied`, with the end of its lease on this client's clock.
     pub(super) fn on_response(
         &mut self,
         now: I,
         response: &Response<T, R, Q, I::Duration>,
         mut applied: impl FnMut(&Grant<T, R, Q, I::Duration>, I),
-    ) -> bool {
+    ) -> Option<A> {
         let now = self.advance(now);
         self.fail_on_timeout(now);
         let mut links = self.links.iter_mut();
-        let Some((owner, link)) = links.find(|(_, link)| link.is_waiting_for(response.seq)) else {
-            return false;
-        };
-        let Some(waiting) = link.waiting.take() else {
-            return false;
-        };
+        let (owner, link) = links.find(|(_, link)| link.is_waiting_for(response.seq))?;
+        let waiting = link.waiting.take()?;
         link.last_response = Some(now);
         link.failures = 0;
         link.last_failure = None;
@@ -348,7 +346,7 @@ where
         let held = own.filter_map(|entry| entry.lease.filter(|lease| lease.is_valid(now)));
         intervals.extend(held.map(|lease| lease.refresh_interval));
         link.refresh_interval = intervals.into_iter().min();
-        true
+        Some(owner.clone())
     }
 
     pub(super) fn on_send_failed(&mut self, now: I, seq: u64) {

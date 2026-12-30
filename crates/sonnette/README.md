@@ -275,7 +275,8 @@ tenant that is new in a leaf has no grant, and the client asks again by itself.
 machines are behind it. So a tree pays off when a tenant has many machines on the
 same leaf. If each tenant has one machine only, it saves almost nothing. If you have
 many resources with few clients each, give each allocator some of the resources
-instead.
+instead. The two go together: when the roots are the allocators of a `Ring`, a leaf is a
+`RingNode`, which asks the root of each resource.
 
 **What it costs.**
 

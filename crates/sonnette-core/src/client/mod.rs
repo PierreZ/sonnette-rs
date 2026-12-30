@@ -7,7 +7,7 @@ mod node;
 mod ring;
 
 pub use config::ClientConfig;
-pub use node::{Node, NodeConfig};
+pub use node::{Node, NodeConfig, RingNode};
 pub use ring::RingClient;
 
 use crate::{
