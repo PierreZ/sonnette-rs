@@ -20,8 +20,8 @@ use sonnette::{
 
 use crate::client;
 use crate::event::{
-    ClientId, Event, HEALED, HEAVIEST_DIFFERS, Key, Mode, RESOURCES, Registry, ResourceId, SPLIT,
-    TenantId, What, nanos,
+    BESIDE_GROUP, ClientId, DOMINANT_DIFFERS, Event, GROUP, HEALED, HEAVIEST_DIFFERS, Key, Mode,
+    RESOURCES, Registry, ResourceId, SPLIT, TenantId, What, nanos,
 };
 use crate::judge::{self, Measures, RETRY, slowest};
 use crate::level::{AFTERMATH, Level};
@@ -52,14 +52,15 @@ fn draw_machines(
     }
     for client in (0..clients).filter(|_| random.random_bool(0.7)) {
         let admitted = demand.iter().filter(|(key, _)| key.client == client);
-        let admitted: u64 = admitted
+        let admitted: u128 = admitted
             .map(|(key, wants)| {
                 let same = demand.iter().filter(|(it, _)| it.resource == key.resource);
-                let all: u64 = same.map(|(_, wants)| *wants).sum();
-                let capacity = resources[&key.resource].capacity;
-                wants * capacity.min(all) / all
+                let all: u128 = same.map(|(_, wants)| u128::from(*wants)).sum();
+                let capacity = u128::from(resources[&key.resource].capacity);
+                u128::from(*wants) * capacity.min(all) / all.max(1)
             })
             .sum();
+        let admitted = u64::try_from(admitted).expect("at most what it wants");
         let limit = random.random_range(70..96);
         let every = random.random_range(2_000..5_000);
         let planned = PlannedMachine {
@@ -76,10 +77,93 @@ fn draw_machines(
     machines
 }
 
+/// The capacities and the wants of a group are in units so small that rounding
+/// moves a share by much less than one percent, also when a tenant wants
+/// little (`docs/design/dimensions.md`, "In integers").
+const GROUP_UNIT: u64 = 10_000_000_000;
+
+/// Draws which of `count` resources are in a group: two of them, three, or
+/// none. With three, a group of two is the most frequent, so that a resource
+/// alone is often beside it.
+fn draw_group(count: ResourceId, random: &impl RandomProvider) -> BTreeSet<ResourceId> {
+    let mut group: BTreeSet<_> = (0..count).collect();
+    match (count, random.random_range(0..10)) {
+        (2, 0..6) | (3, 0..2) => {}
+        (3, 2..9) => _ = group.remove(&random.random_range(0..count)),
+        _ => group.clear(),
+    }
+    group
+}
+
+/// Draws what each client wants at the start, for each tenant that it works for.
+fn draw_demand(
+    resources: &BTreeMap<ResourceId, PlannedResource>,
+    group: &BTreeSet<ResourceId>,
+    tenants: TenantId,
+    works_for: &[(ClientId, TenantId)],
+    random: &impl RandomProvider,
+) -> BTreeMap<Key, u64> {
+    // One piece of the work of a tenant costs so much of each resource, and
+    // each client has its own rate of pieces. So what a tenant wants of
+    // its resources has the same proportions on every client.
+    let works_for: Vec<_> = works_for
+        .iter()
+        .map(|&(client, tenant)| (client, tenant, random.random_range(1..10_u64)))
+        .collect();
+    // In a group, a tenant may need nothing of one resource. The first one
+    // needs them all.
+    let unused: BTreeMap<TenantId, ResourceId> = (1..tenants)
+        .filter(|_| !group.is_empty() && random.random_bool(0.2))
+        .map(|tenant| {
+            let place = random.random_range(0..group.len());
+            (tenant, *group.iter().nth(place).expect("in the group"))
+        })
+        .collect();
+    // And on half of the groups the clients of a tenant do not all do the
+    // same kind of work.
+    let is_mixed = !group.is_empty() && random.random_bool(0.5);
+    let mut demand = BTreeMap::new();
+    for (&resource, planned) in resources {
+        let is_grouped = group.contains(&resource);
+        let costs: Vec<u64> = (0..tenants).map(|_| random.random_range(1..10)).collect();
+        let cost = |tenant| costs[usize::try_from(tenant).expect("a few tenants")];
+        let parts: Vec<u64> = works_for
+            .iter()
+            .map(|(_, tenant, rate)| {
+                let mix = if is_grouped && is_mixed {
+                    random.random_range(1..5)
+                } else {
+                    1
+                };
+                if unused.get(tenant) == Some(&resource) {
+                    0
+                } else {
+                    rate * cost(*tenant) * mix
+                }
+            })
+            .collect();
+        // All that the clients want together, in percent of the capacity.
+        let load = random.random_range(25..300_u64);
+        let all: u64 = parts.iter().sum();
+        for (&(client, tenant, _), part) in works_for.iter().zip(parts) {
+            let key = Key {
+                client,
+                tenant,
+                resource,
+            };
+            let wants = u128::from(planned.capacity * load) * u128::from(part);
+            let wants = u64::try_from(wants / u128::from(100 * all));
+            let wants = wants.expect("a few times the capacity");
+            demand.insert(key, if is_grouped { wants } else { wants.max(1) });
+        }
+    }
+    demand
+}
+
 /// What a run looks like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// Nothing changes, and every resource is shared by `FairShare`.
+    /// Nothing changes. Each resource is shared by `FairShare`, or is in a group.
     Steady,
     /// The moves of a script, and some resources with another algorithm.
     Mixed,
@@ -142,9 +226,12 @@ impl PlannedResource {
     pub(crate) fn config(self) -> ResourceConfig {
         let algorithm: Box<dyn Algorithm<u64>> = match self.rule {
             Rule::None => Box::new(NoAlgorithm),
-            Rule::Static => Box::new(Static),
             Rule::ProportionalShare => Box::new(ProportionalShare),
             Rule::FairShare => Box::new(FairShare),
+            // A group decides itself, and not with the algorithm of a member
+            // (OQ-S33). If that one did, it would give out more than the
+            // capacity.
+            Rule::Static | Rule::Drf => Box::new(Static),
         };
         ResourceConfig::new(
             self.capacity,
@@ -178,17 +265,22 @@ impl Plan {
                 (tenant, weight.expect("at least 1"))
             })
             .collect();
-        let resources = (0..random.random_range(1..4))
+        let count = [1, 2, 3, 3][random.random_range(0..4)];
+        let group = draw_group(count, random);
+        let resources = (0..count)
             .map(|resource| {
                 // From the 5 s below which a client does not go.
                 let refresh = random.random_range(5..17_u64);
+                let is_grouped = group.contains(&resource);
+                let unit = if is_grouped { GROUP_UNIT } else { 1 };
                 let planned = PlannedResource {
                     rule: match random.random_range(0..10) {
+                        _ if is_grouped => Rule::Drf,
                         0..3 if shape == Shape::Mixed => Rule::ProportionalShare,
                         3 if shape == Shape::Mixed => Rule::Static,
                         _ => Rule::FairShare,
                     },
-                    capacity: random.random_range(50..2_000),
+                    capacity: random.random_range(50..2_000) * unit,
                     lease_length: NanosDuration::from_secs(refresh * random.random_range(3..6)),
                     refresh_interval: NanosDuration::from_secs(refresh),
                 };
@@ -212,30 +304,7 @@ impl Plan {
             let served = (0..tenants).filter(|tenant| *tenant == one || random.random_bool(0.3));
             works_for.extend(served.map(|tenant| (client, tenant)));
         }
-        // One piece of the work of a tenant costs so much of each resource, and
-        // each client has its own rate of pieces. So what a tenant wants of
-        // its resources has the same proportions on every client.
-        let works_for: Vec<_> = works_for
-            .into_iter()
-            .map(|(client, tenant)| (client, tenant, random.random_range(1..10_u64)))
-            .collect();
-        let mut demand = BTreeMap::new();
-        for (&resource, planned) in &resources {
-            let costs: Vec<u64> = (0..tenants).map(|_| random.random_range(1..10)).collect();
-            let cost = |tenant| costs[usize::try_from(tenant).expect("a few tenants")];
-            // All that the clients want together, in percent of the capacity.
-            let load = random.random_range(25..300_u64);
-            let all: u64 = works_for.iter().map(|(_, it, rate)| rate * cost(*it)).sum();
-            for &(client, tenant, rate) in &works_for {
-                let key = Key {
-                    client,
-                    tenant,
-                    resource,
-                };
-                let wants = planned.capacity * load * rate * cost(tenant) / (100 * all);
-                demand.insert(key, wants.max(1));
-            }
-        }
+        let demand = draw_demand(&resources, &group, tenants, &works_for, random);
         let machines = draw_machines(&resources, &demand, clients, random);
         let mut plan = Self {
             resources,
@@ -252,11 +321,20 @@ impl Plan {
         plan
     }
 
-    /// The heaviest resource of each tenant at the start: the one of whose
-    /// capacity it wants the largest part.
-    fn heaviest(&self) -> BTreeSet<ResourceId> {
+    /// The resources that are shared together, or none.
+    #[must_use]
+    pub fn group(&self) -> BTreeSet<ResourceId> {
+        let resources = self.resources.iter();
+        let grouped = resources.filter(|(_, planned)| planned.rule == Rule::Drf);
+        grouped.map(|(resource, _)| *resource).collect()
+    }
+
+    /// The heaviest resource of each tenant at the start, among `resources`:
+    /// the one of whose capacity it wants the largest part.
+    fn heaviest(&self, resources: &BTreeSet<ResourceId>) -> BTreeSet<ResourceId> {
         let mut wants: BTreeMap<TenantId, BTreeMap<ResourceId, u64>> = BTreeMap::new();
-        for (key, units) in &self.demand {
+        let demand = self.demand.iter();
+        for (key, units) in demand.filter(|(key, _)| resources.contains(&key.resource)) {
             let tenant = wants.entry(key.tenant).or_default();
             *tenant.entry(key.resource).or_default() += units;
         }
@@ -333,12 +411,19 @@ impl Workload for Driver {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
         let plan = Plan::draw(self.shape, self.level, clients as ClientId, ctx.random());
         let kind = RESOURCES[plan.resources.len() - 1];
-        let differs = plan.heaviest().len() > 1;
+        let all = plan.resources.keys().copied().collect();
+        let group = plan.group();
+        let seen = [
+            (HEAVIEST_DIFFERS, plan.heaviest(&all).len() > 1),
+            (GROUP, !group.is_empty()),
+            (BESIDE_GROUP, !group.is_empty() && group != all),
+            (DOMINANT_DIFFERS, plan.heaviest(&group).len() > 1),
+        ];
         let registry = Registry::of(ctx.state());
         registry.start(ctx.time().clone(), plan);
         registry.record(What::Count(kind));
-        if differs {
-            registry.record(What::Count(HEAVIEST_DIFFERS));
+        for (name, _) in seen.into_iter().filter(|(_, is_seen)| *is_seen) {
+            registry.record(What::Count(name));
         }
         Ok(())
     }

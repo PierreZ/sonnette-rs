@@ -176,6 +176,10 @@ impl fmt::Display for Report {
             write!(f, "\nlongest time from the {from} to fair shares: ")?;
             write!(f, "{seconds}.{millis:03} s")?;
         }
+        if let Some(permille) = self.measures.rounding {
+            write!(f, "\nrounding allowed in a group: at most ")?;
+            write!(f, "{}.{} % of the wants", permille / 10, permille % 10)?;
+        }
         for (name, runs) in &self.moves {
             write!(f, "\n{name}: {runs} seeds")?;
         }

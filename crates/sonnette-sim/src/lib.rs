@@ -42,6 +42,9 @@ pub fn must_reach(level: Level) -> Vec<&'static str> {
         event::FORGED,
         event::TOGETHER,
         event::HEAVIEST_DIFFERS,
+        event::GROUP,
+        event::BESIDE_GROUP,
+        event::DOMINANT_DIFFERS,
         moves::SHRINK,
     ]);
     names.extend(event::RESOURCES);

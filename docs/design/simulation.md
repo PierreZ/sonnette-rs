@@ -98,8 +98,20 @@ more tenants, and uses every resource.
 
 One piece of the work of a tenant costs a drawn amount of each resource, such as
 writes and bytes, and each client has its own rate of pieces. So the wants of a
-tenant move together, and the heaviest resource differs between tenants. The
-resources are independent: each one is shared and judged alone.
+tenant move together, and the heaviest resource differs between tenants.
+
+On about half of the seeds, two or three of the resources are a group
+([dimensions.md](dimensions.md)), shared by `Drf` and judged together. A third
+one is often beside a group of two, and is shared and judged alone. In a group:
+
+- the capacities are 10^10 times larger, and so are the wants, so that the rounding
+  that the judge has to allow stays far below 1 %;
+- some tenants need nothing of one resource, so they go on when it is full;
+- on half of the groups the clients of a tenant have different mixes, so the
+  second level of DRF has something to decide.
+
+The members of a group are configured with the algorithm `Static`, which the group
+must not use (OQ-S33): it would give out more than the capacity.
 
 ## Machines
 
@@ -148,7 +160,7 @@ Doorman's own simulation has random demand and spikes (design.md:767-787).
 | | Leave with release, leave without release | A tenant stops; without a release, its leases have to expire |
 | | Wake-up | A tenant wants zero for three lease lengths, then more than its share |
 | | Capacity up, capacity down | The capacity changes while leases are out |
-| Adversarial | Huge wants | A client wants the largest number that there is |
+| Adversarial | Huge wants | A client wants the largest number that there is. In a group, 2^58 of its heaviest resource, and as many times more of the others |
 | | No capacity | A resource has a capacity of zero, for a while or for good |
 | | Unknown resource | A client asks for a resource that the allocator does not know |
 | | False claim, stale claim | A request says that the client holds what it does not hold, or what it said one request before. Half of them are told in learning mode, where the allocator believes them |
@@ -159,7 +171,9 @@ Doorman's own simulation has random demand and spikes (design.md:767-787).
 
 With `ProportionalShare` in a run, the largest wants are 200,000 and the
 largest weight is 1,000, so that the exact fractions of the oracle fit in 128
-bits. Without it they are the largest `u64` and 2^40.
+bits. Without it they are the largest `u64` and 2^40. In a group the largest
+wants are 2^58, so that the sum of a tenant fits in a `u64` too: a sum that is cut
+off has another mix of resources, and DRF would rightly give other shares.
 
 The demand is published in the state of the iteration, and the client processes
 read it. A client tries to do all the work that its tenants want, above its
@@ -218,7 +232,7 @@ The others speak during the whole run.
 | `expiry` | I4 | The client keeps admitting on an expired lease; a pessimistic client admits at the safe capacity |
 | `limit` | I5 | The token bucket never drops tokens above its size |
 | `learning` | I6 | Learning mode grants a share to a client with no `has`; learning mode ends at once |
-| `fair` | I7 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
+| `fair` | I7, I9 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
 | `answer` | I10, I11.1 to I11.4 | A refusal by the machine still charges the tenant |
 | `relief` | I11.5 | The budget is halved once and not again |
 | `replay` | I8 | Covered by `check_determinism`, no planted break |
@@ -226,7 +240,12 @@ The others speak during the whole run.
 The **oracle** computes, at each change of demand, the ideal share of each
 client: max-min fairness with weights over tenants, then over the clients
 of a tenant (and the matching rule for ProportionalShare and Static). It
-is written in sonnette-sim with no code of sonnette-core.
+is written in sonnette-sim with no code of sonnette-core. For a group it
+computes DRF at both levels with fractions of any size, and the rounding of
+[dimensions.md](dimensions.md), "In integers".
+
+`fair` counts the rounds of a group as a whole. A change on one of its resources,
+or one that is not settled, starts the rounds of all of them again.
 
 `answer` and `relief` read the clock of the client from the stream, because the
 rates of a machine are those of that clock. The rule from a usage to a budget is
@@ -236,7 +255,8 @@ one and the numbers of the histories in `tests/machine.rs`.
 The report of a campaign prints the largest `held / capacity` seen
 (invariants.md, I3) and the longest time from the last change to fair shares.
 It also has that time without the wait for leases that had to expire first,
-and each move with the number of seeds that made it. It says if a run ended before `fair` had its three rounds: such a run
+and each move with the number of seeds that made it. It says how much rounding
+`fair` allowed in a group: a campaign with more than 1 % of the wants is red. It says if a run ended before `fair` had its three rounds: such a run
 proves nothing about I7.
 
 ## Moves that a campaign must reach
@@ -245,7 +265,8 @@ A judge that never sees a situation proves nothing about it. A campaign
 fails if no seed did one of these. The mixed campaign without a fault asks for
 each move of "Workloads", an early refresh, a claim that was forged, runs with
 one, two and three resources, work admitted on several at once, and tenants
-whose heaviest resource differs. It also asks for each answer of a client with a
+whose heaviest resource differs. It asks for a group, a resource beside one, and
+tenants whose dominant resource in a group differs. It also asks for each answer of a client with a
 machine, a full machine with every tenant within its quota, a quiet tenant that
 is not refused beside one that is, a second report at the limit, the end of a
 limitation, a signal without a limitation, and usages that are lost, frozen or

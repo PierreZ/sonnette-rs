@@ -1193,6 +1193,7 @@ fn the_measures_of_two_runs_give_the_worst() {
         peak: Some(Peak { held, capacity: 80 }),
         to_fair,
         in_rounds: to_fair,
+        rounding: to_fair,
         judged,
     };
     let (one, two) = (measures(90, None, true), measures(80, Some(7), false));

@@ -10,8 +10,8 @@
 //! - **limit** (I5): a client admits no more than its limit and one burst.
 //! - **learning** (I6): learning mode gives back what clients say they hold,
 //!   and lasts as long as configured.
-//! - **fair** (I7): clients ask in time, and three rounds after the last
-//!   change each one holds its share.
+//! - **fair** (I7, I9): clients ask in time, and three rounds after the last
+//!   change each one holds its share, of a resource alone or of a whole group.
 //! - **answer** (I10, I11): each answer to a piece of work is the one that the
 //!   quotas and the machine have to give, and a refusal took nothing.
 //! - **relief** (I11): the usage of a machine that limits goes back under the

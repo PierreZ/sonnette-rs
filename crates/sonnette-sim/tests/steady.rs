@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-use sonnette::{Algorithm, Claim, FairShare, Weights};
+use sonnette::{Algorithm, Claim, Drf, FairShare, GroupAlgorithm, GroupClaim, Weights};
 use sonnette_sim::event::{
-    Event, HEAVIEST_DIFFERS, Key, REPORTS_STOP, RESOURCES, TOGETHER, USAGE_FROZEN, USAGE_LOST, What,
+    BESIDE_GROUP, DOMINANT_DIFFERS, Event, GROUP, HEAVIEST_DIFFERS, Key, REPORTS_STOP, RESOURCES,
+    TOGETHER, USAGE_FROZEN, USAGE_LOST, What,
 };
 use sonnette_sim::level::Level;
 use sonnette_sim::moves;
@@ -49,7 +50,8 @@ fn held(events: &[Event]) -> BTreeMap<Key, u64> {
 /// the part of each tenant between its clients.
 fn shares(wants: &BTreeMap<Key, u64>, plan: &Plan) -> BTreeMap<Key, u64> {
     let mut shares = BTreeMap::new();
-    for (&resource, planned) in &plan.resources {
+    let alone = plan.resources.iter();
+    for (&resource, planned) in alone.filter(|(it, _)| !plan.group().contains(it)) {
         let mut tenants: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (key, wants) in wants.iter().filter(|(key, _)| key.resource == resource) {
             tenants.entry(key.tenant).or_default().push((*key, *wants));
@@ -72,6 +74,59 @@ fn shares(wants: &BTreeMap<Key, u64>, plan: &Plan) -> BTreeMap<Key, u64> {
                 .collect();
             for (place, (key, _)) in clients.iter().enumerate() {
                 shares.insert(*key, FairShare.share(part, &claims, place));
+            }
+        }
+    }
+    shares.extend(group_shares(wants, plan));
+    shares
+}
+
+/// What `Drf` gives for `wants` of the group of the plan: the capacities between
+/// the tenants, then the part of each tenant between its clients.
+fn group_shares(wants: &BTreeMap<Key, u64>, plan: &Plan) -> BTreeMap<Key, u64> {
+    let group = plan.group();
+    if group.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut tenants: BTreeMap<_, BTreeMap<_, Vec<_>>> = BTreeMap::new();
+    // In the order of the resources, as the group.
+    for (key, wants) in wants
+        .iter()
+        .filter(|(key, _)| group.contains(&key.resource))
+    {
+        let clients = tenants.entry(key.tenant).or_default();
+        clients.entry(key.client).or_default().push(*wants);
+    }
+    let claims: Vec<_> = tenants
+        .iter()
+        .map(|(tenant, clients)| GroupClaim {
+            wants: (0..group.len())
+                .map(|place| clients.values().map(|wants| wants[place]).sum())
+                .collect(),
+            weight: plan.weights.weight(tenant),
+        })
+        .collect();
+    let capacities = group.iter().map(|it| plan.resources[it].capacity);
+    let capacities: Vec<_> = capacities.collect();
+    let mut shares = BTreeMap::new();
+    for (place, (&tenant, clients)) in tenants.iter().enumerate() {
+        let part = Drf.shares(&capacities, &claims, place);
+        let claims: Vec<_> = clients
+            .values()
+            .map(|wants| GroupClaim {
+                wants: wants.clone(),
+                weight: NonZeroU64::MIN,
+            })
+            .collect();
+        for (place, &client) in clients.keys().enumerate() {
+            let gets = Drf.shares(&part, &claims, place);
+            for (&resource, gets) in group.iter().zip(gets) {
+                let key = Key {
+                    client,
+                    tenant,
+                    resource,
+                };
+                shares.insert(key, gets);
             }
         }
     }
@@ -122,6 +177,7 @@ fn every_kind(events: &[Event], plan: &Plan) -> Result<(), String> {
     // Without a fault, nothing else happens but work under a fallback, and what
     // depends on the plan.
     let mut possible = vec!["admitted on a fallback", TOGETHER, HEAVIEST_DIFFERS];
+    possible.extend([GROUP, BESIDE_GROUP, DOMINANT_DIFFERS]);
     // When the run is over, some processes still see it.
     possible.extend(["allocator stopped", "client stopped"]);
     possible.extend(RESOURCES);

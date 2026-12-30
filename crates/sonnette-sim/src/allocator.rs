@@ -11,7 +11,7 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, SimContext, SimulationResult, TimeProvider,
 };
 use sonnette::core::Allocator;
-use sonnette::{LeaseStore, MemoryStore, Nanos, NanosDuration, Release, Request, StoredLease};
+use sonnette::{Drf, LeaseStore, MemoryStore, Nanos, NanosDuration, Release, Request, StoredLease};
 
 use crate::event::{
     ClientId, Key, LastWord, Registry, ResourceId, Settings, TenantId, What, nanos,
@@ -98,6 +98,8 @@ impl Server {
         for resource in resources {
             server.configure(now, resource);
         }
+        let group = server.plan.group();
+        server.allocator.set_group(group, Box::new(Drf));
         server
     }
 

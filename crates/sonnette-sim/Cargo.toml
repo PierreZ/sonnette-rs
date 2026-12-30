@@ -10,11 +10,13 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
-# `sonnette` is what is tested. `serde_json` is the encoding of the messages.
+# `sonnette` is what is tested. `serde_json` is the encoding of the messages, and
+# `num-rational` the arithmetic of the oracle.
 [dependencies]
 sonnette = { workspace = true, features = ["serde"] }
 moonpool-sim.workspace = true
 async-trait.workspace = true
+num-rational.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
