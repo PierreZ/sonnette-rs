@@ -175,6 +175,7 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S64 | A save fails. Answer from memory, or not? | The storage decides, at each save. An error means no answer | Decided by Pierre on 2026-12-30: the implementer of the storage decides |
 | OQ-S65 | A load fails, or finds nothing. Start without data? | The storage decides. An error means not to start, and a start without data always learns | Decided by Pierre on 2026-12-30: the reply to the load decides |
 | OQ-S66 | A resource started without a term, and the storage is back. What is true? | What the storage has, and learning mode once more | Another allocator may have granted, and what this one granted is not in the storage |
+| OQ-S67 | What does `Ring` do with a list that names an allocator twice, and how large can a weight be? | The allocator counts once, with its highest weight. A weight is a `u16` above zero | Sources: nothing. The order of the list must not matter, so "the last one wins" is out. The highest weight is also what the tokens of both entries give together. A `u16` keeps the number of a token within its 4 bytes |
 
 ### Not confirmed in a source
 

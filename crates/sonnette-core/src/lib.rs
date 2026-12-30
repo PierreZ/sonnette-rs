@@ -22,6 +22,7 @@ mod message;
 mod quantity;
 mod refresh;
 mod refusal;
+mod ring;
 mod saved;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -43,6 +44,7 @@ pub use message::{Grant, Release, Request, ResourceRequest, Response};
 pub use quantity::Quantity;
 pub use refresh::{DemandChange, DoormanRefresh, RefreshPolicy, RefreshState};
 pub use refusal::Refusal;
+pub use ring::{Moves, Ring, RingKey};
 pub use saved::{LeaseChange, SavedLease, SavedResource};
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
 pub use weights::{EqualWeights, Weights};

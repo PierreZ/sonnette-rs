@@ -79,7 +79,7 @@ the `testing` feature.
 | `FallbackPolicy` | What a client does when a lease expires | pessimistic, optimistic, safe capacity | design.md:283-291 | generic |
 | `RefreshPolicy` | When a client asks again | Doorman's timing | client.go:380-395; design.md:386-391 | generic |
 | `LocalLimiter` | How a client enforces a grant | token bucket | ATC'22 §4.2; ratelimiter.go is another one | generic (hot path) |
-| `RingKey` (planned, #72) | Which bytes place an identifier on a ring | strings and integers of a fixed size | Dynamo §4.1; OQ-S52 | generic |
+| `RingKey` | Which bytes place an identifier on a ring | strings and integers of a fixed size | Dynamo §4.1; OQ-S52 | generic |
 
 ### `Timestamp` and `Duration`
 
@@ -439,9 +439,9 @@ the refresh policy, the request timeout, the drift bound and the first `seq`, as
 `ClientConfig`, and no fallback and no limiter. A node of the middle is a client
 of the same type `C` as a machine, because an allocator can serve both.
 
-## A ring (planned: #72, #73)
+## A ring
 
-[ring.md](ring.md) has the behaviour. The shape, to be settled by the code:
+[ring.md](ring.md) has the behaviour.
 
 ```rust
 /// The bytes that place an identifier on the ring: the same on every machine and in
@@ -453,16 +453,21 @@ pub struct Ring<A> { … }
 
 impl<A: Id + RingKey> Ring<A> {
     /// Each allocator with its weight. The order does not matter.
-    pub fn new(version: u64, allocators: impl IntoIterator<Item = (A, NonZeroU32)>) -> Self;
+    pub fn new(version: u64, allocators: impl IntoIterator<Item = (A, NonZeroU16)>) -> Self;
     pub fn version(&self) -> u64;
     /// `None` when the list is empty.
-    pub fn owner<R: RingKey>(&self, resource: &R) -> Option<&A>;
-    /// Of these resources, which ones `me` gains and gives up with `next`.
+    pub fn owner<R: RingKey + ?Sized>(&self, resource: &R) -> Option<&A>;
+    /// Of these resources, which ones `me` gains and gives up with `next`. `None` if
+    /// the version of `next` is not above this one.
     pub fn moves<R: RingKey>(&self, next: &Self, me: &A, resources: impl IntoIterator<Item = R>)
-        -> Moves<R>;
+        -> Option<Moves<R>>;
 }
 pub struct Moves<R> { pub gained: Vec<R>, pub given_up: Vec<R> }
+```
 
+The client is planned (#73), and its shape is to be settled by the code:
+
+```rust
 /// A `Client` of several allocators.
 pub struct RingClient<A, C, T, R, Q, I, F, P, L> { … }
 
@@ -629,6 +634,7 @@ a weight of zero.
 | `lease_storage` (in `sonnette`, asynchronous) | A load gives exactly what was saved; it takes over, and an earlier owner cannot save any more, also without a change; a load with an older list is refused and changes nothing; a group is loaded as a whole; a save that was dropped is not written after a newer one |
 | `fallback_policy` | The same arguments give the same limit; for a policy that the caller of the suite declares bounded, the limit is a `Rate` that is never above `wants` |
 | `refresh_policy` | The next request is never before the last one; after a failure, the wait is never below the backoff that the caller of the suite declares, unless a resource was added; pure |
+| `ring_key` | The key of each sample is the bytes that the caller of the suite writes down; equal identifiers have the same key |
 | `local_limiter` | Over any interval, the admitted amount is at most the largest burst plus the integral of the rate; a rate of zero admits nothing; a refused call takes nothing; `next_available` is consistent with `try_acquire`; a time that goes back adds nothing |
 
 ## Later work

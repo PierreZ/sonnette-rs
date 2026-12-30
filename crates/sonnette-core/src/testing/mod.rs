@@ -13,6 +13,7 @@ mod group_algorithm;
 mod local_limiter;
 mod quantity;
 mod refresh_policy;
+mod ring_key;
 mod timestamp;
 
 pub use algorithm::algorithm;
@@ -23,4 +24,5 @@ pub(crate) use local_limiter::Admissions;
 pub use local_limiter::local_limiter;
 pub use quantity::quantity;
 pub use refresh_policy::refresh_policy;
+pub use ring_key::ring_key;
 pub use timestamp::timestamp;

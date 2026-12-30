@@ -392,7 +392,7 @@ resource by the list that it has then. Each request goes to the owner by the lis
 the client has then. The version of the list of a process never goes down.
 
 **O2. The lists decide alone.** Two processes with the same list have the same owner for every
-resource. All resources with one ring key have the same owner.
+resource. All resources with one ring key have the same owner. The tests of `Ring` check it.
 
 **O3. What is really out, over all allocators.** What the clients hold of a resource is at most
 the sum of the books of the allocators that granted some of it during the last `L`, plus the
