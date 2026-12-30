@@ -209,11 +209,54 @@ Consequences that the simulation also names, because the brief does:
 - **A tenant that leaves** without a release frees its capacity when its
   leases expire, at most `L / (1 − ρ)` later; with a release, at once.
 
+For a resource in a group, see I9.
+
 ## I8. Determinism
 
 The same sequence of calls with the same arguments gives the same results
 from `sonnette-core`, on any machine. In the simulation, the same seed
 gives the same event stream.
+
+## I9. Groups: fair dominant shares
+
+For a resource group with DRF ([dimensions.md](dimensions.md)). Not judged
+yet: #33.
+
+**Each resource alone.** I1 to I6 hold on each resource of the group as they
+ are written, with its own capacity, lease length and learning mode. A new
+ capacity on one resource moves the shares on the others, but it does not make
+ their books exceed their capacity: only the resource whose capacity went down
+ is not settled.
+
+**The group.** If, for every resource of the group, the wants, the set of live
+ clients, the capacities, the weights and the members do not change, no
+ message is lost, and the resource is settled, then after **three rounds**
+ (two if the allocator knew the wants) each client holds, on every resource of
+ the group, its DRF share. A round is a time in which every client refreshes
+ at least once all the resources of the group that it uses. The argument is in
+ [dimensions.md](dimensions.md), "Convergence".
+
+The judge compares with the oracle for the whole group at once: DRF between
+the tenants, then between the clients of each tenant. The rounding is stated
+on the part of its wants that a client gets, not in units
+([dimensions.md](dimensions.md), "In integers"). The second level works on
+rounded capacities, so the errors of the two levels add up. A run with a group
+therefore uses wants of many thousands of units.
+
+**Between tenants**, tested in the core on `Drf` alone, within the rounding:
+
+- each tenant that does not have all it wants has a bottleneck: a full
+  resource that it wants, where nobody has a larger dominant share for its
+  weight (§6.1);
+- each has at least `min(all it wants, weight / total weight)` as its dominant
+  share (sharing incentive, §6.2);
+- none that lacks something would do better with the shares of another, scaled
+  by the weights (no envy, §6.2);
+- with one resource the shares are FairShare's.
+
+"The total held is `min(C, total wants)`" (I7) does **not** hold for a group.
+A resource can have capacity left when all those who want it are stopped by
+another one, and when the clients of a tenant have different mixes (OQ-S31).
 
 ## What is not an invariant
 
@@ -223,3 +266,5 @@ gives the same event stream.
   still hold the capacity, it gets zero.
 - **No starvation under every schedule.** I7 holds when demand is stable. A
   resource whose demand never stops changing has no bound in the sources.
+- **More capacity, or fewer tenants, never lowers a share in a group.** DRF does
+  not promise it (UCB/EECS-2011-18, §6.5, and §6.2, Theorem 9).

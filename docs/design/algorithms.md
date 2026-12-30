@@ -4,6 +4,9 @@ An algorithm decides how the capacity of one resource is split. Order of
 work: Static and FairShare first, then ProportionalShare. None is a few
 lines and comes with Static.
 
+Several resources that are decided together have their own kind of algorithm:
+Dominant Resource Fairness, in [dimensions.md](dimensions.md).
+
 ## The contract
 
 Source: design.md:605-623; algorithms.md:3; algorithm.go:44.
