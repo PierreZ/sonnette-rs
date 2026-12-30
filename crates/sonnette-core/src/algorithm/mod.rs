@@ -1,5 +1,9 @@
 //! How the capacity of one resource is split.
 
+mod proportional_share;
+
+pub use proportional_share::ProportionalShare;
+
 use crate::Quantity;
 use core::fmt::Debug;
 use core::num::NonZeroU64;
