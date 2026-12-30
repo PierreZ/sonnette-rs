@@ -12,25 +12,13 @@
 <body>
 <nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
 <nav class="sub" aria-label="Papers"><a href="index.html">Overview</a><a href="dynamo.html">Dynamo</a><a href="dynamodb.html">DynamoDB</a><a href="doorman.html" aria-current="page">Doorman</a><a href="sonnette.html">sonnette</a></nav>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
-<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker>
-</defs></svg>
 <main>
 <h1>Doorman: capacity on loan</h1>
 <p>Doorman is the open-source system that YouTube built so that many clients could share a limited resource. sonnette ports its rules.</p>
 <section id="lease-model">
 <h2>Doorman lends capacity: a lease is a rate with an end date</h2>
 <div class="cols">
-<div class="fig"><svg viewBox="0 0 540 440" role="img" aria-label="Sequence: the client asks with wants 60 and has nothing, gets 40. Later it asks with wants 60, has 40, and gets 55">
-<rect class="fa" x="0" y="0" width="130" height="46"/><text class="w h m" x="65" y="30">Client</text><rect x="410" y="0" width="130" height="46" style="fill:var(--box)"/><text class="w h m" x="475" y="30">Server</text>
-<path style="stroke:var(--line)" stroke-width="3" d="M65 46V430M475 46V430"/>
-<path class="lm" marker-end="url(#am)" d="M65 104H470"/><text class="m" x="270" y="94">wants 60, has nothing</text>
-<path class="lm" marker-end="url(#am)" d="M475 164H70"/><text class="m" x="270" y="154">capacity 40, for 60 s</text>
-<rect class="zn" x="80" y="186" width="380" height="84"/><text class="m" x="270" y="222">The client admits 40 per second</text><text class="m" x="270" y="248">by itself, and asks again after 16 s</text>
-<path class="lm" marker-end="url(#am)" d="M65 324H470"/><text class="m" x="270" y="314">wants 60, has 40</text>
-<path class="lm" marker-end="url(#am)" d="M475 384H70"/><text class="m" x="270" y="374">capacity 55, for 60 s</text>
-</svg></div>
+<div class="live" id="sequence"></div>
 <div>
 <p>A request says two things about each resource:</p>
 <ul><li><b>wants</b>: the rate that the client would like.</li><li><b>has</b>: the rate that it holds now.</li></ul>
@@ -43,13 +31,7 @@
 </section>
 <section id="silent">
 <h2>When the server is silent, the client first keeps its lease, then falls back</h2>
-<div class="fig"><svg viewBox="0 0 1168 235" role="img" aria-label="Timeline: lease granted, two failed refreshes, lease still valid until 60 s, then fallback">
-<rect class="fa" x="0" y="60" width="780" height="62"/><text class="w h" x="20" y="98">Lease valid: the client keeps its rate</text><rect class="fb" x="780" y="60" width="388" height="62"/><text class="w h m" x="974" y="98">No lease: fallback mode</text>
-<path class="ln" d="M0 145H1168"/>
-<g class="ln"><path d="M1 138V152M208 138V152M780 138V152"/></g>
-<text x="0" y="176">0 s</text><text class="s" x="0" y="200">granted</text><text class="m" x="208" y="176">16 s</text><text class="m tr" x="208" y="200">refresh fails, server is down</text><text class="m" x="494" y="176">retries, with a growing wait</text><text class="m" x="780" y="176">60 s</text><text class="s m" x="780" y="200">lease ends</text>
-<path d="M208 30H1168" style="stroke:var(--bad)" stroke-width="6"/><text class="tr h" x="208" y="20">Server does not answer</text>
-</svg></div>
+<div class="live" id="silent-live"></div>
 <div class="cols three">
 <div class="zone"><h3>Pessimistic</h3><p><b>Admit nothing.</b> The resource is safe, the work stops. For batch jobs with no user waiting.</p></div>
 <div class="zone"><h3>Optimistic</h3><p><b>Act as if everything was granted.</b> For user traffic, when the resource has another protection.</p></div>
@@ -60,13 +42,7 @@
 </section>
 <section id="learning">
 <h2>A restarted server listens for one lease length before it decides</h2>
-<div class="fig"><svg viewBox="0 0 1168 170" role="img" aria-label="Old server, crash, learning mode for one lease length, then normal work">
-<rect x="0" y="30" width="300" height="64" style="fill:var(--box)"/><text class="w h m" x="150" y="69">Old server grants leases</text>
-<rect class="bad" x="302" y="31" width="96" height="62"/><text class="tr m" x="350" y="69">down</text>
-<rect class="fb" x="400" y="30" width="420" height="64"/><text class="w h m" x="610" y="69">New server: learning mode</text>
-<rect class="fa" x="820" y="30" width="348" height="64"/><text class="w h m" x="994" y="69">Algorithm runs again</text>
-<path class="ln" marker-start="url(#ar)" marker-end="url(#ar)" d="M402 116H818"/><text class="m" x="610" y="146">one lease length</text>
-</svg></div>
+<div class="live" id="learning-live"></div>
 <div class="cols three">
 <div><h3>The danger</h3><p>State lives in memory only, so the new server knows no lease. If it ran the algorithm at once, it would hand out the whole capacity a second time.</p></div>
 <div><h3>The rule</h3><p>A client that says it <b>has 40</b> gets 40 back. A client that has nothing gets <b>0</b>, because the server cannot know what is free.</p></div>
@@ -116,6 +92,7 @@
 grant     = min(share, available)</pre>
 <p>The server never takes a lease back. It waits for its holder to refresh, and gives less then.</p>
 <p>So right after demand changes a client may get less than its share. The total stays correct at each step, and the shares become correct a little later.</p>
+<div class="live" id="settle-live"></div>
 <p class="key">With stable demand and no lost message, three rounds are enough. In one round, every client refreshes once.</p>
 </div>
 <div><div class="tbl"><table><thead><tr><th>Capacity 100, both want 100</th><th class="n">c1 has</th><th class="n">c2 has</th></tr></thead><tbody>
@@ -132,14 +109,7 @@ grant     = min(share, available)</pre>
 <section id="tree">
 <h2>To grow, a server becomes a client of another server</h2>
 <div class="cols">
-<div class="fig"><svg viewBox="0 0 720 385" role="img" aria-label="Three levels: root, regions, clusters, then clients. Refresh gets faster toward the root">
-<rect x="270" y="0" width="180" height="60" style="fill:var(--box)"/><text class="w h m" x="360" y="37">Root</text>
-<g class="fa"><rect x="100" y="120" width="180" height="60"/><rect x="440" y="120" width="180" height="60"/></g><text class="w h m" x="190" y="157">Region 1</text><text class="w h m" x="530" y="157">Region 2</text>
-<g class="fc"><rect x="30" y="240" width="140" height="60"/><rect x="210" y="240" width="140" height="60"/><rect x="370" y="240" width="140" height="60"/><rect x="550" y="240" width="140" height="60"/></g>
-<text class="w h m" x="100" y="277">Cluster 1</text><text class="w h m" x="280" y="277">Cluster 2</text><text class="w h m" x="440" y="277">Cluster 3</text><text class="w h m" x="620" y="277">Cluster 4</text>
-<path class="ln" d="M330 60L200 120M390 60L520 120M170 180L105 240M210 180L275 240M510 180L445 240M550 180L615 240M80 300V345M120 300V345M260 300V345M300 300V345M420 300V345M460 300V345M600 300V345M640 300V345"/>
-<text class="m" x="360" y="374">Clients</text>
-</svg></div>
+<div class="live" id="tree-live"></div>
 <div>
 <p>A cluster server adds up what its clients want, and asks its parent for that much. The answer is a lease like any other.</p>
 <ul><li>A child never grants a lease that outlives its own.</li><li>The refresh interval is halved at each level up, so that news travels fast.</li></ul>
