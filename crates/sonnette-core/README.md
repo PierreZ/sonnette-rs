@@ -19,7 +19,9 @@ output is a returned value. It depends on nothing by default.
 | `testing` | The conformance suites of the traits, as public functions |
 
 [`examples/in_process.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette-core/examples/in_process.rs)
-runs an allocator and three clients in one process. The design, and the source
+runs an allocator and three clients in one process, and
+[`examples/multi_resource.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette-core/examples/multi_resource.rs)
+shares two resources apart, then together. The design, and the source
 of each mechanism, is in
 [docs/design](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/README.md).
 

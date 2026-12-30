@@ -52,8 +52,12 @@ jobs:
       # It ends by itself, and fails if the shares are not the fair ones.
       - name: Example of the core
         run: nix develop --command cargo run -p sonnette-core --example in_process
+      - name: Example of several resources, with the core
+        run: nix develop --command cargo run -p sonnette-core --example multi_resource
       - name: Example of the library
         run: nix develop --command cargo run -p sonnette --example quick_start
+      - name: Example of several resources, with the library
+        run: nix develop --command cargo run -p sonnette --example multi_resource
       - name: Example of the machine limit
         run: nix develop --command cargo run -p sonnette --example machine_limit
       - name: Example of stored leases

@@ -70,10 +70,11 @@ if let Some(request) = client.poll(start) {
 let now = Nanos::from_secs(1);
 assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 30).is_ok());
 assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 1).is_err());</code></pre>
-<p>Put it in a function that returns <code>Result&lt;(), sonnette::ConfigError&gt;</code>. Two examples go further:</p>
+<p>Put it in a function that returns <code>Result&lt;(), sonnette::ConfigError&gt;</code>. Three examples go further:</p>
 <ul>
 <li><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/quick_start.rs">quick_start</a>: two tenants, and an allocator that stops answering.</li>
 <li><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/service.rs">service</a>: the loops of a real program, with threads and channels.</li>
+<li><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/multi_resource.rs">multi_resource</a>: writes that also use bytes, shared apart and then together.</li>
 </ul>
 <p><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/README.md#wiring-it-up">Wiring it up</a> answers the usual questions about clocks, threads, lost messages and restarts.</p>
 

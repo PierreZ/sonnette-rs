@@ -113,6 +113,70 @@ It reserves nothing, so call `try_acquire` again at that time.
 | An allocator restarted? | Create a new `Allocator`, and keep its learning mode. Or save its leases: see below |
 | Which format? | Yours. The feature `serde` derives `Serialize` and `Deserialize` on the messages |
 
+## Work that uses several resources
+
+One write can take from two limits, such as writes per second and bytes per
+second. Configure each as a resource, `add` both to the client, and take from both
+with one call. It takes from all or from none:
+
+```rust
+use sonnette::prelude::*;
+use sonnette::Drf;
+
+# let start = Nanos::from_secs(0);
+# let mut allocator = Allocator::new(start, EqualWeights);
+# for (resource, capacity) in [("writes", 1_000), ("bytes", 10_000_000)] {
+#     let (lease, refresh) = (NanosDuration::from_secs(60), NanosDuration::from_secs(16));
+#     let config = ResourceConfig::new(capacity, Box::new(FairShare), lease, refresh)?
+#         .with_learning_mode_duration(NanosDuration::from_secs(0));
+#     allocator.set_resource(start, resource, config);
+# }
+// Optional: share the two together, with Dominant Resource Fairness.
+allocator.set_group(["writes", "bytes"], Box::new(Drf));
+
+// 400 writes per second of 25 kB.
+let mut client = Client::new("machine-1", ClientConfig::default());
+client.add(start, "shop", "writes", 400);
+client.add(start, "shop", "bytes", 400 * 25_000);
+# let request = client.poll(start).unwrap();
+# client.on_response(start, &allocator.on_request(start, &request));
+
+// Before each write.
+let now = Nanos::from_secs(1);
+assert!(client.try_acquire_all(now, &"shop", &[("writes", 1), ("bytes", 25_000)]).is_ok());
+# Ok::<(), sonnette::ConfigError>(())
+```
+
+Without `set_group` each resource is shared on its own, and a tenant can hold a part
+of one that it cannot use, because it is short of the other. With `Drf` a tenant gets
+the same part of its wants on every resource, and the tenants are compared by the
+largest of their shares. For 1 000 writes/s and 10 MB/s:
+
+| Tenant | Wants | On their own | With `Drf` |
+|---|---|---|---|
+| `events` | 1 000 writes/s of 2 kB | 600 writes/s: short of writes | 714 writes/s |
+| `images` | 400 writes/s of 25 kB | 320 writes/s: short of bytes | 286 writes/s |
+| Part of its work that each does | | 60 % and 80 % | 71 % and 71 % |
+
+**Use a group** when the same work needs all the resources, tenants need them in
+different proportions, and more than one of them can run out.
+
+**Keep them independent**, which is the default, in the other cases:
+
+- Different work uses them. In a group, a tenant that is short of one is slowed on
+  the others too.
+- Only one of them ever runs out. Then `FairShare` on that one is enough.
+- All tenants need them in the same proportions. Then the same one is always short.
+
+In a group, every client has to say what it wants of each resource, in the
+proportions of its work: that is how the allocator knows what goes together. Pick
+units so small that the wants are in the thousands, because shares are whole numbers.
+A group of 1 000 writes/s is fine, one of 3 is not.
+
+[`examples/multi_resource.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/multi_resource.rs)
+goes from one to the other on a running allocator. The rules are in
+[dimensions.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/dimensions.md).
+
 ## A machine that is full
 
 Several tenants can be within their quotas on one machine that cannot do the

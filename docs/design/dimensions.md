@@ -6,7 +6,8 @@ them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
 `Drf` and the groups in the allocator are built, and the simulation runs them
-(#33). The examples (#32) are not there yet.
+(#33). Each crate has an example, `examples/multi_resource.rs` (#32), with the
+numbers of "Writes and bytes" below.
 
 ## Independent resources
 
