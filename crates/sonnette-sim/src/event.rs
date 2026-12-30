@@ -70,6 +70,9 @@ pub struct Event {
 pub enum What {
     /// An allocator started, with no lease.
     AllocatorBooted,
+    /// The process of the allocator is gone: it crashed, it stopped, or the run
+    /// is over.
+    AllocatorStopped,
     /// The allocator got the configuration of a resource.
     ResourceConfigured {
         /// The resource.
@@ -117,11 +120,24 @@ pub enum What {
         /// Which one.
         client: ClientId,
     },
+    /// The process of a client is gone, with all its leases: it crashed, it
+    /// stopped, or the run is over.
+    ClientStopped {
+        /// Which one.
+        client: ClientId,
+    },
     /// A client sent a request.
     RequestSent {
         /// Which one.
         client: ClientId,
         /// The number of the request.
+        seq: u64,
+    },
+    /// A response arrived at a client, which may ignore it.
+    ResponseArrived {
+        /// Which one.
+        client: ClientId,
+        /// The number of the request that the response answers.
         seq: u64,
     },
     /// A client took a grant of a response into use.
@@ -210,6 +226,9 @@ pub enum What {
         /// The new weight, above zero.
         weight: u64,
     },
+    /// No new fault comes from now on. A process that is down still has to come
+    /// back, and a datagram that is late to arrive.
+    FaultsEnded,
     /// The workload made a move, or its last part. The events of what it
     /// changed come next.
     Moved(Move),
@@ -230,6 +249,12 @@ pub const FORGED: &str = "claim forged";
 /// A client asked before the refresh interval was over, because its demand had
 /// changed a lot.
 pub const EARLY: &str = "early refresh";
+/// The allocator was cut off from some clients.
+pub const SPLIT: &str = "network split";
+/// And then not any more.
+pub const HEALED: &str = "split healed";
+/// The split lasted longer than any lease.
+pub const LONG_SPLIT: &str = "split longer than a lease";
 
 impl What {
     /// The name of the kind of this event.
@@ -237,13 +262,16 @@ impl What {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::AllocatorBooted => "allocator booted",
+            Self::AllocatorStopped => "allocator stopped",
             Self::ResourceConfigured { .. } => "resource configured",
             Self::Granted { learning: true, .. } => "granted in learning mode",
             Self::Granted { .. } => "granted",
             Self::Freed { released: true, .. } => "lease released",
             Self::Freed { .. } => "lease cleaned",
             Self::ClientBooted { .. } => "client booted",
+            Self::ClientStopped { .. } => "client stopped",
             Self::RequestSent { .. } => "request sent",
+            Self::ResponseArrived { .. } => "response arrived",
             Self::ResponseApplied { .. } => "response applied",
             Self::LeaseDropped { .. } => "lease dropped",
             Self::FallbackEntered { .. } => "fallback entered",
@@ -256,6 +284,7 @@ impl What {
             Self::DemandChanged { .. } => "demand changed",
             Self::DemandSeen { .. } => "demand seen",
             Self::WeightChanged { .. } => "weight changed",
+            Self::FaultsEnded => "faults ended",
             Self::Moved(made) => made.name(),
             Self::Count(name) => name,
         }
@@ -356,16 +385,21 @@ impl Registry {
     ///
     /// When the simulation ends first.
     pub async fn ready(ctx: &SimContext) -> SimulationResult<(Self, Arc<Plan>)> {
-        let registry = Self::of(ctx.state());
+        Self::wait(ctx.state(), ctx.time()).await
+    }
+
+    /// As [`ready`](Self::ready), for what has no [`SimContext`].
+    pub(crate) async fn wait(
+        state: &StateHandle,
+        time: &SimTimeProvider,
+    ) -> SimulationResult<(Self, Arc<Plan>)> {
+        let registry = Self::of(state);
         loop {
             let plan = registry.lock().plan.clone();
             if let Some(plan) = plan {
                 return Ok((registry, plan));
             }
-            ctx.time()
-                .sleep(WAIT)
-                .await
-                .map_err(std::io::Error::other)?;
+            time.sleep(WAIT).await.map_err(std::io::Error::other)?;
         }
     }
 
@@ -484,6 +518,16 @@ impl Registry {
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Records an event when the process that has it is gone. A crash drops all that
+/// a process has, at its instant.
+pub(crate) struct LastWord(pub(crate) Registry, pub(crate) What);
+
+impl Drop for LastWord {
+    fn drop(&mut self) {
+        self.0.record(self.1);
     }
 }
 

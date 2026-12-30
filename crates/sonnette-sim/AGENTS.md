@@ -22,10 +22,16 @@ it, and never make a judge less strict to pass.
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
 - `src/script.rs`: the moves that change a run, and how a seed mixes them. A new
   move goes to `Move::ALL`, and then every mixed campaign must reach it.
+- `src/level.rs`: the fault levels, with the faults of moonpool. `src/faults.rs`:
+  the faults that are aimed at the allocator.
+- `src/moves.rs`: finds in the stream what a run did. `must_reach` in `src/lib.rs`
+  has what a campaign must reach at each level.
 - `src/system.rs`: the processes, and a campaign with its report.
-- `tests/steady.rs` and `tests/mixed.rs`: the campaigns that CI runs.
+- `tests/steady.rs`, `tests/mixed.rs` and `tests/faults.rs`: the campaigns that CI
+  runs.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
   A new rule needs one that is accepted and one that is refused.
+- `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and
   against the algorithms of the core.
 

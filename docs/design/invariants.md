@@ -81,6 +81,10 @@ resource too. This is a **shrink window**:
 3. If the response is lost, the client holds `x` until its next successful
    refresh or until the lease expires.
 
+An old request that arrives late or twice does the same: the allocator decides
+again with the old wants (OQ-S14), and the client ignores the answer. So does a
+late release (OQ-S27).
+
 Meanwhile the allocator may grant the freed `x − y` to another client.
 Doorman accepts this: "after one refresh cycle things should have
 converged" (algorithms.md:3).
@@ -107,6 +111,9 @@ Two things are not part of that number, because the allocator does nothing
 wrong in them. After the capacity went down, the old one counts until the
 resource is settled. After a client claimed what it does not hold, the resource
 does not count until it is settled: learning mode gives such a claim back.
+
+A client that is frozen or gone uses nothing. Its lease counts until it expires,
+or until the client is gone, and not until the client wakes up and drops it.
 
 Work admitted under a fallback mode is not part of `H(t)`: the optimistic
 mode can exceed the capacity by design (design.md:288).
@@ -185,6 +192,10 @@ client has sent a request in it and applied the answer. While the allocator
 still counts a lease of a client that left, no round starts. The rounds start
 again when a late release frees the lease of a client that is back (OQ-S27):
 the allocator has then forgotten what this client wants.
+
+A run with faults is judged from the end of the faults on. A request that was
+late can still arrive then: the rounds start again if it has other wants, and
+wait until the lease that it brings back expires if its client has left.
 
 The interval that a client waits is fixed when the answer arrives. A lease that
 it gives back later does not bring its next request forward.

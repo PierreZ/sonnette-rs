@@ -16,8 +16,8 @@ use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Request, Respo
 
 use crate::allocator;
 use crate::event::{
-    Claim, ClientId, EARLY, IGNORED, Key, Mode, Registry, ResourceId, TOGETHER, TenantId, What,
-    nanos,
+    Claim, ClientId, EARLY, IGNORED, Key, LastWord, Mode, Registry, ResourceId, TOGETHER, TenantId,
+    What, nanos,
 };
 use crate::wire::{LARGEST, Message, PORT};
 
@@ -53,6 +53,7 @@ impl Process for ClientProcess {
 
         let id = ctx.client_id() as ClientId;
         let mode = plan.modes[&id];
+        let _last = LastWord(registry.clone(), What::ClientStopped { client: id });
         let mut member = Member::boot(now(), id, mode, registry, ctx.random().clone());
         let mut datagram = vec![0; LARGEST];
         loop {
@@ -370,6 +371,10 @@ impl Member {
     }
 
     fn on_response(&mut self, now: Nanos, response: &Response<TenantId, ResourceId>) {
+        self.registry.record(What::ResponseArrived {
+            client: self.id,
+            seq: response.seq,
+        });
         self.look(now);
         let lease =
             |client: &Client<_, _, _, _>, key: &Key| client.lease(now, &key.tenant, &key.resource);

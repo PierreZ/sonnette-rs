@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 
 use sonnette::{Algorithm, Claim, FairShare, Weights};
 use sonnette_sim::event::{Event, HEAVIEST_DIFFERS, Key, RESOURCES, TOGETHER, What};
+use sonnette_sim::level::Level;
 use sonnette_sim::system::{Judge, campaign, campaign_twice};
 use sonnette_sim::workload::{Plan, Shape};
 
@@ -107,6 +108,7 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
         "granted",
         "client booted",
         "request sent",
+        "response arrived",
         "response applied",
         "fallback entered",
         "admitted on a lease",
@@ -117,6 +119,8 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
     // Without a fault, nothing else happens but work under a fallback, and what
     // depends on the plan.
     let mut possible = vec!["admitted on a fallback", TOGETHER, HEAVIEST_DIFFERS];
+    // When the run is over, some processes still see it.
+    possible.extend(["allocator stopped", "client stopped"]);
     possible.extend(RESOURCES);
     let expected = BTreeSet::from(expected);
     let mut others = kinds.symmetric_difference(&expected);
@@ -128,7 +132,7 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
 
 #[test]
 fn steady_demand_ends_in_fair_shares() {
-    let report = campaign(Shape::Steady, 20, JUDGES);
+    let report = campaign(Shape::Steady, Level::Calm, 20, JUDGES);
     println!("{report}");
     assert!(report.is_green(), "{report}");
     // The judge of the fair shares had enough rounds in every run.
@@ -139,6 +143,6 @@ fn steady_demand_ends_in_fair_shares() {
 
 #[test]
 fn a_seed_gives_the_same_run_twice() {
-    let report = campaign_twice(Shape::Steady, 3, JUDGES);
+    let report = campaign_twice(Shape::Steady, Level::Calm, 3, JUDGES);
     assert!(report.is_green(), "{report}");
 }
