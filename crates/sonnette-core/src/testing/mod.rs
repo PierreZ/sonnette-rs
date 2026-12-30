@@ -9,10 +9,14 @@
 
 mod algorithm;
 mod lease_store;
+mod local_limiter;
 mod quantity;
 mod timestamp;
 
 pub use algorithm::algorithm;
 pub use lease_store::lease_store;
+#[cfg(test)]
+pub(crate) use local_limiter::Admissions;
+pub use local_limiter::local_limiter;
 pub use quantity::quantity;
 pub use timestamp::timestamp;

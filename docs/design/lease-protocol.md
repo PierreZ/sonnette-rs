@@ -179,7 +179,15 @@ token bucket for each (tenant, resource):
 - `try_acquire(now, n)` takes `n` tokens and answers yes, or takes none and
   answers no. It never waits (D10).
 - A new grant changes the rate at once. Tokens above the new size of the
-  bucket are dropped.
+  bucket are dropped; a higher rate adds none.
+- A new bucket is empty, and so is one that comes back from a fallback with
+  no limit (OQ-S23).
+
+An amount above the size of the bucket is never admitted. Tokens are counted
+exactly, so nothing is lost to rounding, but a full bucket loses what
+arrives. With a rate of 1 per second the bucket holds a single token, so each
+call that comes late loses the time since it filled up. A longer window
+avoids that, at the price of a larger burst.
 
 Doorman's own limiter is not a token bucket: it releases callers at even
 steps and has no burst (ratelimiter.go:80-115). D10 says why sonnette

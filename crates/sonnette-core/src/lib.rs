@@ -11,6 +11,7 @@ mod algorithm;
 mod config;
 mod id;
 mod limit;
+mod limiter;
 mod message;
 mod quantity;
 mod store;
@@ -23,6 +24,7 @@ pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare,
 pub use config::{ConfigError, ResourceConfig};
 pub use id::Id;
 pub use limit::Limit;
+pub use limiter::{LocalLimiter, TokenBucket};
 pub use message::{Grant, Release, Request, ResourceRequest, Response};
 pub use quantity::Quantity;
 pub use store::{LeaseStore, MemoryStore, StoredLease};

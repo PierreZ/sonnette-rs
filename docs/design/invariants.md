@@ -119,7 +119,8 @@ after its expiry; what is admitted afterwards comes from the fallback
 For each client and each (tenant, resource), over any interval of its own
 clock, the admitted amount is at most one burst plus the integral of the
 limit over the interval. The limit is the capacity of the lease, or the
-fallback limit. The burst is one second of the current limit by default.
+fallback limit. The burst is one second of the limit by default; when the
+limit changes in the interval, it is the largest of the bursts.
 
 Seen from the world, a clock that runs fast adds at most the factor
 `1 + ρ`.
