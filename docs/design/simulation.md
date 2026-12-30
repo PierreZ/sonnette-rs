@@ -152,6 +152,9 @@ of the mixed shape, on top of these (`ring.rs`):
 - Each process gets a list at a time of its own. Half of the lists travel within the safe time
   of [ring.md](ring.md), some of them as slowly as it allows, with the new owner as the last
   one. The others take up to two leases. So lists overlap, and processes skip some.
+- On some seeds the list after a move brings back the one before it, and the allocators that had
+  lost a resource never hear that it was away. The other one has mostly granted some of it by
+  then: the case of OQ-S71.
 - An allocator that is new may start only when its list reaches it. One that leaves may have
   crashed up to 30 s before, or never hear that it is out and go on.
 
@@ -307,22 +310,21 @@ event. An error names the event and its time.
 `fair` speaks once the faults are over, because I7 needs that no message is lost.
 The others speak during the whole run.
 
-| Judge | Invariant | A planted break that must turn it red |
-|---|---|---|
-| `books` | I1, T2.1 | The allocator skips the bound by what is available |
-| `lease` | I2 | The client does not shorten the lease for clock drift; the client anchors the lease at the arrival of the response |
-| `expiry` | I4 | The client keeps admitting on an expired lease; a pessimistic client admits at the safe capacity |
-| `limit` | I5 | The token bucket never drops tokens above its size |
-| `learning` | I6 | Learning mode grants a share to a client with no `has`; learning mode ends at once |
-| `fair` | I7, I9 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
-| `answer` | I10, I11.1 to I11.4 | A refusal by the machine still charges the tenant |
-| `relief` | I11.5 | The budget is halved once and not again |
-| `owner` | O1, O4 | A client applies an answer of the old owner |
-| `move` | O4, the safe case | A new owner skips learning mode |
-| `books`, `lease` | I1, I2 with stored leases | A storage that says that its leases are complete, and has lost one (`tests/storage.rs`) |
-| `above` | T1, T3, D24 | A node grants for its configured length and not for what is left of its own lease |
-| `shortfall` | T2.4, the end of T4 | A node goes on granting what its lease had before a cut |
-| `replay` | I8 | Covered by `check_determinism`, no planted break |
+| Judge | Invariant |
+|---|---|
+| `books` | I1, T2.1 |
+| `lease` | I2 |
+| `expiry` | I4 |
+| `limit` | I5 |
+| `learning` | I6 |
+| `fair` | I7, I9 |
+| `answer` | I10, I11.1 to I11.4 |
+| `relief` | I11.5 |
+| `owner` | O1, O4, OQ-S71 |
+| `move` | O4, the safe case |
+| `above` | T1, T3, D24 |
+| `shortfall` | T2.4, the end of T4 |
+| `replay` | I8. Covered by `check_determinism` |
 
 The **oracle** computes, at each change of demand, the ideal share of each
 client: max-min fairness with weights over tenants, then over the clients
@@ -374,6 +376,47 @@ that did no harm and the fastest one that did, both as a part of the safe time.
 
 Of a tree it has the largest `held / capacity` for each depth, the largest shortfall of a node
 at each level next to the capacity of the root, and the longest time that one lasted.
+
+## Planted bugs
+
+A judge that never turns red proves nothing. So each one has at least one bug that is put in on
+purpose (`planted.rs`, `Break`), and `tests/campaigns.rs` fails if its judge does not turn
+red within a bound of seeds. The runner draws these seeds too. The first red seed runs again without
+the bug, and must be green.
+
+No bug is in `sonnette-core` or `sonnette`, and neither has a switch for one. A bug is an implementation of a
+trait that breaks its contract, or the process around the library does something wrong. The
+event stream stays honest: it has what each process said and did.
+
+The last column is how many of 60 seeds the judge refused, on 2026-12-30.
+
+| Bug | How | Runs | Judge | Red |
+|---|---|---|---|---|
+| `NoBound` | An algorithm that says that its shares need no bound | Mixed, Calm | `books` | 44 |
+| `NoDriftMargin` | A client configured for clocks with no drift | Mixed, Calm | `lease` | 60 |
+| `CountsFromArrival` | The lease in a response gets longer by the time since the request | Mixed, Calm | `lease` | 60 |
+| `KeepsItsLimit` | A fallback policy that gives the capacity of the lease that expired | Mixed, Network | `expiry` | 58 |
+| `PessimisticIsSafe` | A fallback policy that gives a pessimistic client the safe capacity | Mixed, Network | `expiry` | 47 |
+| `NeverDropsTokens` | A limiter whose bucket has no size | Mixed, Calm | `limit` | 58 |
+| `GrantsWhileLearning` | The allocator hears that a client with nothing has what it wants | Mixed, Calm | `learning` | 60 |
+| `NeverLearns` | An allocator configured without learning mode | Mixed, Calm | `learning` | 60 |
+| `SharePerClient` | The weight of a tenant grows with the number of its clients | Mixed, Calm | `fair` | 28 |
+| `NeverEarly` | A refresh policy that does not see a change of demand | Mixed, Calm | `fair` | 49 |
+| `AsksOnce` | A refresh policy that never asks again after an answer | Mixed, Calm | `fair` | 60 |
+| `EachResourceAlone` | A group algorithm that shares each resource with `FairShare` | Mixed, Calm | `fair` | 29 |
+| `AnswersBeforeTheSave` | The process sends its answers, and saves after that | Mixed, Restarts | `books` | 22 |
+| `ForgetsAFailedSave` | The storage never writes what was in a save that failed | Mixed, Restarts | `books` | 33 |
+| `LosesALease` | A complete load without its largest lease | Mixed, Restarts | `books`, `lease` | 55, 36 |
+| `ChargesARefusal` | Work that the machine refuses is taken from the quotas | Mixed, Calm | `answer` | 36 |
+| `HalvesOnce` | A machine that limits hears of no other usage at its limit | Mixed, Calm | `relief` | 39 |
+| `UsesAListLate` | A client uses a new list after its next answer | Ring, Calm | `owner` | 43 |
+| `NewOwnerNeverLearns` | A new owner takes over with books that it calls complete | Ring, Calm | `move` | 6 |
+| `IgnoresAMissedList` | `Ring::moves` gets the old list under the number just before the new one | Ring, Calm | `owner` | 22 |
+| `OutlivesItsLease` | A node grants for the configured length | Tree, Calm | `above` | 60 |
+| `KeepsItsCapacity` | A node keeps its capacity when its parent gives it less | Tree, Calm | `shortfall` | 52 |
+
+Two of them need a run whose allocators have a storage or have none, so the plan has that one.
+`move` speaks only about calm moves with a fast list, so its bug takes the most seeds.
 
 ## Moves that a campaign must reach
 

@@ -11,6 +11,7 @@ use crate::event::Event;
 use crate::judge::Measures;
 use crate::level::Level;
 use crate::moves::reached;
+use crate::planted::Break;
 use crate::workload::{Driver, Plan, Shape};
 
 /// How many clients a seed may run.
@@ -89,15 +90,34 @@ pub fn replay(shape: Shape, level: Level, seed: u64, more: &'static [Judge]) -> 
     })
 }
 
-/// As [`campaign`], with a storage that loses a lease: a judge must turn it red.
+/// Runs `seeds` new seeds with a bug, which its judges must catch.
 #[must_use]
-pub fn campaign_with_broken_storage(shape: Shape, level: Level, seeds: usize) -> Report {
+pub fn campaign_with(planted: Break, seeds: usize) -> Report {
+    broken(planted, true, |builder| builder.set_iterations(seeds))
+}
+
+/// Runs only `seed` of [`campaign_with`], without the bug if not `is_there`.
+#[must_use]
+pub fn replay_with(planted: Break, is_there: bool, seed: u64) -> Report {
+    broken(planted, is_there, |builder| {
+        builder.set_debug_seeds(vec![seed]).set_iterations(1)
+    })
+}
+
+fn broken(
+    planted: Break,
+    is_there: bool,
+    seeds: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
+) -> Report {
+    let (shape, level) = planted.campaign();
     let findings = Findings::default();
     let each = findings.clone();
-    let driver = move || Driver::new(shape, level, &[], &each).with_broken_storage();
-    let builder = level.processes(shape);
-    let builder = builder.workload_factory(move || Box::new(driver()) as _);
-    run(builder.set_iterations(seeds), &findings)
+    let driver = move || Driver::new(shape, level, &[], &each).with_break(planted, is_there);
+    let workload = move || Box::new(driver()) as _;
+    run(
+        seeds(level.processes(shape).workload_factory(workload)),
+        &findings,
+    )
 }
 
 fn driven(

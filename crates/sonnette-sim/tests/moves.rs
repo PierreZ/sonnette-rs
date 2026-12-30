@@ -95,6 +95,7 @@ fn check(events: &[What], expected: &[&str]) {
         faults: Duration::ZERO,
         ring: None,
         storage: None,
+        planted: None,
         tree: None,
     };
     let start = [What::AllocatorBooted { allocator: 0 }, CONFIGURED, CLIENT];

@@ -8,12 +8,14 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{RandomProvider, SimRandomProvider, SimTimeProvider, TimeProvider};
 use sonnette::{LeaseChange, LeaseStorage, Loaded, MemoryStorage, NanosDuration, Owned, Saved};
 
 use crate::event::{AllocatorId, ClientId, Registry, ResourceId, SaveOutcome, TenantId, What};
+use crate::planted::Break;
 
 /// What the storage holds. A clone is the same one.
 pub(crate) type Records = MemoryStorage<ClientId, TenantId, ResourceId>;
@@ -37,9 +39,6 @@ pub struct StoragePlan {
     /// Every call that starts in one of these times fails. From the start of
     /// the run.
     pub outages: Vec<Range<NanosDuration>>,
-    /// A bug that is put in on purpose: a load that is complete has lost its
-    /// largest lease. No seed draws it.
-    pub loses_a_lease: bool,
 }
 
 impl StoragePlan {
@@ -50,7 +49,6 @@ impl StoragePlan {
             failing: 0,
             slow: 0,
             outages: Vec::new(),
-            loses_a_lease: false,
         }
     }
 
@@ -91,7 +89,13 @@ pub(crate) struct Storage {
     pub(crate) registry: Registry,
     pub(crate) time: SimTimeProvider,
     pub(crate) random: SimRandomProvider,
+    pub(crate) planted: Option<Break>,
+    /// The changes that no save writes any more, because of
+    /// [`Break::ForgetsAFailedSave`].
+    pub(crate) forgotten: Arc<Mutex<Vec<Change>>>,
 }
+
+type Change = LeaseChange<ClientId, TenantId, ResourceId>;
 
 /// What happens to one call.
 struct Fate {
@@ -122,20 +126,26 @@ impl Storage {
         self.time.sleep(time).await.map_err(|_| Failed)
     }
 
+    fn forgotten(&self) -> MutexGuard<'_, Vec<Change>> {
+        self.forgotten
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn save_ended(&self, outcome: SaveOutcome) {
         let allocator = self.allocator;
         let ended = What::SaveEnded { allocator, outcome };
         self.registry.record(ended);
     }
 
-    /// The bug of [`StoragePlan::loses_a_lease`].
+    /// The bug of [`Break::LosesALease`].
     fn lose(&self, loaded: &mut Loaded<ClientId, TenantId, ResourceId>) {
         if let Loaded::Leases {
             leases,
             complete: true,
             ..
         } = loaded
-            && self.plan.loses_a_lease
+            && self.planted == Some(Break::LosesALease)
         {
             let largest = (0..leases.len()).max_by_key(|place| leases[*place].1.has);
             largest.map(|place| leases.remove(place));
@@ -178,7 +188,7 @@ impl LeaseStorage<ClientId, TenantId, ResourceId> for Storage {
     async fn save(
         &self,
         owned: &[Owned<ResourceId>],
-        changes: &[LeaseChange<ClientId, TenantId, ResourceId>],
+        changes: &[Change],
     ) -> Result<Saved<ResourceId>, Failed> {
         let allocator = self.allocator;
         self.registry.record(What::SaveStarted { allocator });
@@ -187,13 +197,20 @@ impl LeaseStorage<ClientId, TenantId, ResourceId> for Storage {
         let mut saved = Saved::Done;
         if !fate.fails || fate.is_written {
             let records = self.registry.records();
-            let Ok(written) = records.save(owned, changes).await;
+            // Empty without the bug.
+            let forgotten = self.forgotten().clone();
+            let changes = changes.iter().filter(|it| !forgotten.contains(it));
+            let changes: Vec<_> = changes.cloned().collect();
+            let Ok(written) = records.save(owned, &changes).await;
             saved = written;
         }
         self.wait(fate.waits[1]).await?;
         if fate.fails {
             // The allocator cannot know which one it is.
             let is_written = fate.is_written && saved == Saved::Done;
+            if !is_written && self.planted == Some(Break::ForgetsAFailedSave) {
+                self.forgotten().extend_from_slice(changes);
+            }
             self.save_ended(SaveOutcome::Failed { is_written });
             return Err(Failed);
         }

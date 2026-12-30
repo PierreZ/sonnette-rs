@@ -11,6 +11,7 @@
 //! - `node`: the process of a node of a tree, an allocator with a parent.
 //! - [`tree`]: the tree of allocators, and Doorman's own scenario.
 //! - [`ring`]: the lists of allocators, and when each process gets them.
+//! - [`planted`]: the bugs that are put in on purpose, which a judge must catch.
 //! - `quotas`: the client of one allocator, or that of a ring.
 //! - [`oracle`]: the ideal shares, by rules written a second time.
 //! - [`judge`]: the rules that a run must keep, one judge per invariant.
@@ -29,6 +30,7 @@ mod machine;
 pub mod moves;
 mod node;
 pub mod oracle;
+pub mod planted;
 mod quotas;
 pub mod ring;
 pub mod script;

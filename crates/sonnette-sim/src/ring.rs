@@ -73,9 +73,14 @@ impl RingPlan {
 
     /// The same list for the library.
     pub(crate) fn ring(&self, version: u64) -> Ring<AllocatorId> {
+        self.ring_as(version, version)
+    }
+
+    /// The list of a version, under the number of another one.
+    pub(crate) fn ring_as(&self, version: u64, number: u64) -> Ring<AllocatorId> {
         let allocators = self.list(version).allocators.iter();
         let weight = |weight: &u16| NonZeroU16::new(*weight).expect("above zero");
-        Ring::new(version, allocators.map(|(it, one)| (*it, weight(one))))
+        Ring::new(number, allocators.map(|(it, one)| (*it, weight(one))))
     }
 
     /// `resource` with its key. One that nobody uses has a key of its own.
@@ -132,19 +137,31 @@ pub(crate) fn draw(plan: &mut Plan, allocators: AllocatorId, random: &impl Rando
     let calm = slowest((3 * lease).max(RETRY)) + 2 * SECOND;
     let mut now = 0;
     let mut steps = Vec::new();
-    for _ in 0..random.random_range(1..4) {
+    let mut left = random.random_range(1..4);
+    while left > 0 {
+        left -= 1;
         now += if random.random_bool(0.35) {
             random.random_range(0..lease)
         } else {
             calm + random.random_range(0..lease / 2)
         };
-        let (list, slowest) = draw.next(plan, now, lease);
+        let before = draw.plan.lists.len();
+        let (list, slowest) = draw.next(plan, now, lease, None);
         draw.plan.lists.push(list);
-        steps.push(Step {
-            at: NanosDuration(now),
-            done: None,
-            changes: vec![Change::List],
-        });
+        // Sometimes what has moved comes back, and its owner never heard that it was
+        // away: the case of OQ-S71.
+        if left > 0 && random.random_bool(0.5) {
+            draw.nobody_tells_the_old_owners(plan);
+            steps.push(publish(now));
+            // Long enough for the other one to have learned and granted, on most.
+            now += slowest + random.random_range(lease / 2..2 * lease);
+            let first = draw.plan.lists[before - 1].allocators.clone();
+            let (list, _) = draw.next(plan, now, lease, Some(first));
+            draw.plan.lists.push(list);
+            steps.push(publish(now));
+            break;
+        }
+        steps.push(publish(now));
         // The next one often comes before everybody has this one.
         if random.random_bool(0.7) {
             now += slowest;
@@ -153,6 +170,14 @@ pub(crate) fn draw(plan: &mut Plan, allocators: AllocatorId, random: &impl Rando
     plan.script.extend(steps);
     plan.script.sort_by_key(|step| step.at);
     plan.ring = Some(draw.plan);
+}
+
+fn publish(now: u64) -> Step {
+    Step {
+        at: NanosDuration(now),
+        done: None,
+        changes: vec![Change::List],
+    }
 }
 
 struct Draw<'a, R> {
@@ -212,9 +237,33 @@ impl<R: RandomProvider> Draw<'_, R> {
         after
     }
 
+    /// The last list does not reach the allocators that lose a resource by it. They
+    /// run on.
+    fn nobody_tells_the_old_owners(&mut self, plan: &Plan) {
+        let last = self.plan.lists.len() - 1;
+        let [before, after] = &mut self.plan.lists[last - 1..] else {
+            unreachable!("two lists");
+        };
+        for resource in plan.resources.keys() {
+            let old = before.owners[resource];
+            if after.owners[resource] != old {
+                after.reach.remove(&Member::Allocator(old));
+                self.plan.off.retain(|off| {
+                    off.allocator != old || off.until.is_some() || off.from == NanosDuration(0)
+                });
+            }
+        }
+    }
+
     /// The list that comes after the last one, at `now`, and the longest time
-    /// that it takes to a process.
-    fn next(&mut self, plan: &Plan, now: u64, lease: u64) -> (PlannedList, u64) {
+    /// that it takes to a process. With these `allocators`, or some that it draws.
+    fn next(
+        &mut self,
+        plan: &Plan,
+        now: u64,
+        lease: u64,
+        allocators: Option<BTreeMap<AllocatorId, u16>>,
+    ) -> (PlannedList, u64) {
         let version = self.plan.lists.len() as u64 + 1;
         let before = self.plan.list(version - 1).clone();
         // Mostly one that moves something, or there is little to see.
@@ -224,9 +273,13 @@ impl<R: RandomProvider> Draw<'_, R> {
         };
         let change = |what| self.list(self.change(&before.allocators, what), BTreeMap::new());
         let mut what = self.random.random_range(0..12);
-        let mut list = change(what);
+        let is_drawn = allocators.is_none();
+        let mut list = match allocators {
+            Some(allocators) => self.list(allocators, BTreeMap::new()),
+            None => change(what),
+        };
         for attempt in 0..16 {
-            if is_moving(&list) {
+            if !is_drawn || is_moving(&list) {
                 break;
             }
             // The kind of change that was drawn first has the most chances.

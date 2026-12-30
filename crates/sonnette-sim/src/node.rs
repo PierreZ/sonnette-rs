@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use moonpool_sim::{DatagramProvider, DatagramSocket, SimContext, SimulationResult, TimeProvider};
 use sonnette::core::Node;
-use sonnette::{Drf, Nanos, NodeConfig, Release, Request, Response};
+use sonnette::{Drf, Nanos, NanosDuration, NodeConfig, Release, Request, Response};
 
 use crate::allocator::{End, TICK};
 use crate::client::{SHORTEST, addresses_of_allocators};
 use crate::event::{
     AllocatorId, ClientId, Key, LastWord, Registry, ResourceId, TenantId, What, nanos,
 };
+use crate::planted::Break;
 use crate::tree::{TreePlan, as_client};
 use crate::wire::{LARGEST, Message};
 use crate::workload::Plan;
@@ -92,11 +93,14 @@ struct Server {
     node: Node<ClientId, TenantId, ResourceId, u64, Nanos>,
     /// What the books have for each child, and the end of it: a second copy.
     leases: BTreeMap<Key, (u64, Nanos)>,
+    /// How long a lease lasts, as configured.
+    lengths: BTreeMap<ResourceId, NanosDuration>,
     /// The end of each lease from the parent.
     own: BTreeMap<Key, Nanos>,
     /// The request that waits for an answer, and until when.
     waiting: Option<(u64, u64)>,
     parent: AllocatorId,
+    planted: Option<Break>,
     registry: Registry,
 }
 
@@ -120,13 +124,17 @@ impl Server {
             });
             node.set_resource(now, resource, config);
         }
+        let lengths = plan.resources.iter();
+        let lengths = lengths.map(|(it, planned)| (*it, planned.lease_length));
         let mut server = Self {
             id,
             node,
             leases: BTreeMap::new(),
             own: BTreeMap::new(),
+            lengths: lengths.collect(),
             waiting: None,
             parent: tree.parents[&id],
+            planted: plan.planted,
             registry,
         };
         server.start(now);
@@ -189,7 +197,12 @@ impl Server {
         request: &Request<ClientId, TenantId, ResourceId>,
     ) -> Response<TenantId, ResourceId> {
         self.start(now);
-        let response = self.node.on_request(now, request);
+        let mut response = self.node.on_request(now, request);
+        if self.planted == Some(Break::OutlivesItsLease) {
+            for grant in &mut response.grants {
+                grant.lease_length = self.lengths[&grant.resource];
+            }
+        }
         let allocator = self.id;
         let mut grants = response.grants.iter().peekable();
         for entry in &request.resources {
@@ -265,7 +278,14 @@ impl Server {
         self.start(now);
         let (client, seq) = (as_client(self.id), response.seq);
         self.registry.record(What::ResponseArrived { client, seq });
-        self.node.on_response(now, response);
+        let keeps = self.planted == Some(Break::KeepsItsCapacity);
+        let mut taken = response.clone();
+        for grant in taken.grants.iter_mut().filter(|_| keeps) {
+            let books = self.node.allocator();
+            let before = books.parent_lease(now, &grant.tenant, &grant.resource);
+            grant.capacity = before.map_or(0, |it| it.capacity).max(grant.capacity);
+        }
+        self.node.on_response(now, &taken);
         // The same rule as in the node: the answer to the last request, in time.
         let counts = |it: &mut (u64, u64)| it.0 == seq && now.0 < it.1;
         if self.waiting.take_if(counts).is_none() {
@@ -285,7 +305,12 @@ impl Server {
             self.registry.record(What::ResponseApplied {
                 key,
                 seq,
-                capacity: lease.capacity,
+                // What the parent gave, also if the node keeps more.
+                capacity: if keeps {
+                    grant.capacity
+                } else {
+                    lease.capacity
+                },
                 expires_in: lease.expiry.0 - now.0,
             });
         }

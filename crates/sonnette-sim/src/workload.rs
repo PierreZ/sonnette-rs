@@ -28,6 +28,7 @@ use crate::judge::{self, Measures, RETRY, slowest};
 use crate::level::{AFTERMATH, Level};
 use crate::machine;
 use crate::oracle::Rule;
+use crate::planted::{Break, Needs};
 use crate::ring::{self, RingPlan};
 use crate::script::{self, Step};
 use crate::storage::StoragePlan;
@@ -234,6 +235,8 @@ pub struct Plan {
     pub storage: Option<StoragePlan>,
     /// The tree of allocators, if there is one. Then allocator 0 is its root.
     pub tree: Option<TreePlan>,
+    /// The bug that is put in on purpose. No seed draws one.
+    pub planted: Option<Break>,
 }
 
 /// The configuration of a resource.
@@ -309,6 +312,7 @@ impl Plan {
         level: Level,
         allocators: AllocatorId,
         clients: ClientId,
+        needs: Needs,
         random: &impl RandomProvider,
     ) -> Self {
         if let Shape::Doorman { mishaps } = shape {
@@ -382,8 +386,14 @@ impl Plan {
             ring: None,
             storage: None,
             tree,
+            planted: None,
         };
-        if plan.tree.is_none() && random.random_bool(STORED) {
+        let is_stored = match needs {
+            Needs::Storage => true,
+            Needs::Memory => false,
+            Needs::Nothing => random.random_bool(STORED),
+        };
+        if plan.tree.is_none() && is_stored {
             let leases = plan.resources.values().map(|it| it.lease_length.0);
             let lease = leases.max().unwrap_or(0);
             // It fails with the processes.
@@ -473,7 +483,8 @@ pub struct Driver {
     level: Level,
     judges: &'static [Judge],
     findings: Findings,
-    is_broken: bool,
+    planted: Option<Break>,
+    needs: Needs,
 }
 
 impl Driver {
@@ -488,15 +499,17 @@ impl Driver {
             level,
             judges,
             findings,
-            is_broken: false,
+            planted: None,
+            needs: Needs::Nothing,
         }
     }
 
-    /// Every seed has a storage, with a bug that a judge must catch
-    /// ([`StoragePlan::loses_a_lease`]).
+    /// The runs are those in which `planted` shows, with the bug or, if not
+    /// `is_there`, the same ones without it.
     #[must_use]
-    pub fn with_broken_storage(mut self) -> Self {
-        self.is_broken = true;
+    pub fn with_break(mut self, planted: Break, is_there: bool) -> Self {
+        self.needs = planted.needs();
+        self.planted = is_there.then_some(planted);
         self
     }
 }
@@ -515,12 +528,10 @@ impl Workload for Driver {
             self.level,
             allocators as AllocatorId,
             clients as ClientId,
+            self.needs,
             ctx.random(),
         );
-        if self.is_broken {
-            let storage = plan.storage.get_or_insert_with(StoragePlan::sound);
-            storage.loses_a_lease = true;
-        }
+        plan.planted = self.planted;
         let kind = RESOURCES[plan.resources.len() - 1];
         let all = plan.resources.keys().copied().collect();
         let group = plan.group();

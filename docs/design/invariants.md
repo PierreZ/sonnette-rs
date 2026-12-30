@@ -404,7 +404,9 @@ books of each allocator apart.
 
 **O1. Only the owner grants.** At the moment of a grant, the allocator is the owner of the
 resource by the list that it has then. Each request goes to the owner by the list that
-the client has then. The version of the list of a process never goes down.
+the client has then. The version of the list of a process never goes down. An allocator that
+missed a list grants nothing from the books that it had before, for what it owns by both lists: it
+starts the resource again first (OQ-S71).
 
 **O2. The lists decide alone.** Two processes with the same list have the same owner for every
 resource. All resources with one ring key have the same owner. The tests of `Ring` check it.

@@ -152,6 +152,7 @@ impl History {
             faults: Duration::ZERO,
             ring: None,
             storage: None,
+            planted: None,
             tree: None,
         };
         let judge = judge::ALL.iter().find(|judge| judge.name == name);

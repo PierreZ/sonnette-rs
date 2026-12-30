@@ -225,6 +225,7 @@ impl History {
             faults: Duration::ZERO,
             ring: None,
             storage: None,
+            planted: None,
             tree: Some(TreePlan {
                 parents: BTreeMap::from([(1, 0)]),
                 servers: BTreeMap::from([(0, 1), (1, 1)]),

@@ -169,6 +169,7 @@ impl History {
             faults: Duration::ZERO,
             ring: None,
             storage: None,
+            planted: None,
             tree: None,
         }
     }
