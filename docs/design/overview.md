@@ -65,7 +65,7 @@ sources and Pierre approved it: OQ-P4, and
 | Crate | Published | Content |
 |---|---|---|
 | `sonnette-core` | yes | The sans-IO core: state machines, traits, default implementations. No async, no clock, no network, no storage, no randomness |
-| `sonnette` | yes | The library that a program depends on. In v0.1 it re-exports the core with ready-made defaults, has the examples (OQ-P1), and has the allocator with stored leases |
+| `sonnette` | yes | The library that a program depends on. It re-exports the core with ready-made defaults (OQ-P1), and has the examples and the allocator with stored leases |
 | `sonnette-sim` | no | The simulation of the whole library under moonpool |
 
 [api.md](api.md) has the types and the traits. Both published crates share
@@ -114,5 +114,6 @@ one version (OQ-P2).
 | Guessing `wants` from the observed load (adaptive_ratelimiter.go) | OQ-S10 |
 | Guards based on latency (Dynamo §6.5, Bouncer) | [api.md](api.md), "Later work" |
 | Measuring the usage of a machine, and moving work away from it | [machine-limit.md](machine-limit.md): the program does both |
+| Stored leases in a node of a tree | [tree.md](tree.md), "Restarts": `Node` and `RingNode` keep theirs in memory, and learn again after a restart |
 | Priorities (design.md:279) | No Doorman algorithm uses them. Weights cover the need |
 | Matching resource names with globs (design.md:198) | D9 |

@@ -5,8 +5,14 @@ This product ports ideas and algorithms from Doorman
 (https://github.com/youtube/doorman), Copyright 2016 Google Inc.,
 licensed under the Apache License, Version 2.0. The ported files are:
 
+  proto/doorman/doorman.proto
   go/server/doorman/algorithm.go
+  go/server/doorman/algorithm_test.go
   go/server/doorman/store.go
   go/server/doorman/resource.go
   go/server/doorman/server.go
   go/client/doorman/client.go
+  go/connection/connection.go
+  go/timeutil/timeutil.go
+  simulation/algorithm.py
+  simulation/server_state_wrapper.py

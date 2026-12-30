@@ -16,9 +16,13 @@ pub trait Duration: Copy + Ord + Debug {
     const ZERO: Self;
 
     /// The length in nanoseconds.
+    ///
+    /// Source: `docs/design/deviations.md`, D15.
     fn as_nanos(self) -> u128;
 
     /// The longest representable length that is at most `nanos` nanoseconds.
+    ///
+    /// Source: `docs/design/deviations.md`, D15.
     fn from_nanos(nanos: u128) -> Self;
 
     /// `self × num / den`, rounded down. Saturates; `den` must not be zero.
@@ -45,10 +49,14 @@ pub trait Timestamp: Copy + Ord + Debug {
     type Duration: Duration;
 
     /// The point `duration` later, or the last representable point.
+    ///
+    /// Source: `docs/design/deviations.md`, D1; Doorman store.go:161 (the expiry of a lease).
     #[must_use]
     fn saturating_add(self, duration: Self::Duration) -> Self;
 
     /// The time since `earlier`, or zero if `earlier` is later than `self`.
+    ///
+    /// Source: `docs/design/deviations.md`, D1; `docs/design/open-questions.md`, OQ-S12.
     #[must_use]
     fn saturating_duration_since(self, earlier: Self) -> Self::Duration;
 }

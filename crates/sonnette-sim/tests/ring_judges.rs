@@ -308,6 +308,26 @@ fn a_list_that_is_fast_enough_puts_nothing_out_twice() {
     assert!(measures.fastest_unsafe.is_some_and(|it| it > 1_000));
 }
 
+/// The capacity goes down while nobody owns the resource. The new owner is the first
+/// one to say so, and what is out is from before.
+#[test]
+fn a_move_with_a_new_capacity_is_not_judged() {
+    let mut history = History::new(SOON);
+    for event in &mut history.events {
+        if let What::ResourceConfigured {
+            allocator: 1,
+            capacity,
+            ..
+        } = &mut event.what
+        {
+            *capacity = 40;
+        }
+    }
+    assert_eq!(history.ask_judge("move"), Ok(()));
+    assert!(!history.reaches(moves::SAFE));
+    assert!(!history.reaches(moves::TWICE));
+}
+
 /// A client that did not hear that it was lowered gets the old capacity back
 /// from the new owner. That is a shrink window, and not a second grant.
 #[test]

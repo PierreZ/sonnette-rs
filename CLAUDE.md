@@ -6,9 +6,10 @@
 - **Deterministic**: the same inputs give the same outputs. No `HashMap` or
   `HashSet` (clippy refuses them). No `f64` in the algorithms or in a public
   type.
-- **The sources are the specification**: Doorman, the DynamoDB paper, the DRF
-  paper. Do not invent a mechanism. The doc comment of every public item
-  cites the source it implements or an entry of `docs/design/deviations.md`.
+- **The sources are the specification**: Doorman, the DynamoDB paper, Dynamo, the
+  DRF paper. Do not invent a mechanism. The doc comment of every public item has a
+  line `Source:` with what it implements or an entry of
+  `docs/design/deviations.md`: `scripts/check-sources.sh` prints those that have none.
 - A departure from a source goes to `docs/design/deviations.md`. A gap in the
   sources goes to `docs/design/open-questions.md`, with the decision taken.
   Change the design file in the same pull request as the code.
@@ -24,7 +25,7 @@
 Checks before a push: `cargo fmt --all --check`, `cargo clippy --workspace
 --all-targets --all-features -- -D warnings`, `cargo test --workspace
 --all-features`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
---all-features`.
+--all-features`, `scripts/check-sources.sh`.
 
 ## Working on an issue
 
@@ -41,8 +42,8 @@ Checks before a push: `cargo fmt --all --check`, `cargo clippy --workspace
 - Two issues can be in progress at once. When `main` moves, merge it into the
   branch; do not rebase or force-push. Conflicts are expected in the `mod` and
   `pub use` lists of `lib.rs` and `testing/mod.rs`: keep both sides, sorted.
-- `docs/design/api.md` is a proposal until the code exists. When the code
-  settles a signature, change `api.md` in the same pull request.
+- `docs/design/api.md` has the real signatures. Change it in the same pull request
+  as the code.
 - Take a dependency version in the root `Cargo.toml`
   (`[workspace.dependencies]`) and commit `Cargo.lock`.
 - Property tests use `proptest`. Each trait has a conformance suite in

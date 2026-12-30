@@ -442,7 +442,8 @@ the time that the definition of "settled" names. The simulation reports the long
 two owners that clients ask, and the largest `H(t) / C(t)` (OQ-P5).
 
 The judge `move` looks at a list when nothing else happened to the resource for three leases:
-no crash, no new capacity, no false claim. It takes the time from the first process with the
+no crash, no new capacity, no false claim. A capacity that
+changes while the resource has no owner counts too: the new owner is the first one to say it. It takes the time from the first process with the
 list to the last client, or to the new owner if that one is later. The old owner does not
 count: without clients it does no harm. What is out is, for each client, the smaller one of
 what it holds and what the last allocator that decided gave it. Learning mode does not

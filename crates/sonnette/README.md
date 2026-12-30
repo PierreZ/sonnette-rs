@@ -290,6 +290,8 @@ instead, with [a ring](#many-resources-many-allocators). The two go together: wh
 - A tenant gets the same share as from one allocator, but the split between its
   machines can differ when some of them want little. The root knows the sum and the
   number of the machines behind a leaf, not what each one wants.
+- A `Node` keeps its leases in memory only. The root can be a `StoredAllocator`, but a
+  node that restarts learns its leases again from its clients.
 
 **How to choose the times.** Start with the refresh intervals, from the bottom. A
 client waits at least 5 s by default, so 5 s is a good interval for the lowest
@@ -428,7 +430,7 @@ in [ring.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/ring.m
   get a report for your balancer.
 - **No guess of the demand.** You say what a client wants, with `set_wants`.
 - **No database.** The allocator keeps its state in memory. To save it, you
-  implement a storage: see below.
+  implement a storage: see [Leases that survive a restart](#leases-that-survive-a-restart).
 
 ## Features
 

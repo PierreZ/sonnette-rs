@@ -1,9 +1,9 @@
 # The crates and their API
 
-This file gives the shape of the public API: the types, the traits and why
-each trait exists. Names and signatures are a proposal that an
-implementation issue may adjust; the content of each type and the list of
-traits are the design.
+This file gives the public API: the types, the traits and why each trait
+exists. The names and signatures are those of the code, without most of the bounds,
+and an `impl` is written without its parameters. The documentation of the crates has
+the details.
 
 ## Crates
 
@@ -35,7 +35,9 @@ pub type Allocator<C, T, R, W = EqualWeights> = …;
 pub type Client<C, T, R, F = SafeCapacity> = …;
 pub type ClientConfig<F = SafeCapacity> = …;
 pub type ResourceConfig = …;
-// Also ResourceStatus, Lease, Request, ResourceRequest, Response, Grant.
+// Also RingClient, Node, RingNode, NodeConfig, Machine, MachineReport, ResourceStatus,
+// Lease, ParentLease, Request, ResourceRequest, Response, Grant, LeaseChange,
+// SavedLease, SavedResource.
 ```
 
 The fallback mode is a parameter, not one alias per mode:
@@ -59,8 +61,8 @@ The core never names a concrete identifier, time or quantity.
 | `Timestamp` and its `Duration` | the trait below | `Nanos` and `NanosDuration`: `u64` nanoseconds since an origin that the caller chooses. `core::time::Duration` implements both traits too |
 | `Quantity` | the trait below | `u64` |
 
-To keep signatures short, the implementation may gather the five types in
-one trait with associated types (`trait Types { type Client; … }`).
+The bound of an identifier has a name, the trait `Id`, which every such type has by
+itself. One that is on a ring is a `RingKey` too.
 
 ## Traits
 
@@ -88,6 +90,7 @@ pub trait Duration: Copy + Ord + Debug {
     const ZERO: Self;
     fn as_nanos(self) -> u128;
     fn from_nanos(nanos: u128) -> Self; // saturates
+    // Provided: mul_ratio(num, den) (rounded down).
 }
 pub trait Timestamp: Copy + Ord + Debug {
     type Duration: Duration;
@@ -241,8 +244,8 @@ pub trait RefreshPolicy<I: Timestamp> {
 
 The client builds the state while no request waits for an answer.
 `DemandChange::between(before, now)` is the ratio of two `wants`, the same up
-and down; it is ordered, and a client with several resources passes the
-largest. The type of the quantity does not reach the trait.
+and down, and `reaches(percent)` compares it with a threshold. It is ordered, and a
+client with several resources passes the largest. The type of the quantity does not reach the trait.
 
 `DoormanRefresh<D>`, the default, is the table of
 [lease-protocol.md](lease-protocol.md), "When the client asks". Its
@@ -339,7 +342,7 @@ pub enum LeaseChange<C, T, R, Q, D> {
     Set { resource: R, lease: SavedLease<C, T, Q, D> },
     Gone { resource: R, tenant: T, client: C },
     Cleared { resource: R }, Learning { resource: R }, Learned { resource: R },
-}
+} // and resource(): the one that it is about
 
 /// The sums are in units (`Quantity::to_units`), so they are exact. Expired leases do not count.
 pub struct ResourceStatus<Q> { pub sum_has: u128, pub sum_wants: u128, pub leases: usize,
