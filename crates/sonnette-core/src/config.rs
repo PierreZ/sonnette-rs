@@ -104,6 +104,28 @@ impl<Q: Quantity, D: Duration> ResourceConfig<Q, D> {
         self
     }
 
+    /// The configuration of an allocator `level` steps below the root of a tree,
+    /// from that of the root: the same, with the refresh interval halved `level`
+    /// times, but never to zero.
+    ///
+    /// The lower levels are then quicker than the ones above, and a change crosses
+    /// the whole tree in less than twice the interval of the root. Clients wait 5 s
+    /// at least by default ([`DoormanRefresh`](crate::DoormanRefresh)), so an
+    /// interval below that makes nothing faster.
+    ///
+    /// Source: Doorman design.md:623; `docs/design/tree.md`, "When a node asks".
+    #[must_use]
+    pub fn at_level(mut self, level: u32) -> Self {
+        for _ in 0..level {
+            let half = self.refresh_interval.mul_ratio(1, 2);
+            if half <= D::ZERO {
+                break;
+            }
+            self.refresh_interval = half;
+        }
+        self
+    }
+
     /// Whether the capacity is a lease from an allocator above.
     ///
     /// Source: Doorman resource.go:62-70; `docs/design/tree.md`.
@@ -240,6 +262,15 @@ mod tests {
             weight: NonZeroU64::MIN,
         };
         assert_eq!(config.algorithm().share(100, &[claim], 0), 100);
+    }
+
+    #[test]
+    fn the_refresh_interval_halves_at_each_level_and_never_ends() {
+        let at = |level| config(60, 20).unwrap().at_level(level);
+        assert_eq!(at(0).refresh_interval(), NanosDuration(20));
+        assert_eq!(at(2).refresh_interval(), NanosDuration(5));
+        assert_eq!(at(2).lease_length(), NanosDuration(60));
+        assert_eq!(at(u32::MAX).refresh_interval(), NanosDuration(1));
     }
 
     #[test]

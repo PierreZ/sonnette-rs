@@ -438,14 +438,12 @@ It is a mark on the configuration, and not another type of allocator, because
 everything else is the same: the books, learning mode, the groups, the stored leases.
 `for_each_lease` gives what a node sums up for its own request.
 
-### A node (planned: #78)
-
-The shape, to be settled by the code:
+### A node
 
 ```rust
 impl ResourceConfig<Q, D> {
     /// The configuration of a node `level` steps below the root: the same, with
-    /// the refresh interval halved `level` times.
+    /// the refresh interval halved `level` times, but never to zero.
     pub fn at_level(self, level: u32) -> Self;
 }
 
@@ -456,15 +454,26 @@ impl Node {
     /// `id` is the identifier of the node at its parent.
     pub fn new(now: I, id: C, config: NodeConfig<D, P>) -> Self;
     // Below, as `Allocator`: set_resource, remove_resource, set_group,
-    // remove_group, on_request, on_release, on_tick, status, for_each_lease.
+    // remove_group, on_request, on_release, on_tick.
     // Above, as `Client`: poll, next_poll, on_response, on_send_failed.
+    /// To read the status, the leases below, and the leases from the parent.
+    pub fn allocator(&self) -> &Allocator<C, T, R, Q, I>;
+}
+
+impl Default for NodeConfig { … } // as `ClientConfig`
+impl NodeConfig<D, P> {
+    // As `ClientConfig`: with_refresh, with_request_timeout,
+    // with_max_clock_drift, with_first_seq.
 }
 ```
 
 A node has no `Weights`: only the root splits between tenants. `NodeConfig` has
 the refresh policy, the request timeout, the drift bound and the first `seq`, as
 `ClientConfig`, and no fallback and no limiter. A node of the middle is a client
-of the same type `C` as a machine, because an allocator can serve both.
+of the same type `C` as a machine, because an allocator can serve both. `set_resource`
+marks the configuration `with_capacity_from_parent`, so the configuration of the root
+with `at_level` is all that a program writes. A node and a client share their code for
+the requests: `poll`, `next_poll` and the rules for an answer that counts are the same.
 
 ## A ring
 

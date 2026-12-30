@@ -79,6 +79,20 @@ pub type Lease = core::Lease<u64, Nanos>;
 /// Source: Doorman resource.go:62-70; `docs/design/tree.md`.
 pub type ParentLease = core::ParentLease<u64, Nanos>;
 
+/// An [`Allocator`] whose capacity is a lease from another one, which it asks for by
+/// itself.
+///
+/// The parameters are the identifiers of clients and nodes (`C`), tenants (`T`) and
+/// resources (`R`). [`core::Node`] is the generic type.
+///
+/// Source: Doorman design.md:96-108, 418-426; `docs/design/tree.md`.
+pub type Node<C, T, R> = core::Node<C, T, R, u64, Nanos>;
+
+/// How a [`Node`] asks the allocator above it.
+///
+/// Source: Doorman client.go:103-126; `docs/design/tree.md`, "When a node asks".
+pub type NodeConfig = core::NodeConfig<NanosDuration, DoormanRefresh<NanosDuration>>;
+
 /// Refuses work when the machine that does it is full, and tells when some of
 /// the work should move.
 ///

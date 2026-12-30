@@ -3,9 +3,11 @@
 mod config;
 mod entry;
 mod inner;
+mod node;
 mod ring;
 
 pub use config::ClientConfig;
+pub use node::{Node, NodeConfig};
 pub use ring::RingClient;
 
 use crate::{
@@ -177,7 +179,7 @@ where
     /// Source: Doorman client.go:351-395; design.md:382;
     /// `docs/design/deviations.md`, D3 and D4.
     pub fn on_response(&mut self, now: I, response: &Response<T, R, Q, I::Duration>) {
-        self.inner.on_response(now, response);
+        self.inner.on_response(now, response, |_, _| {});
     }
 
     /// Tells the client that the request `seq` could not be sent, or that the
