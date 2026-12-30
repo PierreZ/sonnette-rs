@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use moonpool_sim::ClockModel;
 use sonnette::{ClientConfig, NanosDuration, SafeCapacity};
-use sonnette_sim::event::{Event, Key, Mode, What};
+use sonnette_sim::event::{Answer, Event, Key, Mode, What};
 use sonnette_sim::judge::{self, Measures, Peak};
 use sonnette_sim::oracle::Rule;
 use sonnette_sim::workload::{Plan, PlannedResource, TenantWeights};
@@ -200,6 +200,7 @@ impl History {
         };
         Plan {
             resources: BTreeMap::from([(0, planned)]),
+            machines: BTreeMap::new(),
             weights: TenantWeights((0..3).map(|it| (it, NonZeroU64::MIN)).collect()),
             modes: (0..).zip(MODES).collect(),
             demand: self.wants.clone(),
@@ -839,7 +840,8 @@ fn a_round_needs_every_client() {
     }
     let mut plan = history.plan();
     plan.resources.insert(1, plan.resources[&0]);
-    let check = judge::ALL.last().unwrap();
+    let check = judge::ALL.iter().find(|judge| judge.name == "fair");
+    let check = check.unwrap();
     assert_eq!(
         (check.name, (check.check)(&history.events, &plan)),
         ("fair", Ok(()))
@@ -889,6 +891,25 @@ fn the_rounds_wait_for_a_late_release() {
         let error = run(is_late, rounds).ask("fair").unwrap_err();
         assert!(error.contains("after 3 rounds"), "{error}");
     }
+}
+
+/// A machine takes no lease away, so a client that it refuses holds its share.
+#[test]
+fn a_client_that_its_machine_refuses_holds_its_share() {
+    let mut history = shared(JUDGED, [50, 50]);
+    let from = history.events.last().unwrap().at / 1_000_000 + 4_800;
+    let refused = What::Answered {
+        client: 0,
+        tenant: 0,
+        cost: 1,
+        answer: Answer::MachineBusy,
+    };
+    history.at(from, refused);
+    let mut less = history.clone();
+    refreshes(&mut history, from, from + 14_000, [50, 50]);
+    history.accepted_by("fair");
+    refreshes(&mut less, from, from + 14_000, [0, 100]);
+    less.ask("fair").unwrap_err();
 }
 
 #[test]

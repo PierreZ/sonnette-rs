@@ -25,6 +25,7 @@ use crate::event::{
 };
 use crate::judge::{self, Measures, RETRY, slowest};
 use crate::level::{AFTERMATH, Level};
+use crate::machine;
 use crate::oracle::Rule;
 use crate::script::{self, Step};
 use crate::system::{Findings, Judge};
@@ -35,6 +36,45 @@ const ROUNDS: u64 = 4;
 
 /// For the messages of those refreshes, and for the start.
 const SLACK: NanosDuration = NanosDuration::from_secs(30);
+
+/// Draws the machines, on seven seeds of ten. Each one can do from a third to
+/// one and a half times what the quotas let its client admit at the start, so
+/// most are full while every tenant is within its quota.
+fn draw_machines(
+    resources: &BTreeMap<ResourceId, PlannedResource>,
+    demand: &BTreeMap<Key, u64>,
+    clients: ClientId,
+    random: &impl RandomProvider,
+) -> BTreeMap<ClientId, PlannedMachine> {
+    let mut machines = BTreeMap::new();
+    if random.random_bool(0.3) {
+        return machines;
+    }
+    for client in (0..clients).filter(|_| random.random_bool(0.7)) {
+        let admitted = demand.iter().filter(|(key, _)| key.client == client);
+        let admitted: u64 = admitted
+            .map(|(key, wants)| {
+                let same = demand.iter().filter(|(it, _)| it.resource == key.resource);
+                let all: u64 = same.map(|(_, wants)| *wants).sum();
+                let capacity = resources[&key.resource].capacity;
+                wants * capacity.min(all) / all
+            })
+            .sum();
+        let limit = random.random_range(70..96);
+        let every = random.random_range(2_000..5_000);
+        let planned = PlannedMachine {
+            power: admitted.max(1) * machine::COST * random.random_range(30..150) / 100,
+            signal: limit - random.random_range(0..30),
+            limit,
+            margin: random.random_range(0..11),
+            measure_every: NanosDuration::from_millis(every),
+            latest: NanosDuration::from_millis(random.random_range(0..every / 2)),
+            has_bad_reports: random.random_bool(0.6),
+        };
+        machines.insert(client, planned);
+    }
+    machines
+}
 
 /// What a run looks like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +94,9 @@ pub struct Plan {
     pub weights: TenantWeights,
     /// The fallback mode of each client.
     pub modes: BTreeMap<ClientId, Mode>,
+    /// The machine that does the work of a client. A client without one has only
+    /// its quotas.
+    pub machines: BTreeMap<ClientId, PlannedMachine>,
     /// What each client wants at the start, in units per second.
     pub demand: BTreeMap<Key, u64>,
     /// What changes later, in order.
@@ -73,6 +116,26 @@ pub struct PlannedResource {
     pub lease_length: NanosDuration,
     /// How long a client waits before it asks again.
     pub refresh_interval: NanosDuration,
+}
+
+/// The machine under a client.
+#[derive(Clone, Copy, Debug)]
+pub struct PlannedMachine {
+    /// What it can do per second, in units of cost.
+    pub power: u64,
+    /// From this usage on it asks for a rebalance, in percent.
+    pub signal: u32,
+    /// From this usage on it limits what it admits.
+    pub limit: u32,
+    /// How far below a threshold its effect ends.
+    pub margin: u32,
+    /// The time between two measures of the usage.
+    pub measure_every: NanosDuration,
+    /// A measure reaches sonnette at most so long after it was made.
+    pub latest: NanosDuration,
+    /// Some measures get lost or repeat an old value, or none comes for a
+    /// while.
+    pub has_bad_reports: bool,
 }
 
 impl PlannedResource {
@@ -173,8 +236,10 @@ impl Plan {
                 demand.insert(key, wants.max(1));
             }
         }
+        let machines = draw_machines(&resources, &demand, clients, random);
         let mut plan = Self {
             resources,
+            machines,
             weights: TenantWeights(weights),
             modes,
             demand,

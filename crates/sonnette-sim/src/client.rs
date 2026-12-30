@@ -16,9 +16,10 @@ use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Request, Respo
 
 use crate::allocator;
 use crate::event::{
-    Claim, ClientId, EARLY, IGNORED, Key, LastWord, Mode, Registry, ResourceId, TOGETHER, TenantId,
-    What, nanos,
+    Answer, Claim, ClientId, EARLY, IGNORED, Key, LastWord, Mode, Registry, ResourceId, TOGETHER,
+    TenantId, What, nanos,
 };
+use crate::machine::Server;
 use crate::wire::{LARGEST, Message, PORT};
 
 /// The group of the clients, and the name of each process.
@@ -31,6 +32,10 @@ const WORK_EVERY: std::ops::Range<u64> = 50..500;
 /// The shortest sleep: a sleep on a clock that runs fast may end a little
 /// early.
 const SHORTEST: u64 = 1_000;
+
+/// A resource that no client ever uses. Work that needs it is a mistake of the
+/// program.
+const NEVER_USED: ResourceId = 98;
 
 const SECOND: u128 = 1_000_000_000;
 
@@ -54,7 +59,12 @@ impl Process for ClientProcess {
         let id = ctx.client_id() as ClientId;
         let mode = plan.modes[&id];
         let _last = LastWord(registry.clone(), What::ClientStopped { client: id });
-        let mut member = Member::boot(now(), id, mode, registry, ctx.random().clone());
+        let booted = now();
+        let server = plan
+            .machines
+            .get(&id)
+            .map(|planned| Server::boot(booted, id, *planned, plan.weights.clone()));
+        let mut member = Member::boot(booted, id, mode, server, registry, ctx.random().clone());
         let mut datagram = vec![0; LARGEST];
         loop {
             for message in member.step(now()) {
@@ -92,6 +102,8 @@ struct Member {
     id: ClientId,
     mode: Mode,
     client: Client<ClientId, TenantId, ResourceId, Mode>,
+    /// The machine that does the work, on some clients.
+    server: Option<Server>,
     uses: BTreeMap<Key, Use>,
     /// What the last request said that the client holds.
     claimed: BTreeMap<Key, Option<u64>>,
@@ -132,10 +144,15 @@ impl Member {
         now: Nanos,
         id: ClientId,
         mode: Mode,
+        server: Option<Server>,
         registry: Registry,
         random: SimRandomProvider,
     ) -> Self {
         registry.record(What::ClientBooted { client: id });
+        if server.is_some() {
+            let now = now.0;
+            registry.record(What::Clock { client: id, now });
+        }
         let config = ClientConfig::default()
             .with_fallback(mode)
             .with_first_seq(registry.first_seq(id));
@@ -143,6 +160,7 @@ impl Member {
             id,
             mode,
             client: Client::new(id, config),
+            server,
             uses: BTreeMap::new(),
             claimed: BTreeMap::new(),
             is_early: false,
@@ -155,7 +173,11 @@ impl Member {
 
     /// Does all that is due, and returns what to send.
     fn step(&mut self, now: Nanos) -> Vec<Message> {
+        self.record_clock(now);
         self.look(now);
+        if let Some(server) = &mut self.server {
+            server.step(now, &self.registry, &self.random);
+        }
         if now >= self.next_work {
             self.work(now);
             let wait = NanosDuration::from_millis(self.random.random_range(WORK_EVERY));
@@ -177,6 +199,13 @@ impl Member {
         messages
     }
 
+    fn record_clock(&self, now: Nanos) {
+        if self.server.is_some() {
+            let (client, now) = (self.id, now.0);
+            self.registry.record(What::Clock { client, now });
+        }
+    }
+
     /// When [`step`](Self::step) has something to do next.
     fn next_step(&self, now: Nanos) -> Nanos {
         let expiries = self.uses.keys().filter_map(|key| {
@@ -185,7 +214,8 @@ impl Member {
             Some(Nanos(lease.expiry.0.saturating_add(1)))
         });
         let poll = self.client.next_poll(now);
-        let first = expiries.chain(poll).min();
+        let server = self.server.as_ref().map(Server::next_step);
+        let first = expiries.chain(poll).chain(server).min();
         first.map_or(self.next_work, |first| first.min(self.next_work))
     }
 
@@ -331,8 +361,11 @@ impl Member {
                 needs.push((one.key.resource, until(piece + 1) - until(piece)));
             }
             let used = needs.iter().filter(|(_, units)| *units > 0).count();
+            if used == 0 {
+                continue;
+            }
             let is_admitted = match needs[..] {
-                _ if used == 0 => continue,
+                _ if self.server.is_some() => self.acquire_on_machine(now, tenant, &needs),
                 [(resource, units)] => self
                     .client
                     .try_acquire(now, &tenant, &resource, units)
@@ -349,6 +382,46 @@ impl Member {
                 one.admitted += units;
             }
         }
+    }
+
+    /// Asks the quotas and the machine at once, and records the question and
+    /// the answer.
+    fn acquire_on_machine(
+        &mut self,
+        now: Nanos,
+        tenant: TenantId,
+        needs: &[(ResourceId, u64)],
+    ) -> bool {
+        let Some(server) = &mut self.server else {
+            return false;
+        };
+        let mut needs = needs.to_vec();
+        if self.random.random_bool(0.005) {
+            needs.push((NEVER_USED, 1));
+        }
+        for &(resource, amount) in &needs {
+            let client = self.id;
+            let key = Key {
+                client,
+                tenant,
+                resource,
+            };
+            self.registry.record(What::Needed { key, amount });
+        }
+        let cost = server.cost(needs.iter().map(|(_, units)| *units));
+        let result = self
+            .client
+            .try_acquire_on(now, &mut server.machine, cost, &tenant, &needs);
+        self.registry.record(What::Answered {
+            client: self.id,
+            tenant,
+            cost,
+            answer: Answer::from(result),
+        });
+        if result.is_ok() {
+            server.take(cost);
+        }
+        result.is_ok()
     }
 
     fn record_work(&self, arrived: &Arrived) {
@@ -374,6 +447,7 @@ impl Member {
     }
 
     fn on_response(&mut self, now: Nanos, response: &Response<TenantId, ResourceId>) {
+        self.record_clock(now);
         self.registry.record(What::ResponseArrived {
             client: self.id,
             seq: response.seq,

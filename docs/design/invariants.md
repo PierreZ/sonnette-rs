@@ -273,8 +273,8 @@ another one, and when the clients of a tenant have different mixes (OQ-S31).
 
 ## I10. A refusal charges neither side
 
-Built and tested for the machine alone (#87) and for both together (#88).
-Planned: the simulation (#89). After an acquire on the quotas and the machine together
+Built and tested for the machine alone (#87) and for both together (#88), and
+judged in the simulation (#89). After an acquire on the quotas and the machine together
 ([machine-limit.md](machine-limit.md)) that is refused, for any reason, every
 token bucket of the client and of the machine is as if the call had not been
 made. After one that is admitted, each quota has lost its amount and, while the
@@ -288,7 +288,8 @@ The reason is the first one that applies in the order of the design. So
 
 ## I11. The machine only takes away
 
-Built and tested: 1 (#88) and 2 to 5 (#87). Planned: the simulation (#89).
+Built and tested: 1 (#88) and 2 to 5 (#87). All of them are judged in the
+simulation (#89).
 
 1. A machine never admits what a quota refuses. So I2, I4 and I5 hold with a
    machine as without one, and I1, I3, I6, I7 and I9 do not see it: they are
@@ -304,6 +305,15 @@ Built and tested: 1 (#88) and 2 to 5 (#87). Planned: the simulation (#89).
    reports at the limit, the first one included, but for the rounding and for
    what the buckets still hold, one second of the budget at most. The
    limitation goes on until the usage is under the limit less the margin.
+
+The simulation judges 1 to 4 with a model of the quotas and the machine on the
+clock of the client: it has the only right answer to each piece of work. For 5
+the demand is not steady there, so the judge takes what holds for any demand. A
+cap is never above the budget, so `N` tenants get at most `N` times the budget.
+The judge follows the largest queue that this allows, and refuses a usage that
+needs more work than that. As the budget is halved at each report at the limit,
+the usage must go down after `ceil(log2(N × D / M))` reports and the time to empty
+the queue.
 
 I7 is about what clients hold, so a tenant that its machine refuses still holds
 its share. A judge that looks at admitted work must leave out what was refused

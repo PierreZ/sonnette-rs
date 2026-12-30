@@ -5,10 +5,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use sonnette::NanosDuration;
-use sonnette_sim::event::{Event, Key, Mode, What};
+use sonnette_sim::event::{Answer, Event, Key, Mode, What};
 use sonnette_sim::moves::{self, reached};
 use sonnette_sim::oracle::Rule;
-use sonnette_sim::workload::{Plan, PlannedResource, TenantWeights};
+use sonnette_sim::workload::{Plan, PlannedMachine, PlannedResource, TenantWeights};
 
 const KEY: Key = Key {
     client: 0,
@@ -68,8 +68,18 @@ fn check(events: &[What], expected: &[&str]) {
         lease_length: NanosDuration(5),
         refresh_interval: NanosDuration(1),
     };
+    let machine = PlannedMachine {
+        power: 100,
+        signal: 80,
+        limit: 95,
+        margin: 5,
+        measure_every: NanosDuration(1),
+        latest: NanosDuration(0),
+        has_bad_reports: false,
+    };
     let plan = Plan {
         resources: BTreeMap::from([(0, planned)]),
+        machines: BTreeMap::from([(0, machine)]),
         weights: TenantWeights(BTreeMap::from([(0, NonZeroU64::MIN)])),
         modes: BTreeMap::new(),
         demand: BTreeMap::new(),
@@ -150,4 +160,46 @@ fn a_fallback_counts_after_a_lease() {
         check(&[fallback(mode)], &[]);
         check(&[DROPPED, fallback(mode)], &[moves::EXPIRED, name]);
     }
+}
+
+#[test]
+fn a_machine_is_full_or_over_its_signal() {
+    let answered = |tenant, answer| What::Answered {
+        client: 0,
+        tenant,
+        cost: 1,
+        answer,
+    };
+    let given = |usage, limiting| What::UsageGiven {
+        client: 0,
+        usage,
+        limiting,
+        rebalance: true,
+    };
+    let busy = answered(0, Answer::MachineBusy);
+    let (busy_name, quota_name) = (busy.kind(), "refused: over quota");
+    check(&[given(94, false)], &[moves::SIGNAL]);
+    check(&[given(95, true)], &[]);
+    check(&[given(95, true), given(95, true)], &[moves::HALVED_AGAIN]);
+    check(
+        &[given(95, true), given(1, false)],
+        &[moves::LIMITATION_OVER],
+    );
+
+    let full = [busy_name, moves::FULL_WITHIN_QUOTA];
+    check(&[given(95, true), busy, given(94, true)], &full);
+    // A quota refused something in the same period.
+    let over = answered(1, Answer::OverQuota);
+    check(
+        &[given(95, true), over, busy, given(94, true)],
+        &[busy_name, quota_name],
+    );
+    let quiet = answered(1, Answer::Admitted);
+    let names = [full[0], full[1], quiet.kind(), moves::QUIET_TENANT];
+    check(&[given(95, true), quiet, busy, given(94, true)], &names);
+    // Not in the period of a client that is gone.
+    check(
+        &[given(95, true), busy, CLIENT, given(1, false)],
+        &[busy_name, moves::CLIENT_BACK, moves::SIGNAL],
+    );
 }
