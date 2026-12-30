@@ -16,7 +16,9 @@ must have are in `docs/design/invariants.md`.
 The seed draws a plan: one to three resources, three to five
 tenants with their weights, the fallback mode of each client, and what each
 client wants for each of its tenants. The total is from about a quarter to
-three times the capacity.
+three times the capacity. A piece of work costs some of each resource, so what a
+tenant wants of them moves together, and the heaviest one differs between
+tenants.
 
 There are two shapes of run, and no fault yet:
 

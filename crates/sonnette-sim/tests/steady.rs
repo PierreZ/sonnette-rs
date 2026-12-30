@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use sonnette::{Algorithm, Claim, FairShare, Weights};
-use sonnette_sim::event::{Event, Key, What};
+use sonnette_sim::event::{Event, HEAVIEST_DIFFERS, Key, RESOURCES, TOGETHER, What};
 use sonnette_sim::system::{Judge, campaign, campaign_twice};
 use sonnette_sim::workload::{Plan, Shape};
 
@@ -114,10 +114,13 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
         "demand changed",
         "demand seen",
     ];
-    // Without a fault, nothing else happens but work under a fallback.
+    // Without a fault, nothing else happens but work under a fallback, and what
+    // depends on the plan.
+    let mut possible = vec!["admitted on a fallback", TOGETHER, HEAVIEST_DIFFERS];
+    possible.extend(RESOURCES);
     let expected = BTreeSet::from(expected);
     let mut others = kinds.symmetric_difference(&expected);
-    match others.find(|kind| **kind != "admitted on a fallback") {
+    match others.find(|kind| !possible.contains(kind)) {
         Some(kind) => Err(format!("unexpected or missing: {kind}")),
         None => Ok(()),
     }

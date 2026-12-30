@@ -219,6 +219,12 @@ pub enum What {
 
 /// The move of a client that got a response that it did not wait for.
 pub const IGNORED: &str = "response ignored";
+/// A client admitted work that needs several resources at once.
+pub const TOGETHER: &str = "work on several resources";
+/// The number of resources of a run.
+pub const RESOURCES: [&str; 3] = ["one resource", "two resources", "three resources"];
+/// Two tenants want most, for their capacity, of different resources.
+pub const HEAVIEST_DIFFERS: &str = "heaviest resource differs";
 /// A client lied about what it holds.
 pub const FORGED: &str = "claim forged";
 /// A client asked before the refresh interval was over, because its demand had

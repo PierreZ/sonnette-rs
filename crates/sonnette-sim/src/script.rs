@@ -392,11 +392,7 @@ impl<R: RandomProvider> Draw<'_, R> {
         match one {
             Move::Spike => {
                 let factor = self.within(2..21);
-                // Of one resource, or of all of them.
-                if self.random.random_bool(0.5) {
-                    let resource = own[self.random.random_range(0..own.len())].0.resource;
-                    own.retain(|(key, _)| key.resource == resource);
-                }
+                // More of the same work, so more of every resource.
                 for (key, wants) in &mut own {
                     let most = self.largest_wants(key.resource);
                     *wants = wants.saturating_mul(factor).min(most);
@@ -418,12 +414,17 @@ impl<R: RandomProvider> Draw<'_, R> {
                 let asleep = own.iter().map(|(key, _)| Change::Wants(*key, 0));
                 self.step(self.now, None, asleep.collect());
                 let end = self.now + slowest(3 * self.lease) + self.within(0..self.refresh);
+                // The work that it did before, but so much that one client
+                // wants all of a resource: more than the share of the tenant.
+                let factor = own.iter().filter_map(|(key, wants)| {
+                    let planned = self.plan.resources.get(&key.resource)?;
+                    Some(planned.capacity.div_ceil((*wants).max(1)))
+                });
+                let factor = factor.min().unwrap_or(1) * self.within(1..4);
                 let mut awake = Vec::new();
-                for (key, _) in own {
-                    // More than its share.
-                    let capacity = self.plan.resources.get(&key.resource);
-                    let capacity = capacity.map_or(100, |it| it.capacity);
-                    let wants = capacity * self.within(1..4);
+                for (key, wants) in own {
+                    let most = self.largest_wants(key.resource);
+                    let wants = wants.max(1).saturating_mul(factor).min(most);
                     self.demand.insert(key, wants);
                     awake.push(Change::Wants(key, wants));
                 }

@@ -16,7 +16,8 @@ use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Request, Respo
 
 use crate::allocator;
 use crate::event::{
-    Claim, ClientId, EARLY, IGNORED, Key, Mode, Registry, ResourceId, TenantId, What, nanos,
+    Claim, ClientId, EARLY, IGNORED, Key, Mode, Registry, ResourceId, TOGETHER, TenantId, What,
+    nanos,
 };
 use crate::wire::{LARGEST, Message, PORT};
 
@@ -95,6 +96,8 @@ struct Member {
     claimed: BTreeMap<Key, Option<u64>>,
     /// A new demand brought the next request forward.
     is_early: bool,
+    /// Some work took several resources at once.
+    worked_together: bool,
     /// When work arrives next.
     next_work: Nanos,
     registry: Registry,
@@ -113,6 +116,14 @@ struct Use {
     since: Nanos,
     /// The part of a unit that arrived, in units × nanoseconds per second.
     rest: u128,
+}
+
+/// The work of one key that arrived since the last time.
+struct Arrived {
+    key: Key,
+    units: u64,
+    /// How much of it the client admitted.
+    admitted: u64,
 }
 
 impl Member {
@@ -134,6 +145,7 @@ impl Member {
             uses: BTreeMap::new(),
             claimed: BTreeMap::new(),
             is_early: false,
+            worked_together: false,
             next_work: now,
             registry,
             random,
@@ -273,45 +285,87 @@ impl Member {
 
     /// Asks the client to admit the work that arrived since the last time, in
     /// pieces. Work that is refused does not come back.
+    ///
+    /// Mostly one piece needs every resource of its tenant, and it gets all of
+    /// them or none. The rest of the time each resource has work of its own,
+    /// or a resource with no limit left would hide what the others do.
     fn work(&mut self, now: Nanos) {
+        let mut tenants: BTreeMap<TenantId, Vec<Arrived>> = BTreeMap::new();
         for (key, used) in &mut self.uses {
             let elapsed = now.0 - used.since.0;
             let arrived = used.rest + u128::from(used.wants) * u128::from(elapsed);
             used.since = now;
             used.rest = arrived % SECOND;
-            let mut left = u64::try_from(arrived / SECOND).unwrap_or(u64::MAX);
-
-            let largest = (used.wants / 10).max(1);
-            let (mut admitted, mut refused) = (0, 0);
-            while left > 0 {
-                let piece = self.random.random_range(1..largest + 1).min(left);
-                left -= piece;
-                if self
-                    .client
-                    .try_acquire(now, &key.tenant, &key.resource, piece)
-                {
-                    admitted += piece;
-                } else {
-                    refused += piece;
+            tenants.entry(key.tenant).or_default().push(Arrived {
+                key: *key,
+                units: u64::try_from(arrived / SECOND).unwrap_or(u64::MAX),
+                admitted: 0,
+            });
+        }
+        for (tenant, mut arrived) in tenants {
+            if self.random.random_bool(0.7) {
+                self.work_together(now, tenant, &mut arrived);
+            } else {
+                for one in &mut arrived {
+                    self.work_together(now, tenant, std::slice::from_mut(one));
                 }
             }
-            let (key, leased) = (*key, used.leased == Some(true));
-            if admitted > 0 {
-                let amount = admitted;
-                self.registry.record(What::Admitted {
-                    key,
-                    amount,
-                    leased,
-                });
+            for one in arrived {
+                self.record_work(&one);
             }
-            if refused > 0 {
-                let amount = refused;
-                self.registry.record(What::Refused {
-                    key,
-                    amount,
-                    leased,
-                });
+        }
+    }
+
+    /// Splits what arrived into pieces that need the same part of each
+    /// resource.
+    fn work_together(&mut self, now: Nanos, tenant: TenantId, arrived: &mut [Arrived]) {
+        let pieces: u64 = self.random.random_range(1..12);
+        for piece in 0..pieces {
+            let mut needs = Vec::new();
+            for one in &*arrived {
+                let until = |piece: u64| {
+                    let units = u128::from(one.units) * u128::from(piece) / u128::from(pieces);
+                    u64::try_from(units).expect("a part of the units")
+                };
+                needs.push((one.key.resource, until(piece + 1) - until(piece)));
             }
+            let used = needs.iter().filter(|(_, units)| *units > 0).count();
+            let is_admitted = match needs[..] {
+                _ if used == 0 => continue,
+                [(resource, units)] => self.client.try_acquire(now, &tenant, &resource, units),
+                _ => self.client.try_acquire_all(now, &tenant, &needs),
+            };
+            if !is_admitted {
+                continue;
+            }
+            if used > 1 && !std::mem::replace(&mut self.worked_together, true) {
+                self.registry.record(What::Count(TOGETHER));
+            }
+            for (one, (_, units)) in arrived.iter_mut().zip(needs) {
+                one.admitted += units;
+            }
+        }
+    }
+
+    fn record_work(&self, arrived: &Arrived) {
+        let key = arrived.key;
+        let leased = self.uses[&key].leased == Some(true);
+        let (admitted, refused) = (arrived.admitted, arrived.units - arrived.admitted);
+        if admitted > 0 {
+            let amount = admitted;
+            self.registry.record(What::Admitted {
+                key,
+                amount,
+                leased,
+            });
+        }
+        if refused > 0 {
+            let amount = refused;
+            self.registry.record(What::Refused {
+                key,
+                amount,
+                leased,
+            });
         }
     }
 

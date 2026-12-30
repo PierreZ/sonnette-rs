@@ -27,6 +27,12 @@ pub mod workload;
 pub fn must_reach() -> Vec<&'static str> {
     let moves = script::Move::ALL.map(script::Move::name);
     let mut names = Vec::from(moves);
-    names.extend([event::EARLY, event::FORGED]);
+    names.extend([
+        event::EARLY,
+        event::FORGED,
+        event::TOGETHER,
+        event::HEAVIEST_DIFFERS,
+    ]);
+    names.extend(event::RESOURCES);
     names
 }
