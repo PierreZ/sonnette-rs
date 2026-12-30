@@ -1,0 +1,51 @@
+name: Rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A new push cancels the older run of a pull request, never a run on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: fmt, clippy, docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - name: Format
+        run: nix develop --command cargo fmt --all --check
+      - name: The core has no async, network or simulation dependency
+        run: |
+          nix develop --command cargo tree -p sonnette-core --edges normal --all-features > tree.txt
+          cat tree.txt
+          ! grep -E 'tokio|async|futures|moonpool' tree.txt
+      - name: Clippy
+        run: nix develop --command cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Docs
+        run: nix develop --command env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      # `--no-tests=pass`: a crate may have no test yet.
+      - name: Tests
+        run: nix develop --command cargo nextest run --workspace --all-features --no-tests=pass
+      - name: Doc tests
+        run: nix develop --command cargo test --workspace --doc --all-features
