@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sonnette for Rust</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="sonnette is a Rust library for quotas: it shares a fixed capacity between tenants whose work is spread over many machines, with leases that each machine enforces locally.">
+<!-- The home page of https://pierrez.github.io/sonnette-rs/. .github/workflows/pages.yml
+     puts docs/slides in slides/ and the output of `cargo doc` in api/ next to it, so
+     those links only work on the site. The code is the quick start of
+     crates/sonnette/README.md, and the chart is the output of
+     `cargo run -p sonnette --example quick_start`: change them there first. -->
+<style>
+:root{color-scheme:light;--ink:#14182b;--soft:#555c73;--line:#d5d9e6;--zone:#eef2ff;--main:#1240e0;--b:#c2570c;--c:#0b7f73;--bad:#c21f3a}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:#fff;color:var(--ink);font:17px/1.55 "Avenir Next","Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ul,ol,pre{margin:0}
+h1{font-size:clamp(44px,7vw,68px);line-height:1;letter-spacing:-.025em;font-weight:650}
+h2{font-size:clamp(27px,3.4vw,36px);line-height:1.12;letter-spacing:-.012em;font-weight:650;text-wrap:balance}
+h3{font-size:18px;line-height:1.35}
+a{color:var(--main);text-underline-offset:3px}
+code,pre{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.88em}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;padding:22px;background:var(--ink);color:#eef1fb;line-height:1.6}
+pre code{font-size:1em;overflow-wrap:normal}pre i{font-style:normal;color:#a3adca}pre b{font-weight:400;color:#ffb27a}
+.band{padding:clamp(40px,6vw,76px) max(5vw,18px)}
+.in{max-width:1180px;margin:auto}
+.stack{display:flex;flex-direction:column;gap:18px}
+.soft{color:var(--soft)}
+.zone{background:var(--zone)}
+.grid{display:grid;gap:28px 40px}
+.head{background:var(--main);color:#fff}.head a{color:#fff}
+nav{display:flex;flex-wrap:wrap;gap:4px 26px;padding:16px max(5vw,18px)}
+nav a{display:flex;align-items:center;min-height:44px;color:#fff;text-decoration:none}nav a:hover{text-decoration:underline}
+nav b{margin-right:auto;display:flex;align-items:center}
+.hero{padding:clamp(24px,4vw,56px) max(5vw,18px) clamp(40px,5vw,68px)}
+.hero .in{display:grid;gap:36px}
+.hero p{font-size:20px;line-height:1.45}
+.copy{position:relative}
+.copy button{position:absolute;top:8px;right:8px}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;cursor:pointer;border:1.5px solid currentColor;background:transparent;color:inherit}
+.copy button{color:#fff;background:var(--ink)}button:hover{text-decoration:underline}
+.hero pre{padding-right:96px;padding-block:18px;white-space:pre-wrap}
+.card{background:#fff;color:var(--ink);padding:20px 22px}
+.modes{display:flex;flex-wrap:wrap;gap:8px}
+.modes button[aria-pressed=true]{background:var(--ink);color:#fff}
+#chart{display:block;width:100%;height:270px}
+#chart text{font:14px "Avenir Next","Segoe UI",system-ui,sans-serif;fill:var(--ink)}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 20px;background:#fff;color:var(--main)!important;font-weight:650;text-decoration:none}
+.btn.o{background:transparent;color:#fff!important;border:1.5px solid #fff}
+.row{display:flex;flex-wrap:wrap;gap:12px}
+.steps{list-style:none;padding:0;counter-reset:n}
+.steps li{border-top:3px solid var(--main);padding-top:14px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;vertical-align:top;padding:11px 16px 11px 0;border-bottom:1px solid var(--line)}
+thead th{border-bottom:2px solid var(--ink)}
+.links a{display:block;padding:18px 20px;border:1.5px solid var(--line);text-decoration:none;color:var(--ink)}
+.links a:hover{border-color:var(--main)}.links b{color:var(--main);display:block}
+footer{background:var(--ink);color:#fff}footer a{color:#fff}
+:focus-visible{outline:3px solid var(--b);outline-offset:2px}
+@media(min-width:820px){
+.hero .in{grid-template-columns:1fr 1.05fr;gap:56px;align-items:center}
+.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr);gap:28px}
+.code{grid-template-columns:1.6fr 1fr;align-items:center}
+}
+@media(max-width:600px){pre{padding:18px;font-size:13px}thead{display:none}tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}td{display:block;border:0;padding:2px 0}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="head">
+<nav aria-label="Site"><b>sonnette</b><a href="#start">Quick start</a><a href="api/sonnette/index.html">API docs</a><a href="slides/index.html">Slides</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
+<div class="hero"><div class="in">
+<div class="stack">
+<h1>sonnette</h1>
+<p>Quotas for tenants whose work is spread over many machines, as a Rust library. A central allocator lends each machine a rate for a limited time. The machine enforces it alone, so admitting work costs no network call.</p>
+<div class="copy"><pre><code id="add">cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre><button data-copy="add">Copy</button></div>
+<p style="font-size:16px">Work in progress, not on crates.io yet. This line installs from GitHub and needs Rust 1.101 or later.</p>
+<div class="row"><a class="btn" href="#start">Quick start</a><a class="btn o" href="api/sonnette/index.html">API docs</a></div>
+</div>
+<div class="card stack">
+<h3>Two tenants share 100 writes per second</h3>
+<svg id="chart" role="img" aria-label="Rate of two tenants over two minutes. The allocator stops answering at 30 seconds, the leases end at 71 seconds"></svg>
+<div class="modes" role="group" aria-label="Fallback mode"><button data-m="0">Pessimistic</button><button data-m="1">Optimistic</button><button data-m="2">SafeCapacity</button></div>
+<p style="font-size:16px" id="say" aria-live="polite"></p>
+</div>
+</div></div>
+</header>
+
+<main>
+<section class="band"><div class="in stack" style="gap:32px">
+<h2>One capacity, split fairly, enforced where the work arrives</h2>
+<div class="grid g3">
+<div><h3>Fair between tenants</h3><p>What one tenant does not want goes to the others. A tenant gets no more by using more machines, and you can give each one a weight.</p></div>
+<div><h3>Built for failures</h3><p>A machine that crashes loses its lease by itself. When the allocator is silent, clients keep their leases, then do what you chose.</p></div>
+<div><h3>No IO inside</h3><p>No network, thread, clock or async runtime. You pass the time and the messages in and get values back, so the same inputs give the same outputs.</p></div>
+</div></div></section>
+
+<section class="band zone" id="start"><div class="in stack" style="gap:28px">
+<h2>Quick start</h2>
+<div class="grid code">
+<div class="copy"><pre><code id="code">use sonnette::prelude::*;
+
+let start = Nanos::from_secs(0);
+
+// On one machine: 100 writes per second to share. A lease lasts 60 s, and a
+// client asks again after 16 s.
+let mut allocator = Allocator::new(start, EqualWeights);
+let writes = ResourceConfig::new(
+    100,
+    Box::new(FairShare),
+    NanosDuration::from_secs(60),
+    NanosDuration::from_secs(16),
+)?
+// The very first allocator has no earlier leases to learn about.
+.with_learning_mode_duration(NanosDuration::from_secs(0));
+allocator.set_resource(start, "writes", writes);
+
+// On each machine that does the work: this one works for the tenant `shop`,
+// and would like 30 writes per second.
+let mut client = Client::new("machine-1", ClientConfig::default());
+client.add(start, "shop", "writes", 30);
+
+// Your program carries the request and the response.
+if let Some(request) = client.poll(start) {
+    let response = allocator.on_request(start, &amp;request);
+    client.on_response(start, &amp;response);
+}
+
+// Before each write. This asks nobody.
+let now = Nanos::from_secs(1);
+assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 30));
+assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre><button data-copy="code">Copy</button></div>
+<div class="stack">
+<p>Put it in a function that returns <code>Result&lt;(), sonnette::ConfigError&gt;</code>.</p>
+<h3>Run the examples</h3>
+<p><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/quick_start.rs"><code>quick_start</code></a> goes on from here: two tenants, and an allocator that stops answering. It produced the chart above.</p>
+<p><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/service.rs"><code>service</code></a> has the loops of a real program, with threads and channels. Halfway, a second allocator replaces the first.</p>
+<p><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/README.md#wiring-it-up">Wiring it up</a> answers the usual questions: which clock, many threads, lost messages, restarts.</p>
+</div></div></div></section>
+
+<section class="band"><div class="in stack" style="gap:32px">
+<h2>How a lease works</h2>
+<ol class="steps grid g4">
+<li><h3>Ask</h3><p>A client says how much it wants of each resource, and how much it has.</p></li>
+<li><h3>Split</h3><p>The allocator shares the capacity between tenants, then between the machines of each tenant.</p></li>
+<li><h3>Lend</h3><p>The answer is a rate, how long it is valid, and when to ask again.</p></li>
+<li><h3>Enforce</h3><p>The client admits work up to that rate with a local token bucket.</p></li>
+</ol>
+<p>This is the design of Google's Doorman and of the global admission control of DynamoDB. <a href="slides/index.html">The slides</a> explain both, with Dynamo, in 24 pages.</p>
+</div></section>
+
+<section class="band zone"><div class="in stack" style="gap:28px">
+<h2>Replace any part with your own type</h2>
+<p style="max-width:44em">Each point where projects differ is a trait with a default. The <code>testing</code> feature has a test suite for each one except <code>Weights</code>, so that you can check your own implementation.</p>
+<table><thead><tr><th>Trait</th><th>What it decides</th><th>Included</th></tr></thead><tbody id="traits">
+<tr><td><a href="api/sonnette/trait.Algorithm.html"><code>Algorithm</code></a></td><td>How a capacity is split</td><td><code>FairShare</code>, <code>ProportionalShare</code>, <code>Static</code>, <code>NoAlgorithm</code></td></tr>
+<tr><td><a href="api/sonnette/trait.Weights.html"><code>Weights</code></a></td><td>How much each tenant counts</td><td><code>EqualWeights</code></td></tr>
+<tr><td><a href="api/sonnette/trait.FallbackPolicy.html"><code>FallbackPolicy</code></a></td><td>What a client does without a lease</td><td><code>SafeCapacity</code> (default), <code>Pessimistic</code>, <code>Optimistic</code></td></tr>
+<tr><td><a href="api/sonnette/trait.RefreshPolicy.html"><code>RefreshPolicy</code></a></td><td>When a client asks again</td><td><code>DoormanRefresh</code></td></tr>
+<tr><td><a href="api/sonnette/trait.LocalLimiter.html"><code>LocalLimiter</code></a></td><td>How a client enforces its rate</td><td><code>TokenBucket</code></td></tr>
+<tr><td><a href="api/sonnette/trait.LeaseStore.html"><code>LeaseStore</code></a></td><td>Where the allocator keeps leases</td><td><code>MemoryStore</code></td></tr>
+<tr><td><a href="api/sonnette/trait.Quantity.html"><code>Quantity</code></a>, <a href="api/sonnette/trait.Timestamp.html"><code>Timestamp</code></a></td><td>What a capacity and a time are</td><td><code>u64</code>, <code>Nanos</code></td></tr>
+</tbody></table>
+</div></section>
+
+<section class="band"><div class="in grid g2">
+<div class="stack"><h2>What you bring</h2>
+<ul class="stack" style="gap:10px;padding-left:1.2em">
+<li><b>The transport.</b> Requests and responses are plain types. The <code>serde</code> feature makes them serializable.</li>
+<li><b>The election.</b> At most one allocator may be active for a resource.</li>
+<li><b>The loop.</b> You call <code>poll</code> when <code>next_poll</code> says so.</li>
+<li><b>The demand.</b> You say what each client wants.</li>
+</ul></div>
+<div class="stack"><h2>What comes later</h2>
+<ul class="stack" style="gap:10px;padding-left:1.2em">
+<li><b>v0.1:</b> a simulation with crashes, network splits and drifting clocks, now being written.</li>
+<li><b>v0.2:</b> fairness across several resources at once, such as writes and bytes, with Dominant Resource Fairness.</li>
+</ul>
+<p>Follow it in the <a href="https://github.com/PierreZ/sonnette-rs/issues/27">tracking issue</a>.</p></div>
+</div></section>
+
+<section class="band zone"><div class="in stack" style="gap:28px">
+<h2>Read more</h2>
+<div class="grid g4 links" style="gap:16px">
+<a style="background:#fff" href="api/sonnette/index.html"><b>API docs</b>Every public item, with the source it comes from</a>
+<a style="background:#fff" href="slides/index.html"><b>Slides</b>Dynamo, DynamoDB and Doorman explained</a>
+<a style="background:#fff" href="https://github.com/PierreZ/sonnette-rs/tree/main/docs/design"><b>Design</b>The protocol, the algorithms and the failures</a>
+<a style="background:#fff" href="api/sonnette_core/index.html"><b>sonnette-core</b>The generic types under the defaults</a>
+</div></div></section>
+</main>
+
+<footer class="band" style="padding-block:30px"><div class="in row" style="justify-content:space-between"><span>sonnette, <a href="https://github.com/PierreZ/sonnette-rs/blob/main/LICENSE">Apache-2.0</a></span><span>Ports algorithms from Doorman: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/NOTICE">NOTICE</a></span></div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+for(const b of document.querySelectorAll('[data-copy]'))b.onclick=async()=>{
+  const el=$(b.dataset.copy);
+  try{await navigator.clipboard.writeText(el.textContent);b.textContent='Copied'}
+  catch{getSelection().selectAllChildren(el);b.textContent='Selected'}
+  setTimeout(()=>b.textContent='Copy',1500)};
+const code=$('code');
+code.innerHTML=code.innerHTML.replace(/(\/\/.*)|("[^"\n]*")/g,(m,comment)=>comment?`<i>${m}</i>`:`<b>${m}</b>`);
+/* The output of the example: [blog, shop] with a lease, then after the leases end. */
+const lease=[30,70],stop=30,end=71,last=120,total=100;
+const modes=[['Pessimistic',[0,0],'Without a lease, nothing is admitted.'],['Optimistic',[30,100],'Without a lease, each tenant takes all that it wants: 130 in total.'],['SafeCapacity',[50,50],'Without a lease, each client gets a safe rate that the allocator gave in advance.']];
+const svg=$('chart'),buttons=[...document.querySelectorAll('[data-m]')];
+let mode=0;
+const draw=()=>{
+  const w=svg.clientWidth,h=270,l=34,r=w-6,t=44,b=h-28,x=s=>l+(r-l)*s/last,y=v=>b-(b-t)*v/110;
+  const after=modes[mode][1],same=after[0]===after[1];
+  const step=(i,c)=>{const d=same?(i?-1.5:1.5):0;return `<path d="M${x(0)} ${y(lease[i])}H${x(end)}V${y(after[i])+d}H${r}" fill="none" stroke="${c}" stroke-width="3"/>`};
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  svg.innerHTML=`<rect x="${x(stop)}" y="${t}" width="${r-x(stop)}" height="${b-t}" fill="#eef2ff"/>`
+   +[0,50,100].map(v=>`<path d="M${l} ${y(v)}H${r}" stroke="#d5d9e6"/><text x="${l-8}" y="${y(v)+5}" text-anchor="end">${v}</text>`).join('')
+   +`<path d="M${x(stop)} 24V${b}M${x(end)} ${t}V${b}" stroke="#14182b" stroke-dasharray="4 4"/>`
+   +`<text x="${x(stop)+6}" y="34">allocator stops answering</text>`
+   +step(0,'#c2570c')+step(1,'#1240e0')
+   +`<text x="${l+6}" y="${y(70)-9}" style="fill:#1240e0;font-weight:650">shop 70</text><text x="${l+6}" y="${y(30)-9}" style="fill:#c2570c;font-weight:650">blog 30</text>`
+   +(same?`<text x="${r-6}" y="${y(after[0])-9}" text-anchor="end" style="font-weight:650">both ${after[0]}</text>`:`<text x="${r-6}" y="${y(after[1])-9}" text-anchor="end" style="fill:#1240e0;font-weight:650">shop ${after[1]}</text><text x="${r-6}" y="${y(after[0])-9}" text-anchor="end" style="fill:#c2570c;font-weight:650">blog ${after[0]}</text>`)
+   +`<text x="${x(0)}" y="${h-8}">0 s</text><text x="${x(stop)}" y="${h-8}" text-anchor="middle">30 s</text><text x="${x(end)}" y="${h-8}" text-anchor="middle">71 s, leases end</text><text x="${r}" y="${h-8}" text-anchor="end">120 s</text>`;
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',i===mode));
+  $('say').textContent='The clients keep their leases until 71 s. '+modes[mode][2]};
+buttons.forEach((b,i)=>b.onclick=()=>{mode=i;draw()});
+const watch=new ResizeObserver(draw);watch.observe(svg);draw();
+}
+</script>
+</body>
+</html>

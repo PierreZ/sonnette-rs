@@ -1,14 +1,19 @@
-# Publishes docs/slides to https://pierrez.github.io/sonnette-rs/.
+# Publishes https://pierrez.github.io/sonnette-rs/: the home page (docs/site),
+# the slides (docs/slides) in slides/, and the output of `cargo doc` in api/.
 #
-# Needs one repository setting, once: Settings > Pages > Source: "GitHub
-# Actions". Without it the job fails.
+# Needs the repository setting Settings > Pages > Source: "GitHub Actions".
 name: Pages
 
 on:
   push:
     branches: [main]
     paths:
+      - docs/site/**
       - docs/slides/**
+      - crates/sonnette/**
+      - crates/sonnette-core/**
+      - Cargo.toml
+      - rust-toolchain.toml
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -21,9 +26,10 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy the slides
+    name: Deploy the site
     if: github.repository == 'PierreZ/sonnette-rs'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       pages: write
@@ -38,10 +44,20 @@ jobs:
           persist-credentials: false
       - name: Configure Pages
         uses: actions/configure-pages@v6
-      - name: Upload the slides
+      - uses: ./.github/actions/nix
+      - name: API documentation
+        run: nix develop --command env RUSTDOCFLAGS="-D warnings" cargo doc -p sonnette -p sonnette-core --no-deps --all-features
+      - name: Put the site together
+        run: |
+          mkdir site
+          cp docs/site/index.html site/
+          cp -r docs/slides site/slides
+          cp -r target/doc site/api
+          rm -f site/api/.lock
+      - name: Upload the site
         uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/slides
+          path: site
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v5
