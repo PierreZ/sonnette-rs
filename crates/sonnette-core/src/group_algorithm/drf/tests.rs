@@ -103,7 +103,7 @@ fn a_group_or_a_list_of_claims_can_be_empty() {
 }
 
 /// `docs/design/dimensions.md`, "How far from the exact shares": the rounding
-/// that the other tests allow is not a bound for every group.
+/// is not small for every group.
 #[test]
 fn one_unit_can_stand_for_more_than_another_claim_wants() {
     let capacities = [999, 999_501_000, 1000];
@@ -115,6 +115,37 @@ fn one_unit_can_stand_for_more_than_another_claim_wants() {
     ]);
     assert_eq!(reference(&capacities, &claims)[3], ratio(1, 1));
     assert_eq!(Drf.shares(&capacities, &claims, 3), [0, 501, 501]);
+}
+
+/// The same section: the last unit of the first resource stands for 43 units
+/// of the third one for one claim and for 78 for another. So the first claim
+/// is further from its exact part than claims / smallest wants, four times.
+/// A run of CI with a random seed found this group.
+#[test]
+fn a_mixed_claim_moves_the_others_by_more_than_one_unit() {
+    let capacities = [1852, 761_754, 79_068];
+    let claims = claims(&[
+        ([0, 721_703, 6671], 1),
+        ([3493, 198_725, 67_216], 1),
+        ([6684, 3705, 287_608], 1),
+        ([9899, 2522, 769_765], 1),
+    ]);
+    let shares = all_shares(&capacities, &claims);
+    let expected = [
+        [0, 299_997, 2773],
+        [728, 41_462, 14_024],
+        [723, 401, 31_135],
+        [400, 102, 31_136],
+    ];
+    assert_eq!(shares, expected);
+    let gap = &reference(&capacities, &claims)[0] - ratio(2773, 6671);
+    assert!(gap > ratio(4 * 4, 2522));
+    assert!(gap < rounding(&claims));
+    // On the third resource, less than the units that the others can take too
+    // many of.
+    assert!(
+        gap * ratio(6671, 1) < ratio(67_216, 3493) + ratio(287_608, 6684) + ratio(769_765, 9899)
+    );
 }
 
 fn ratio(num: u64, den: u64) -> BigRational {
@@ -191,27 +222,33 @@ fn the_reference_gives_the_example_of_the_paper() {
 /// How much rounding may move the part of its wants that a claim gets
 /// (`docs/design/dimensions.md`, "How far from the exact shares").
 fn rounding(claims: &[GroupClaim<u64>]) -> BigRational {
-    let wants = claims.iter().flat_map(|claim| &claim.wants).copied();
-    let smallest = wants.filter(|&wants| wants > 0).min().unwrap_or(1);
-    ratio(4 * claims.len() as u64, smallest)
+    let wanted = |claim: &GroupClaim<u64>| {
+        let wants: Vec<u64> = claim.wants.iter().copied().filter(|&w| w > 0).collect();
+        Some((*wants.iter().min()?, *wants.iter().max()?))
+    };
+    let ranges: Vec<(u64, u64)> = claims.iter().filter_map(wanted).collect();
+    let smallest = ranges.iter().map(|&(min, _)| min).min().unwrap_or(1);
+    let mix = ranges.iter().map(|&(min, max)| ratio(max, min)).max();
+    ratio(4 * claims.len() as u64, smallest) * mix.unwrap_or(ratio(1, 1))
 }
 
-/// Wants of a thousand to a million units, or none of a resource.
-fn any_wants() -> impl Strategy<Value = u64> {
+/// Wants of one to a thousand times `unit`, or none of a resource.
+fn any_wants(unit: u64) -> impl Strategy<Value = u64> {
     prop_oneof![
         1 => Just(0),
-        2 => 1000..10_000_u64,
-        2 => 1000..1_000_000_u64,
+        2 => unit..10 * unit,
+        2 => unit..1000 * unit,
     ]
 }
 
 /// 1 to 8 claims on 1 to 3 resources, each with a capacity from nothing to a
-/// bit more than all its wants.
+/// bit more than all its wants. With wants of a million units and more, the
+/// rounding is small even for claims that mix very different wants.
 fn any_case() -> impl Strategy<Value = (Vec<u64>, Vec<GroupClaim<u64>>)> {
-    (1..=3_usize)
-        .prop_flat_map(|resources| {
+    (1..=3_usize, prop_oneof![Just(1000), Just(1_000_000)])
+        .prop_flat_map(|(resources, unit)| {
             let claim = (
-                prop::collection::vec(any_wants(), resources),
+                prop::collection::vec(any_wants(unit), resources),
                 prop_oneof![Just(1), 1..10_u64],
             );
             prop::collection::vec(claim, 1..=8)
