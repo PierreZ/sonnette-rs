@@ -57,7 +57,7 @@ the same parts:
 | The rules written a second time, with no crate under test | `src/truth.rs` | `oracle.rs` |
 | Judges: pure functions of the event stream | `src/judge.rs`, `tests/judges.rs` (each judge on histories written by hand) | `judge.rs`, `tests/judges.rs` |
 | Planted breaks: a bug put in on purpose that a judge must catch | `src/planted.rs`, `tests/campaigns.rs` | `planted.rs`, `tests/campaigns.rs` |
-| Moves that some seed must reach, or the campaign fails | `src/lib.rs` (`MOVES`, `must_reach`) | `lib.rs` |
+| Moves that some seed must reach, or the campaign fails | `src/lib.rs` (`MOVES`, `must_reach`) | `lib.rs` (`must_reach`), `script.rs` (`Move`) |
 | Phases: faults on, faults off, quiet tail | `src/workload.rs`, README "A run" | `workload.rs` |
 | The runner draws the seeds; no test names one | `tests/campaigns.rs` | the same |
 | A binary to run and replay seeds by hand | `src/bin/election-campaign.rs` | `src/bin/sonnette-campaign.rs` |
@@ -90,24 +90,52 @@ assigned or freed, with the books after it. A response alone does not say
 which leases expired, nor what the books were between two of its grants, and
 I1 is about each grant.
 
-Resources per seed: one or two, each with a drawn capacity, algorithm
+Resources per seed: one to three, each with a drawn capacity, algorithm
 (FairShare on most seeds, ProportionalShare and Static on some), `L` and
-`R`. Two to four tenants with drawn weights. Each client works for one or
-more tenants.
+`R`. Three to five tenants with drawn weights. Each client works for one or
+more tenants, and uses every resource.
 
 ## Workloads
 
-The demand of each (client, tenant, resource) over time is drawn from the
-seed and published in the state of the iteration; the client processes
-read it. The shapes:
+There are two shapes of run (`workload::Shape`). In the **steady** one nothing
+changes, below or above the capacity. In the **mixed** one the seed draws a
+script before the run starts (`script.rs`): about half of the moves below, in
+an order of its own, close enough that they overlap. A move that lasts keeps
+its tenant or its resource for itself, so that what it restores at its end is
+right.
 
-| Shape | What it does |
-|---|---|
-| Steady | Constant wants, below or above the capacity |
-| Spike | One tenant multiplies its wants for a while |
-| Arrive and leave | A tenant starts in the middle of the run; another stops, with a release on some seeds and silently on others |
-| Idle, then awake | A tenant wants zero for a long time, then a lot |
-| Capacity change | The configuration of a resource goes up or down |
+The moves are an alphabet of operations with three kinds, as in Pierre's post
+[Writing Rust FDB workloads that find
+bugs](https://pierrezemb.fr/posts/writing-rust-fdb-workloads-that-find-bugs/).
+Doorman's own simulation has random demand and spikes (design.md:767-787).
+
+| Kind | Move | What it does |
+|---|---|---|
+| Normal | Spike | One tenant multiplies its wants by 2 to 20 for a while, of one resource or of all |
+| | Arrival | A tenant starts in the middle of the run |
+| | Leave with release, leave without release | A tenant stops; without a release, its leases have to expire |
+| | Wake-up | A tenant wants zero for three lease lengths, then more than its share |
+| | Capacity up, capacity down | The capacity changes while leases are out |
+| Adversarial | Huge wants | A client wants the largest number that there is |
+| | No capacity | A resource has a capacity of zero, for a while or for good |
+| | Unknown resource | A client asks for a resource that the allocator does not know |
+| | False claim, stale claim | A request says that the client holds what it does not hold, or what it said one request before. Half of them are told in learning mode, where the allocator believes them |
+| | Extreme weight | A tenant weighs far more than the others |
+| Nemesis | New weights | The weight of every tenant changes |
+| | Herd | All wants triple, or fall to a third, at one instant, so that every client asks early at once |
+| | Leave and come back | A tenant stops and starts again at one instant, with its release and its new request on their way together: the gap of OQ-S27 |
+
+With `ProportionalShare` in a run, the largest wants are 200,000 and the
+largest weight is 1,000, so that the exact fractions of the oracle fit in 128
+bits. Without it they are the largest `u64` and 2^40.
+
+The demand is published in the state of the iteration, and the client processes
+read it. So are the capacities and the weights, which the allocator reads
+before each decision. A client tries to do all the work that its tenants want,
+above its limit too.
+
+A run ends with a stable period: two lease lengths, in which the resources
+settle and what was left silently expires, and then four refresh intervals.
 
 ## Faults
 
@@ -149,13 +177,16 @@ is written in sonnette-sim with no code of sonnette-core.
 
 The report of a campaign prints the largest `held / capacity` seen
 (invariants.md, I3) and the longest time from the last change to fair shares.
-It also says if a run ended before `fair` had its three rounds: such a run
+It also has that time without the wait for leases that had to expire first,
+and each move with the number of seeds that made it. It says if a run ended before `fair` had its three rounds: such a run
 proves nothing about I7.
 
 ## Moves that a campaign must reach
 
 A judge that never sees a situation proves nothing about it. A campaign
-fails if no seed did one of these:
+fails if no seed did one of these. The mixed campaign without a fault asks for
+each move of "Workloads", an early refresh and a claim that was forged; the
+rest needs the faults.
 
 - the allocator restarted; a grant was given back in learning mode; a new
   client got zero in learning mode; learning mode ended with the books

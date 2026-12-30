@@ -6,8 +6,9 @@ it, and never make a judge less strict to pass.
 - `src/event.rs`: the event stream (`Registry`), in the state of the iteration,
   so it survives crashes. Its times are the times of the world: each process
   has a clock of its own, and a judge cannot compare two of them. The registry
-  also has the plan, the demand that the clients read, and the first `seq` of a
-  client that starts again (OQ-S26).
+  also has the plan, the demand that the clients read, the capacities and the
+  weights that the allocator reads, and the first `seq` of a client that starts
+  again (OQ-S26).
 - `src/allocator.rs`: the process of the allocator. Its lease store tells
   what changes, so the stream has the books after each grant and each lease
   that is freed.
@@ -19,8 +20,10 @@ it, and never make a judge less strict to pass.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
   (`judge::ALL`), and the numbers of the report (`Measures`).
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
+- `src/script.rs`: the moves that change a run, and how a seed mixes them. A new
+  move goes to `Move::ALL`, and then every mixed campaign must reach it.
 - `src/system.rs`: the processes, and a campaign with its report.
-- `tests/steady.rs`: the campaigns that CI runs.
+- `tests/steady.rs` and `tests/mixed.rs`: the campaigns that CI runs.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
   A new rule needs one that is accepted and one that is refused.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and

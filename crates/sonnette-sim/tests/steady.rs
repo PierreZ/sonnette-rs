@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use sonnette::{Algorithm, Claim, FairShare, Weights};
 use sonnette_sim::event::{Event, Key, What};
 use sonnette_sim::system::{Judge, campaign, campaign_twice};
-use sonnette_sim::workload::Plan;
+use sonnette_sim::workload::{Plan, Shape};
 
 const JUDGES: &[Judge] = &[
     Judge {
@@ -125,7 +125,7 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
 
 #[test]
 fn steady_demand_ends_in_fair_shares() {
-    let report = campaign(20, JUDGES);
+    let report = campaign(Shape::Steady, 20, JUDGES);
     println!("{report}");
     assert!(report.is_green(), "{report}");
     // The judge of the fair shares had enough rounds in every run.
@@ -136,6 +136,6 @@ fn steady_demand_ends_in_fair_shares() {
 
 #[test]
 fn a_seed_gives_the_same_run_twice() {
-    let report = campaign_twice(3, JUDGES);
+    let report = campaign_twice(Shape::Steady, 3, JUDGES);
     assert!(report.is_green(), "{report}");
 }

@@ -13,18 +13,31 @@ must have are in `docs/design/invariants.md`.
 
 ## A run
 
-The seed draws a plan: one or two resources shared by `FairShare`, two to four
+The seed draws a plan: one to three resources, three to five
 tenants with their weights, the fallback mode of each client, and what each
 client wants for each of its tenants. The total is from about a quarter to
 three times the capacity.
 
-There is one shape of demand so far, and no fault:
+There are two shapes of run, and no fault yet:
+
+- **Steady**: every resource is shared by `FairShare`, and each client wants the
+  same until the end.
+- **Mixed**: some resources have another algorithm, and a script drawn from the
+  seed changes the run on its way. It has about half of 16 moves, in a random
+  order: normal ones (spikes, tenants that arrive, leave or wake up, a new
+  capacity), adversarial ones (huge wants, no capacity, an unknown resource,
+  false claims, an extreme weight), and those of a nemesis (new weights, all
+  clients at once, a tenant that leaves and comes back at one instant). Over a
+  campaign, some seed must have made each of them.
+
+A run goes like this:
 
 1. **Learning mode.** The allocator has just started, so it gives each client
-   what it says that it holds, which is nothing.
-2. **Steady.** Each client wants the same until the end of the run, which comes
-   four refresh intervals after the resources are settled. It asks for leases
-   and tries to do the work that its tenants want, above its limit too.
+   what it says that it holds, which is nothing unless it lies.
+2. **The script**, which may start in learning mode. The clients ask for leases
+   and try to do the work that their tenants want, above their limits too.
+   Then nothing changes until the resources are settled, and for four refresh
+   intervals more.
 3. **The judges.** Each one is a pure function of the event stream, and a seed
    is green when every one accepts it.
 
@@ -38,11 +51,11 @@ There is one shape of demand so far, and no fault:
 | `fair` | Clients ask in time, and hold their shares after three rounds |
 
 The shares come from an oracle that computes them from the demand alone, with
-no code of `sonnette`. The report of a campaign prints two numbers that no
-judge refuses: the largest part of a capacity that was held, and the longest
-time from the last change to fair shares.
+no code of `sonnette`. The report of a campaign prints numbers that no judge
+refuses: the largest part of a capacity that was held, and the longest time from
+the last change to fair shares. It also counts the seeds that made each move.
 
-Demand that changes and faults come with issues #22 to #24.
+Faults come with issues #23 and #24.
 
 ## Run it
 
@@ -51,4 +64,4 @@ cargo nextest run -p sonnette-sim
 ```
 
 The runner draws the seeds, and no test names one. A failed test prints each
-red seed with its cause. `system::replay` runs one seed again.
+red seed with its cause and its moves. `system::replay` runs one seed again.

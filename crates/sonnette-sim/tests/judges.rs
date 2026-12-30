@@ -200,6 +200,7 @@ impl History {
             weights: TenantWeights((0..3).map(|it| (it, NonZeroU64::MIN)).collect()),
             modes: (0..).zip(MODES).collect(),
             demand: self.wants.clone(),
+            script: Vec::new(),
         }
     }
 
@@ -386,6 +387,7 @@ fn no_work_on_a_lease_that_the_client_does_not_hold() {
     for end in [
         What::LeaseDropped { key: key(0) },
         What::ReleaseSent { key: key(0) },
+        What::LeftSilently { key: key(0) },
         What::ClientBooted { client: 0 },
     ] {
         let mut history = history.clone();
@@ -859,11 +861,51 @@ fn the_rounds_count_from_the_last_change() {
     history.accepted_by("fair");
 }
 
-/// Client 2 held 20, and leaves without a release.
+/// The release of client 1 is late: it frees the lease that the client has got
+/// since it came back.
+#[test]
+fn the_rounds_wait_for_a_late_release() {
+    let run = |is_late, rounds: u64| {
+        let mut history = shared(JUDGED, [50, 50]);
+        let from = history.events.last().unwrap().at / 1_000_000 + 4_800;
+        let key = key(1);
+        history.at(from, What::DemandChanged { key, wants: None });
+        history.at(from, What::ReleaseSent { key });
+        history.demand(from, 1, 60);
+        refreshes(&mut history, from, from + 1, [50, 50]);
+        if is_late {
+            history.free(from + 110, 1, true);
+        }
+        let from = from + 5_002;
+        refreshes(&mut history, from, from + (rounds - 1) * 5_002, [60, 40]);
+        history
+    };
+    run(true, 3).accepted_by("fair");
+    for (is_late, rounds) in [(false, 3), (true, 4)] {
+        let error = run(is_late, rounds).ask("fair").unwrap_err();
+        assert!(error.contains("after 3 rounds"), "{error}");
+    }
+}
+
+#[test]
+fn the_shares_follow_the_weights() {
+    let mut history = shared(JUDGED, [50, 50]);
+    let from = history.events.last().unwrap().at / 1_000_000 + 4_800;
+    let (tenant, weight) = (0, 9);
+    history.at(from, What::WeightChanged { tenant, weight });
+    let mut same = history.clone();
+    refreshes(&mut same, from, from + 14_000, [50, 50]);
+    let error = same.ask("fair").unwrap_err();
+    assert!(error.contains("after 3 rounds"), "{error}");
+    refreshes(&mut history, from, from + 14_000, [60, 40]);
+    history.accepted_by("fair");
+}
+
+/// Client 2 held 20, and leaves, with a release or without one.
 #[test]
 fn the_rounds_wait_for_the_lease_of_a_client_that_left() {
     let left = 90_000;
-    let run = |freed: Option<u64>| {
+    let run = |freed: Option<u64>, silently: bool| {
         let mut history = History::new();
         for (client, wants) in [(0, 60), (1, 60), (2, 20)] {
             history.demand(0, client, wants);
@@ -877,18 +919,27 @@ fn the_rounds_wait_for_the_lease_of_a_client_that_left() {
         }
         let key = key(2);
         history.at(left, What::DemandChanged { key, wants: None });
-        history.at(left, What::ReleaseSent { key });
+        history.at(
+            left,
+            if silently {
+                What::LeftSilently { key }
+            } else {
+                What::ReleaseSent { key }
+            },
+        );
         for ms in (left..left + 25_000).step_by(5_002) {
             if freed.is_some_and(|freed| ms > freed && history.books.contains_key(&key)) {
-                history.free(ms, 2, true);
+                history.free(ms, 2, !silently);
             }
             history.refresh(ms + 36, 0, 40).refresh(ms + 136, 1, 40);
         }
         history
     };
-    run(None).accepted_by("fair");
-    let error = run(Some(left)).ask("fair").unwrap_err();
-    assert!(error.contains("after 3 rounds"), "{error}");
+    for silently in [false, true] {
+        run(None, silently).accepted_by("fair");
+        let error = run(Some(left), silently).ask("fair").unwrap_err();
+        assert!(error.contains("after 3 rounds"), "{error}");
+    }
 }
 
 /// A client with a refresh interval of 16 s that wants `before`, and that asked
@@ -961,6 +1012,26 @@ fn a_client_that_uses_nothing_does_not_ask() {
         .refused_by("fair", "client 0 had to ask again");
 }
 
+/// The client keeps a resource of which it has no lease, because the allocator
+/// does not know it.
+#[test]
+fn a_lease_that_is_given_back_does_not_bring_the_next_request_forward() {
+    let mut history = asked(10);
+    let unknown = What::DemandSeen {
+        key: Key {
+            resource: 99,
+            ..key(0)
+        },
+        wants: 5,
+    };
+    history.at(31_000, unknown).refresh(31_000, 0, 10);
+    history.at(40_000, What::ReleaseSent { key: key(0) });
+    history.clone().send(47_800, 0).accepted_by("fair");
+    history
+        .send(48_000, 0)
+        .refused_by("fair", "client 0 had to ask again");
+}
+
 #[test]
 fn a_client_with_no_answer_asks_again() {
     let mut history = asked(10);
@@ -973,10 +1044,46 @@ fn a_client_with_no_answer_asks_again() {
 }
 
 #[test]
+fn a_lower_capacity_counts_once_the_old_leases_are_gone() {
+    let mut history = shared(JUDGED, [50, 50]);
+    let peak = |history: &History| {
+        let peak = Measures::of(&history.events, &history.plan()).peak.unwrap();
+        (peak.held, peak.capacity)
+    };
+    let from = history.events.last().unwrap().at / 1_000_000 + 4_800;
+    history.configure(from, 50, LEASE);
+    refreshes(&mut history, from, from + 40_000, [50, 50]);
+    assert_eq!(peak(&history), (100, 100));
+    // Two leases on the slowest clock later.
+    refreshes(&mut history, from + 40_016, from + 46_000, [50, 50]);
+    assert_eq!(peak(&history), (100, 50));
+}
+
+#[test]
+fn what_a_client_invents_is_not_in_the_largest_part_held() {
+    let run = |is_forged| {
+        let mut history = History::new();
+        history.demand(0, 0, 60);
+        if is_forged {
+            let has = Some(500);
+            history.at(0, What::ClaimForged { key: key(0), has });
+        }
+        history.refresh(0, 0, 500);
+        Measures::of(&history.events, &history.plan()).peak
+    };
+    let peak = Peak {
+        held: 500,
+        capacity: 100,
+    };
+    assert_eq!((run(false), run(true)), (Some(peak), None));
+}
+
+#[test]
 fn the_measures_of_two_runs_give_the_worst() {
     let measures = |held, to_fair, judged| Measures {
         peak: Some(Peak { held, capacity: 80 }),
         to_fair,
+        in_rounds: to_fair,
         judged,
     };
     let (one, two) = (measures(90, None, true), measures(80, Some(7), false));

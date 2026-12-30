@@ -12,10 +12,12 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, RandomProvider, SimContext, SimRandomProvider,
     SimulationError, SimulationResult, TimeProvider,
 };
-use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Response};
+use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Request, Response};
 
 use crate::allocator;
-use crate::event::{ClientId, IGNORED, Key, Mode, Registry, ResourceId, TenantId, What, nanos};
+use crate::event::{
+    Claim, ClientId, EARLY, IGNORED, Key, Mode, Registry, ResourceId, TenantId, What, nanos,
+};
 use crate::wire::{LARGEST, Message, PORT};
 
 /// The group of the clients, and the name of each process.
@@ -89,6 +91,10 @@ struct Member {
     mode: Mode,
     client: Client<ClientId, TenantId, ResourceId, Mode>,
     uses: BTreeMap<Key, Use>,
+    /// What the last request said that the client holds.
+    claimed: BTreeMap<Key, Option<u64>>,
+    /// A new demand brought the next request forward.
+    is_early: bool,
     /// When work arrives next.
     next_work: Nanos,
     registry: Registry,
@@ -98,6 +104,8 @@ struct Member {
 /// What the program of a client knows of one key.
 struct Use {
     wants: u64,
+    /// How many times the client had stopped using the key before.
+    departures: u64,
     /// Whether the client had a lease when it last looked, or `None` before
     /// the first look.
     leased: Option<bool>,
@@ -124,6 +132,8 @@ impl Member {
             mode,
             client: Client::new(id, config),
             uses: BTreeMap::new(),
+            claimed: BTreeMap::new(),
+            is_early: false,
             next_work: now,
             registry,
             random,
@@ -140,7 +150,11 @@ impl Member {
         }
         // Before the poll, so that a new demand is in the request.
         let mut messages = self.follow_demand(now);
-        if let Some(request) = self.client.poll(now) {
+        if let Some(mut request) = self.client.poll(now) {
+            if std::mem::take(&mut self.is_early) {
+                self.registry.record(What::Count(EARLY));
+            }
+            self.claim(&mut request);
             self.registry.record(What::RequestSent {
                 client: self.id,
                 seq: request.seq,
@@ -167,9 +181,18 @@ impl Member {
     fn follow_demand(&mut self, now: Nanos) -> Vec<Message> {
         let demand = self.registry.demand(self.id);
         let mut releases = Vec::new();
-        for (key, _) in self.uses.extract_if(.., |key, _| !demand.contains_key(key)) {
-            if let Some(release) = self.client.remove(now, &key.tenant, &key.resource) {
-                self.registry.record(What::ReleaseSent { key });
+        // Also what is wanted again, but was left since the last look.
+        let registry = &self.registry;
+        let left = self.uses.extract_if(.., |key, used| {
+            !demand.contains_key(key) || registry.departure(*key).count != used.departures
+        });
+        for (key, _) in left {
+            let release = self.client.remove(now, &key.tenant, &key.resource);
+            let release = release.expect("the client uses the key");
+            if registry.departure(key).silently {
+                registry.record(What::LeftSilently { key });
+            } else {
+                registry.record(What::ReleaseSent { key });
                 releases.push(Message::Release(release));
             }
         }
@@ -177,8 +200,10 @@ impl Member {
             if let Some(used) = self.uses.get_mut(&key) {
                 if used.wants != wants {
                     used.wants = wants;
+                    let before = self.client.next_poll(now);
                     self.client
                         .set_wants(now, &key.tenant, &key.resource, wants);
+                    self.is_early |= self.client.next_poll(now) < before;
                     self.registry.record(What::DemandSeen { key, wants });
                 }
                 continue;
@@ -187,6 +212,7 @@ impl Member {
             self.registry.record(What::DemandSeen { key, wants });
             let used = Use {
                 wants,
+                departures: self.registry.departure(key).count,
                 leased: None,
                 since: now,
                 rest: 0,
@@ -195,6 +221,31 @@ impl Member {
         }
         self.look(now);
         releases
+    }
+
+    /// Makes the request lie about what the client holds, if the workload asks
+    /// for it.
+    fn claim(&mut self, request: &mut Request<ClientId, TenantId, ResourceId>) {
+        let claim = self.registry.take_claim(self.id);
+        let mut said = BTreeMap::new();
+        for entry in &mut request.resources {
+            let key = Key {
+                client: self.id,
+                tenant: entry.tenant,
+                resource: entry.resource,
+            };
+            let has = match claim {
+                None => entry.has,
+                Some(Claim::False(has)) => Some(has),
+                Some(Claim::Stale) => self.claimed.get(&key).copied().flatten(),
+            };
+            if has != entry.has {
+                entry.has = has;
+                self.registry.record(What::ClaimForged { key, has });
+            }
+            said.insert(key, has);
+        }
+        self.claimed = said;
     }
 
     /// Records each lease that expired since the last look.
@@ -228,7 +279,7 @@ impl Member {
             let arrived = used.rest + u128::from(used.wants) * u128::from(elapsed);
             used.since = now;
             used.rest = arrived % SECOND;
-            let mut left = u64::try_from(arrived / SECOND).expect("less than 584 years of work");
+            let mut left = u64::try_from(arrived / SECOND).unwrap_or(u64::MAX);
 
             let largest = (used.wants / 10).max(1);
             let (mut admitted, mut refused) = (0, 0);

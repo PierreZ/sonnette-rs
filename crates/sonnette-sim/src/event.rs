@@ -6,13 +6,15 @@
 //! two of them.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{SimContext, SimTimeProvider, SimulationResult, StateHandle, TimeProvider};
 use sonnette::{FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
 
-use crate::workload::Plan;
+use crate::script::Move;
+use crate::workload::{Plan, TenantWeights};
 
 /// The rank of a client in its group. It keeps it when it restarts.
 pub type ClientId = u64;
@@ -153,6 +155,20 @@ pub enum What {
         /// Whose, and of what.
         key: Key,
     },
+    /// A client stopped using a resource for a tenant, and told nobody. It
+    /// holds nothing any more, but the allocator counts the lease until it
+    /// expires.
+    LeftSilently {
+        /// Whose, and of what.
+        key: Key,
+    },
+    /// A client said in its request that it holds something else than it does.
+    ClaimForged {
+        /// Whose, and of what.
+        key: Key,
+        /// What it said.
+        has: Option<u64>,
+    },
     /// A client admitted work.
     Admitted {
         /// For whom, and of what.
@@ -186,12 +202,28 @@ pub enum What {
         /// What the client is told that it wants.
         wants: u64,
     },
-    /// A move that no other event shows.
+    /// The workload changed the weight of a tenant. The allocator uses it from
+    /// its next decision on.
+    WeightChanged {
+        /// Whose weight.
+        tenant: TenantId,
+        /// The new weight, above zero.
+        weight: u64,
+    },
+    /// The workload made a move, or its last part. The events of what it
+    /// changed come next.
+    Moved(Move),
+    /// Something that no other event shows.
     Count(&'static str),
 }
 
 /// The move of a client that got a response that it did not wait for.
 pub const IGNORED: &str = "response ignored";
+/// A client lied about what it holds.
+pub const FORGED: &str = "claim forged";
+/// A client asked before the refresh interval was over, because its demand had
+/// changed a lot.
+pub const EARLY: &str = "early refresh";
 
 impl What {
     /// The name of the kind of this event.
@@ -210,11 +242,15 @@ impl What {
             Self::LeaseDropped { .. } => "lease dropped",
             Self::FallbackEntered { .. } => "fallback entered",
             Self::ReleaseSent { .. } => "release sent",
+            Self::LeftSilently { .. } => "left silently",
+            Self::ClaimForged { .. } => FORGED,
             Self::Admitted { leased: true, .. } => "admitted on a lease",
             Self::Admitted { .. } => "admitted on a fallback",
             Self::Refused { .. } => "refused",
             Self::DemandChanged { .. } => "demand changed",
             Self::DemandSeen { .. } => "demand seen",
+            Self::WeightChanged { .. } => "weight changed",
+            Self::Moved(made) => made.name(),
             Self::Count(name) => name,
         }
     }
@@ -226,8 +262,37 @@ const REGISTRY: &str = "sonnette";
 /// How long a process waits before it looks again for the plan.
 const WAIT: Duration = Duration::from_millis(1);
 
+/// How the last stay of a client with a key ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Departure {
+    /// How many times the client had to stop using the key.
+    pub count: u64,
+    /// Whether the last one is without a release.
+    pub silently: bool,
+}
+
+/// What a client says that it holds, when that is not the truth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// This much, of everything.
+    False(u64),
+    /// What it said in its previous request.
+    Stale,
+}
+
+/// What the operator of the allocator can change during a run.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// Grows with each change.
+    pub version: u64,
+    /// The capacity of each resource.
+    pub capacities: BTreeMap<ResourceId, u64>,
+    /// The weights of the tenants.
+    pub weights: TenantWeights,
+}
+
 /// What the processes and the workload of one iteration share: the plan, the
-/// demand and the event stream. A clone is the same registry.
+/// demand, the settings of the allocator and the event stream. A clone is the same registry.
 #[derive(Clone, Default)]
 pub struct Registry(Arc<Mutex<Shared>>);
 
@@ -237,6 +302,10 @@ struct Shared {
     world: Option<SimTimeProvider>,
     plan: Option<Arc<Plan>>,
     demand: BTreeMap<Key, u64>,
+    departures: BTreeMap<Key, Departure>,
+    /// The next claim of a client, if it has to lie.
+    claims: BTreeMap<ClientId, Claim>,
+    settings: Option<Settings>,
     /// The first `seq` that each client has not used yet.
     next_seq: BTreeMap<ClientId, u64>,
     events: Vec<Event>,
@@ -255,15 +324,22 @@ impl Registry {
     }
 
     /// Starts the run: takes the clock of a workload as the time of the world,
-    /// and publishes the plan and its demand.
+    /// and publishes the plan, its demand and its settings.
     pub fn start(&self, world: SimTimeProvider, plan: Plan) {
         let demand = plan.demand.clone();
+        let capacities = plan.resources.iter();
+        let settings = Settings {
+            version: 0,
+            capacities: capacities.map(|(it, one)| (*it, one.capacity)).collect(),
+            weights: plan.weights.clone(),
+        };
         let mut shared = self.lock();
+        shared.settings = Some(settings);
         shared.world = Some(world);
         shared.plan = Some(Arc::new(plan));
         drop(shared);
         for (key, wants) in demand {
-            self.set_demand(key, Some(wants));
+            self.set_demand(key, wants);
         }
     }
 
@@ -287,16 +363,80 @@ impl Registry {
         }
     }
 
-    /// Changes what a client wants. `None`: it stops using the resource for
-    /// this tenant.
-    pub fn set_demand(&self, key: Key, wants: Option<u64>) {
-        let mut shared = self.lock();
-        match wants {
-            Some(wants) => shared.demand.insert(key, wants),
-            None => shared.demand.remove(&key),
-        };
-        drop(shared);
+    /// Changes what a client wants.
+    pub fn set_demand(&self, key: Key, wants: u64) {
+        self.lock().demand.insert(key, wants);
+        let wants = Some(wants);
         self.record(What::DemandChanged { key, wants });
+    }
+
+    /// The client stops using the resource for this tenant. It sends a
+    /// release, or leaves `silently`. With a new demand at the same instant,
+    /// it stops and starts again.
+    pub fn leave(&self, key: Key, silently: bool) {
+        let mut shared = self.lock();
+        shared.demand.remove(&key);
+        let departure = shared.departures.entry(key).or_default();
+        departure.count += 1;
+        departure.silently = silently;
+        drop(shared);
+        self.record(What::DemandChanged { key, wants: None });
+    }
+
+    /// How `key` was left the last time.
+    #[must_use]
+    pub fn departure(&self, key: Key) -> Departure {
+        self.lock()
+            .departures
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Makes `client` lie in its next request.
+    pub fn forge(&self, client: ClientId, claim: Claim) {
+        self.lock().claims.insert(client, claim);
+    }
+
+    /// The lie that `client` has to tell now, once.
+    #[must_use]
+    pub fn take_claim(&self, client: ClientId) -> Option<Claim> {
+        self.lock().claims.remove(&client)
+    }
+
+    /// Changes the capacity of a resource. The allocator records it when it
+    /// configures the resource.
+    pub fn set_capacity(&self, resource: ResourceId, capacity: u64) {
+        self.change_settings(|settings| {
+            settings.capacities.insert(resource, capacity);
+        });
+    }
+
+    /// Changes the weight of a tenant.
+    pub fn set_weight(&self, tenant: TenantId, weight: NonZeroU64) {
+        self.change_settings(|settings| {
+            settings.weights.0.insert(tenant, weight);
+        });
+        let weight = weight.get();
+        self.record(What::WeightChanged { tenant, weight });
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        let mut shared = self.lock();
+        let settings = shared
+            .settings
+            .as_mut()
+            .expect("the workload started first");
+        settings.version += 1;
+        change(settings);
+    }
+
+    /// The settings of the allocator, unless `seen` is their version.
+    #[must_use]
+    pub fn settings(&self, seen: Option<u64>) -> Option<Settings> {
+        let shared = self.lock();
+        let settings = shared.settings.as_ref();
+        settings.filter(|it| Some(it.version) != seen).cloned()
     }
 
     /// What `client` wants now.
