@@ -92,6 +92,10 @@ result on every machine, and rounding down keeps the sum of the shares
 within the capacity. The cost: up to one unit per claim is not handed out.
 A project that needs finer steps picks a smaller unit.
 
+The wait after a failure is the same case: Doorman multiplies a `float64` by
+1.3 (timeutil.go:19-36), and sonnette multiplies an integer by 130 / 100, to
+the nanosecond.
+
 ## D6. FairShare is max-min fairness (OQ-P3)
 
 **Source.** `FairShare` hands out the leftover in two rounds

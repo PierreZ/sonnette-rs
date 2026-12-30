@@ -12,6 +12,7 @@ mod fallback_policy;
 mod lease_store;
 mod local_limiter;
 mod quantity;
+mod refresh_policy;
 mod timestamp;
 
 pub use algorithm::algorithm;
@@ -21,4 +22,5 @@ pub use lease_store::lease_store;
 pub(crate) use local_limiter::Admissions;
 pub use local_limiter::local_limiter;
 pub use quantity::quantity;
+pub use refresh_policy::refresh_policy;
 pub use timestamp::timestamp;

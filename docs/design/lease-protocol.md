@@ -129,9 +129,9 @@ trait decides ([api.md](api.md)); this is the default.
 | Event | Next request |
 |---|---|
 | A (tenant, resource) is added | At once, for all resources (client.go:231-237; design.md:389) |
-| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default (client.go:380-395; connection.go:78) |
+| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default. Without any grant, at `a + floor` (client.go:380-395; connection.go:78) |
 | A request fails for the `n`-th time in a row (`n` from 0) | After `min(1 s × 1.3ⁿ, 60 s)` (client.go:348; timeutil.go:19-36) |
-| `wants` changed a lot since the last request | At once, but never less than `floor` after the last request (design.md:386-391; OQ-S5 for "a lot") |
+| `wants` changed a lot since the last request | At once, but never less than `floor` after the last request, and never before the end of the wait after a failure (design.md:386-391; OQ-S5 for "a lot", OQ-S25) |
 
 A request **fails** when the program reports that it could not be sent, or
 when no response with its `seq` arrives within the request timeout (D11:
