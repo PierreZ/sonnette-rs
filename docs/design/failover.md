@@ -303,7 +303,8 @@ The storage says it, for each resource or group (OQ-S65, decided by Pierre):
 
 An allocator that gets its capacity from a parent listens for one refresh
 interval before it asks its parent, and gives no grant until it has a lease of its
-own: [tree.md](tree.md), "Restarts".
+own: [tree.md](tree.md), "Restarts". `Node` and `RingNode` keep their leases in memory
+only. The same section says what a program does to store them.
 
 ## Clients that restart
 

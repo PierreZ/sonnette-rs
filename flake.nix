@@ -38,6 +38,7 @@
             gcc
             cargo-nextest
             release-plz
+            jq
           ];
 
           shellHook = ''

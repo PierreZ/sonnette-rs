@@ -525,7 +525,7 @@ a new `Client` for the new leaf (OQ-S38).
 listening nor learning mode. Its own lease is not in those books: it asks its
 parent at once, with the loaded wants, and grants again when the answer is there.
 A stored lease needs its `clients` as well, and a change of that number alone is a
-change to save. `Node` keeps its leases in memory only. The parts for a node with stored
+change to save. `Node` and `RingNode` keep their leases in memory only: v0.1 has no node with stored leases. The parts for a node with stored
 leases are there (`StoredAllocator::set_parent_lease`), and the program puts them
 together with a client of its own.
 

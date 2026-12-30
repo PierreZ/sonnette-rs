@@ -153,3 +153,9 @@ pub fn must_reach_in(shape: Shape, level: Level) -> Vec<&'static str> {
 fn needs_storage(name: &str) -> bool {
     moves::STORAGE.contains(&name) || [moves::TAKEN_OVER, moves::LOST].contains(&name)
 }
+
+/// Runs the code of the README at the root of the repository as a doc test. It is
+/// here because a published crate cannot read a file outside of its directory.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct RootReadme;

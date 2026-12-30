@@ -6,12 +6,21 @@ control with capacity leases.
 **Most programs should depend on `sonnette` instead.** It re-exports all of
 this crate, with the default types filled in.
 
-This crate holds the state machines `Allocator` and `Client`, `Ring` for the owner
-of each resource among several allocators and `RingClient` to ask them, `Machine` for the limit of one machine
-from a usage percentage (a client checks both together), the traits where projects
-differ, and a default implementation of each trait. It has no async, no clock, no
-network, no storage and no randomness: the caller passes the time in, and every
-output is a returned value. It depends on nothing by default.
+This crate holds:
+
+- the state machines `Allocator` and `Client`;
+- `Drf`, which shares several resources together;
+- `Ring` for the owner of each resource among several allocators, and `RingClient` to
+  ask them;
+- `Node` for an allocator below another one, in a tree, and `RingNode` for one below a
+  ring;
+- `Machine` for the limit of one machine, from a usage percentage. A client checks it
+  together with the quotas;
+- the traits where projects differ, and a default implementation of each.
+
+It has no async, no clock, no network, no storage and no randomness: the caller
+passes the time in, and every output is a returned value. It depends on nothing by
+default.
 
 | Feature | Adds |
 |---|---|

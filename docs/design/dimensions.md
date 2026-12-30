@@ -266,7 +266,8 @@ FairShare twice ([algorithms.md](algorithms.md), "Two levels"; D7, D18):
 1. Between **tenants**. The wants of a tenant are, on each resource, the sum
    of the wants of its clients.
 2. Inside the **tenant**, between its clients, with the tenant's shares as the
-   capacities and the weight 1 for each.
+   capacities. Each has the weight of the clients that it stands for: 1 for a machine
+   (D13, OQ-S39).
 
 **Rounding** happens at both levels, so a client can get a bit less than its
  tenant even when it is the only one. In the example "Writes and bytes" above,

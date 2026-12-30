@@ -530,12 +530,18 @@ fn one_move(
         // Its release can arrive after its new request (OQ-S27).
         | What::Moved(Move::ComeBack)
         | What::FaultsEnded => true,
-        // The first configuration of a new owner comes with the resource.
+        // The first configuration of a new owner comes with the resource. If the capacity
+        // changed since the last one, nobody owned it when that happened, and what is
+        // out is from before (I1, after the capacity went down).
         What::ResourceConfigured {
             resource: it,
             allocator,
+            capacity,
             ..
         } => {
+            let same_capacity = plan.is_node(allocator)
+                || capacity_before(&events[..place], plan, resource)
+                    .is_none_or(|before| before == capacity);
             let gained = What::ResourceGained {
                 allocator,
                 resource,
@@ -549,7 +555,7 @@ fn one_move(
                     } => (by, of) == (allocator, resource),
                     before => before == gained,
                 };
-            it == resource && !is_first
+            it == resource && !(is_first && same_capacity)
         }
         _ => false,
     };
@@ -597,6 +603,19 @@ fn one_move(
         is_late,
         twice,
         lost,
+    })
+}
+
+/// The capacity with which an owner last configured `resource`.
+fn capacity_before(events: &[Event], plan: &Plan, resource: ResourceId) -> Option<u64> {
+    events.iter().rev().find_map(|event| match event.what {
+        What::ResourceConfigured {
+            allocator,
+            resource: it,
+            capacity,
+            ..
+        } if it == resource && !plan.is_node(allocator) => Some(capacity),
+        _ => None,
     })
 }
 

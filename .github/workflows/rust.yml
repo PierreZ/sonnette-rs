@@ -34,6 +34,8 @@ jobs:
           nix develop --command cargo tree -p sonnette-core --edges normal --all-features > tree.txt
           cat tree.txt
           ! grep -E 'tokio|async|futures|moonpool' tree.txt
+      - name: Every public item names its source
+        run: nix develop --command scripts/check-sources.sh
       - name: Clippy
         run: nix develop --command cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Docs

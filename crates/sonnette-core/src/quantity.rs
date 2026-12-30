@@ -20,30 +20,42 @@ pub trait Quantity: Copy + Ord + Debug {
     const ZERO: Self;
 
     /// The number of smallest units. Keeps the order of the values.
+    ///
+    /// Source: `docs/design/deviations.md`, D5.
     fn to_units(self) -> u64;
 
     /// The largest value that is at most `units` smallest units.
+    ///
+    /// Source: `docs/design/deviations.md`, D5 (rounded down).
     fn from_units(units: u64) -> Self;
 
     /// As [`from_units`](Self::from_units), from a wider count. Saturates.
+    ///
+    /// Source: `docs/design/deviations.md`, D5.
     #[must_use]
     fn from_units_saturating(units: u128) -> Self {
         Self::from_units(u64::try_from(units).unwrap_or(u64::MAX))
     }
 
     /// `self + other`, or the largest value.
+    ///
+    /// Source: `docs/design/deviations.md`, D5.
     #[must_use]
     fn saturating_add(self, other: Self) -> Self {
         Self::from_units(self.to_units().saturating_add(other.to_units()))
     }
 
     /// `self − other`, or zero.
+    ///
+    /// Source: `docs/design/deviations.md`, D5 and D8 (never negative).
     #[must_use]
     fn saturating_sub(self, other: Self) -> Self {
         Self::from_units(self.to_units().saturating_sub(other.to_units()))
     }
 
     /// `self × num / den`, rounded down. Saturates; `den` must not be zero.
+    ///
+    /// Source: `docs/design/algorithms.md`, "Rounding"; `docs/design/deviations.md`, D5.
     #[must_use]
     fn mul_ratio(self, num: u64, den: u128) -> Self {
         let product = u128::from(self.to_units()) * u128::from(num);
@@ -53,6 +65,8 @@ pub trait Quantity: Copy + Ord + Debug {
     /// Compares `self / den` with `other / other_den`, exactly.
     ///
     /// The algorithms sort by `wants / weight` with it.
+    ///
+    /// Source: `docs/design/algorithms.md`, "How sonnette computes it".
     #[must_use]
     fn cmp_ratio(self, den: u64, other: Self, other_den: u64) -> Ordering {
         let left = u128::from(self.to_units()) * u128::from(other_den);
