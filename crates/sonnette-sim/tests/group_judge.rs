@@ -125,6 +125,8 @@ impl History {
                         wants,
                         has: None,
                         capacity: gets(share),
+                        lease_length: LEASE * 1_000_000,
+                        refresh_interval: REFRESH * 1_000_000,
                         safe_capacity: None,
                         learning,
                         books: 0,
@@ -166,6 +168,7 @@ impl History {
             script: Vec::new(),
             faults: Duration::ZERO,
             ring: None,
+            tree: None,
         }
     }
 

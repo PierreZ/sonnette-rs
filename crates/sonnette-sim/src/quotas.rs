@@ -29,11 +29,9 @@ impl RingKey for Placed {
 /// What a client sends to whom.
 pub(crate) type Sent<M> = (AllocatorId, M);
 
-/// The allocator of a run that has only one.
-const ONLY: AllocatorId = 0;
-
 pub(crate) enum Quotas {
-    One(Client<ClientId, TenantId, ResourceId, Mode>),
+    /// The client of one allocator, and that one.
+    One(AllocatorId, Client<ClientId, TenantId, ResourceId, Mode>),
     Ring(
         Arc<RingPlan>,
         RingClient<AllocatorId, ClientId, TenantId, Placed, Mode>,
@@ -41,8 +39,8 @@ pub(crate) enum Quotas {
 }
 
 impl Quotas {
-    pub(crate) fn one(id: ClientId, config: ClientConfig<Mode>) -> Self {
-        Self::One(Client::new(id, config))
+    pub(crate) fn one(id: ClientId, config: ClientConfig<Mode>, allocator: AllocatorId) -> Self {
+        Self::One(allocator, Client::new(id, config))
     }
 
     pub(crate) fn ring(
@@ -58,7 +56,7 @@ impl Quotas {
     /// The version of its list, if it has one.
     pub(crate) fn version(&self) -> Option<u64> {
         match self {
-            Self::One(_) => None,
+            Self::One(..) => None,
             Self::Ring(_, client) => Some(client.ring().version()),
         }
     }
@@ -71,7 +69,7 @@ impl Quotas {
 
     pub(crate) fn add(&mut self, now: Nanos, tenant: TenantId, resource: ResourceId, wants: u64) {
         match self {
-            Self::One(client) => client.add(now, tenant, resource, wants),
+            Self::One(_, client) => client.add(now, tenant, resource, wants),
             Self::Ring(plan, client) => client.add(now, tenant, plan.placed(resource), wants),
         };
     }
@@ -84,7 +82,7 @@ impl Quotas {
         wants: u64,
     ) {
         match self {
-            Self::One(client) => client.set_wants(now, &tenant, &resource, wants),
+            Self::One(_, client) => client.set_wants(now, &tenant, &resource, wants),
             Self::Ring(plan, client) => {
                 client.set_wants(now, &tenant, &plan.placed(resource), wants);
             }
@@ -98,7 +96,9 @@ impl Quotas {
         resource: ResourceId,
     ) -> Option<Sent<Release<ClientId, TenantId, ResourceId>>> {
         match self {
-            Self::One(client) => Some((ONLY, client.remove(now, &tenant, &resource)?)),
+            Self::One(allocator, client) => {
+                Some((*allocator, client.remove(now, &tenant, &resource)?))
+            }
             Self::Ring(plan, client) => {
                 let (to, release) = client.remove(now, &tenant, &plan.placed(resource))?;
                 let resources = release.resources.into_iter();
@@ -119,7 +119,7 @@ impl Quotas {
         now: Nanos,
     ) -> Option<Sent<Request<ClientId, TenantId, ResourceId>>> {
         match self {
-            Self::One(client) => Some((ONLY, client.poll(now)?)),
+            Self::One(allocator, client) => Some((*allocator, client.poll(now)?)),
             Self::Ring(_, client) => {
                 let (to, request) = client.poll(now)?;
                 let resources = request.resources.into_iter();
@@ -142,14 +142,14 @@ impl Quotas {
 
     pub(crate) fn next_poll(&self, now: Nanos) -> Option<Nanos> {
         match self {
-            Self::One(client) => client.next_poll(now),
+            Self::One(_, client) => client.next_poll(now),
             Self::Ring(_, client) => client.next_poll(now),
         }
     }
 
     pub(crate) fn on_response(&mut self, now: Nanos, response: &Response<TenantId, ResourceId>) {
         match self {
-            Self::One(client) => client.on_response(now, response),
+            Self::One(_, client) => client.on_response(now, response),
             Self::Ring(plan, client) => {
                 let grants = response.grants.iter().map(|grant| sonnette::Grant {
                     tenant: grant.tenant,
@@ -170,7 +170,7 @@ impl Quotas {
 
     pub(crate) fn on_send_failed(&mut self, now: Nanos, seq: u64) {
         match self {
-            Self::One(client) => client.on_send_failed(now, seq),
+            Self::One(_, client) => client.on_send_failed(now, seq),
             Self::Ring(_, client) => client.on_send_failed(now, seq),
         }
     }
@@ -182,7 +182,7 @@ impl Quotas {
         resource: ResourceId,
     ) -> Option<Lease> {
         match self {
-            Self::One(client) => client.lease(now, &tenant, &resource),
+            Self::One(_, client) => client.lease(now, &tenant, &resource),
             Self::Ring(plan, client) => client.lease(now, &tenant, &plan.placed(resource)),
         }
     }
@@ -194,7 +194,7 @@ impl Quotas {
         resource: ResourceId,
     ) -> Option<Limit<u64>> {
         match self {
-            Self::One(client) => client.limit(now, &tenant, &resource),
+            Self::One(_, client) => client.limit(now, &tenant, &resource),
             Self::Ring(plan, client) => client.limit(now, &tenant, &plan.placed(resource)),
         }
     }
@@ -207,7 +207,7 @@ impl Quotas {
         units: u64,
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire(now, &tenant, &resource, units),
+            Self::One(_, client) => client.try_acquire(now, &tenant, &resource, units),
             Self::Ring(plan, client) => {
                 client.try_acquire(now, &tenant, &plan.placed(resource), units)
             }
@@ -221,7 +221,7 @@ impl Quotas {
         needs: &[(ResourceId, u64)],
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire_all(now, &tenant, needs),
+            Self::One(_, client) => client.try_acquire_all(now, &tenant, needs),
             Self::Ring(plan, client) => client.try_acquire_all(now, &tenant, &placed(plan, needs)),
         }
     }
@@ -235,7 +235,7 @@ impl Quotas {
         needs: &[(ResourceId, u64)],
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire_on(now, machine, cost, &tenant, needs),
+            Self::One(_, client) => client.try_acquire_on(now, machine, cost, &tenant, needs),
             Self::Ring(plan, client) => {
                 client.try_acquire_on(now, machine, cost, &tenant, &placed(plan, needs))
             }

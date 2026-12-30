@@ -34,6 +34,8 @@ fn granted(seq: u64, has: Option<u64>, capacity: u64, learning: bool) -> What {
         wants: 10,
         has,
         capacity,
+        lease_length: 5,
+        refresh_interval: 1,
         safe_capacity: None,
         learning,
         books: capacity.into(),
@@ -92,6 +94,7 @@ fn check(events: &[What], expected: &[&str]) {
         script: Vec::new(),
         faults: Duration::ZERO,
         ring: None,
+        tree: None,
     };
     let start = [What::AllocatorBooted { allocator: 0 }, CONFIGURED, CLIENT];
     let events = start.iter().chain(events);

@@ -13,7 +13,7 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, RandomProvider, SimContext, SimRandomProvider,
     SimulationError, SimulationResult, TimeProvider,
 };
-use sonnette::{ClientConfig, Limit, Nanos, NanosDuration, Request, Response};
+use sonnette::{ClientConfig, Grant, Limit, Nanos, NanosDuration, Request, Response};
 
 use crate::allocator;
 use crate::event::{
@@ -22,6 +22,7 @@ use crate::event::{
 };
 use crate::machine::Server;
 use crate::quotas::{Quotas, Sent};
+use crate::tree::ROOT;
 use crate::wire::{LARGEST, Message, PORT};
 use crate::workload::Plan;
 
@@ -34,7 +35,7 @@ const WORK_EVERY: std::ops::Range<u64> = 50..500;
 
 /// The shortest sleep: a sleep on a clock that runs fast may end a little
 /// early.
-const SHORTEST: u64 = 1_000;
+pub(crate) const SHORTEST: u64 = 1_000;
 
 /// A resource that no client ever uses. Work that needs it is a mistake of the
 /// program.
@@ -92,7 +93,7 @@ impl Process for ClientProcess {
 }
 
 /// The address of each allocator, by its number.
-fn addresses_of_allocators(ctx: &SimContext) -> SimulationResult<Vec<SocketAddr>> {
+pub(crate) fn addresses_of_allocators(ctx: &SimContext) -> SimulationResult<Vec<SocketAddr>> {
     let machines = ctx.topology().ips_in_group(allocator::GROUP);
     let addresses = machines.iter().map(|ip| format!("{ip}:{PORT}").parse());
     let addresses: Result<_, _> = addresses.collect();
@@ -161,12 +162,13 @@ impl Program {
             .with_fallback(mode)
             .with_first_seq(registry.first_seq(id));
         let member = Member::Client(id);
-        let client = match (&plan.ring, registry.list(member, None)) {
-            (Some(ring), Some(version)) => {
-                registry.record(What::ListSeen { member, version });
-                Quotas::ring(id, config, Arc::new(ring.clone()), version)
-            }
-            _ => Quotas::one(id, config),
+        let version = registry.list(member, None);
+        let client = if let Some((ring, version)) = plan.ring.as_ref().zip(version) {
+            registry.record(What::ListSeen { member, version });
+            Quotas::ring(id, config, Arc::new(ring.clone()), version)
+        } else {
+            let server = plan.tree.as_ref().and_then(|tree| tree.server_of(id));
+            Quotas::one(id, config, server.unwrap_or(ROOT))
         };
         Self {
             id,
@@ -484,18 +486,37 @@ impl Program {
         });
         self.look(now);
         let lease = |client: &Quotas, key: &Key| client.lease(now, key.tenant, key.resource);
-        let before: Vec<_> = self
-            .uses
-            .keys()
-            .map(|key| lease(&self.client, key))
-            .collect();
+        let mut before = Vec::new();
+        for key in self.uses.keys() {
+            let limit = self.client.limit(now, key.tenant, key.resource);
+            before.push((lease(&self.client, key), limit));
+        }
         self.client.on_response(now, response);
         let mut applied = false;
-        for ((key, used), before) in self.uses.iter_mut().zip(before) {
+        for ((key, used), (before, old_limit)) in self.uses.iter_mut().zip(before) {
             // Two requests are never sent at the same instant, so a lease that
             // is the same is the old one.
             let after = lease(&self.client, key).filter(|_| lease(&self.client, key) != before);
-            let Some(after) = after else { continue };
+            let Some(after) = after else {
+                // A node can grant for less time than the answer takes. The rest
+                // of such a grant counts: the old lease is gone, and the safe
+                // capacity is new.
+                let has = |grant: &Grant<_, _>| {
+                    (grant.tenant, grant.resource) == (key.tenant, key.resource)
+                };
+                let is_new = before.is_some() && lease(&self.client, key).is_none()
+                    || self.client.limit(now, key.tenant, key.resource) != old_limit;
+                if is_new && response.grants.iter().any(has) {
+                    applied = true;
+                    self.registry.record(What::ResponseExpired {
+                        key: *key,
+                        seq: response.seq,
+                    });
+                    // Says so below, also if it had no lease before.
+                    used.leased = used.leased.filter(|leased| *leased);
+                }
+                continue;
+            };
             applied = true;
             used.leased = Some(true);
             self.registry.record(What::ResponseApplied {
@@ -509,5 +530,6 @@ impl Program {
         if !applied && !response.grants.is_empty() {
             self.registry.record(What::Count(IGNORED));
         }
+        self.look(now);
     }
 }
