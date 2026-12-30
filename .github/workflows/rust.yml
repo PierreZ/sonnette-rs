@@ -54,3 +54,6 @@ jobs:
         run: nix develop --command cargo run -p sonnette-core --example in_process
       - name: Example of the library
         run: nix develop --command cargo run -p sonnette --example quick_start
+      # Threads and a real clock, for a few seconds.
+      - name: Example of a service
+        run: nix develop --command cargo run -p sonnette --example service

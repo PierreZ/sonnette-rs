@@ -76,6 +76,43 @@ goes on from there: two tenants, and an allocator that stops answering.
    mode**: a client gets back what it says it has, and a new client gets
    zero.
 
+## Wiring it up
+
+Your program runs two loops and brings the clock, the threads and the
+transport.
+[`examples/service.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/service.rs)
+has all of it with threads and channels of the standard library.
+
+**The allocator.** Pass each message that arrives to `on_request` or
+`on_release`, and send back the response of `on_request`. Call `on_tick` now
+and then if some resources go quiet: it frees memory and changes no decision.
+`set_resource` and `set_weights` change a running allocator. `status` and
+`for_each_lease` say who holds what, for your metrics.
+
+**The client.** One loop asks for capacity:
+
+1. Call `poll`, and send the request if there is one.
+2. Wait until `next_poll`, or until a response arrives.
+3. Pass the response to `on_response`, and start again.
+
+Wake the loop after `add` and `set_wants`, because they can bring the next
+request forward. When you `remove` a resource, send the release that it returns, and do not add
+the same one again while that release can still arrive. For a pause, call
+`set_wants` with zero.
+
+**The work.** Call `try_acquire` before each piece of work. When it refuses,
+`next_available` says when to try again, to wait or to answer "retry after".
+It reserves nothing, so call `try_acquire` again at that time.
+
+| Question | Answer |
+|---|---|
+| Which clock? | A monotonic one, with any origin: `start.elapsed().into()`, where `start` is an `Instant` of the process. The clocks of two machines need not agree on the time, only run at about the same speed (`with_max_clock_drift`, 5 % by default) |
+| Many threads? | Put the client in an `Arc<Mutex<_>>`. No call waits for anything, so the lock is held for a short time. Do not hold it while you send, wait or work |
+| A send failed? | Call `on_send_failed` with the `seq` of the request, and the client backs off. If you do not know that it failed, do nothing: the request times out (`with_request_timeout`). A lost message is harmless |
+| A client restarted? | Give it a new identifier, or a first `seq` above all those that it used before: `with_first_seq`, for example with the wall clock in nanoseconds |
+| An allocator restarted? | Create a new `Allocator`, and keep its learning mode |
+| Which format? | Yours. The feature `serde` derives `Serialize` and `Deserialize` on the messages |
+
 ## What it does not do
 
 - **No transport.** You send the messages. The feature `serde` makes them
@@ -84,7 +121,9 @@ goes on from there: two tenants, and an allocator that stops answering.
   resource, and you create a new `Allocator` each time a process becomes the
   active one. See
   [which allocator is active](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/failover.md#which-allocator-is-active).
-- **No timer and no thread.** You call `poll` when `next_poll` says so.
+- **No timer, no thread and no lock.** You call `poll` when `next_poll` says
+  so.
+- **No guess of the demand.** You say what a client wants, with `set_wants`.
 - **No storage.** The allocator keeps its state in memory.
 
 ## Features

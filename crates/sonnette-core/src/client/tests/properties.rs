@@ -15,6 +15,8 @@ enum Step {
     SendFailed(usize),
     SetWants(u64),
     Acquire(u64),
+    /// Waits until the time that `next_available` gives, then acquires.
+    AcquireLater(u64),
 }
 
 /// What the allocator would answer to one request.
@@ -34,6 +36,7 @@ fn any_step() -> impl Strategy<Value = Step> {
         1 => (0..2_usize).prop_map(Step::SendFailed),
         1 => (0..300_u64).prop_map(Step::SetWants),
         6 => prop_oneof![0..4_u64, 0..200_u64].prop_map(Step::Acquire),
+        3 => prop_oneof![0..4_u64, 0..200_u64].prop_map(Step::AcquireLater),
     ]
 }
 
@@ -154,6 +157,39 @@ impl<G: Fn(u64, u64) -> u64> Model<G> {
     }
 }
 
+/// Checks `next_available` against `try_acquire`, and returns the time after
+/// that: nothing is admitted before the time that it gives, and `n` is
+/// admitted then, unless the lease ends first.
+fn acquire_later<F: FallbackPolicy<u64>, G: Fn(u64, u64) -> u64>(
+    client: &mut Tested<F>,
+    model: &mut Model<G>,
+    now: Nanos,
+    n: u64,
+) -> Nanos {
+    let next = client.next_available(now, &'t', &'r', n);
+    assert_eq!(client.next_available(now, &'t', &'r', n), next);
+    // The same limit until then.
+    let end = model.lease.map_or(Nanos(u64::MAX), |(_, expiry)| expiry);
+    let Some(at) = next.filter(|&at| at <= end) else {
+        // Not under this limit: not now, nor at its end.
+        for now in [now, end.min(now.saturating_add(secs(100)))] {
+            model.advance(now);
+            assert!(!client.try_acquire(now, &'t', &'r', n));
+        }
+        return end.min(now.saturating_add(secs(100)));
+    };
+    if at > now {
+        for before in [now, Nanos(now.0.midpoint(at.0)), Nanos(at.0 - 1)] {
+            model.advance(before);
+            assert!(!client.try_acquire(before, &'t', &'r', n));
+        }
+    }
+    model.advance(at);
+    assert!(client.try_acquire(at, &'t', &'r', n), "{n} at {at:?}");
+    model.admit(at, n);
+    at
+}
+
 /// Runs the steps beside the model. Returns all that the client answered.
 fn run<F: FallbackPolicy<u64>>(
     fallback: F,
@@ -174,7 +210,7 @@ fn run<F: FallbackPolicy<u64>>(
         }
         model.advance(now);
         match step {
-            Step::Wait(_) => {}
+            Step::Wait(_) | Step::AcquireLater(_) => {}
             Step::Poll => {
                 let request = client.poll(now).expect("due at the time of next_poll");
                 assert!(!model.waiting, "two requests at a time");
@@ -217,6 +253,10 @@ fn run<F: FallbackPolicy<u64>>(
                     model.admit(now, n);
                 }
             }
+        }
+        if let Step::AcquireLater(n) = step {
+            now = acquire_later(&mut client, &mut model, now, n);
+            log.push(format!("{now:?} {n}"));
         }
         // I2: exactly the lease of the last grant applied, until its bound.
         let lease = client.lease(now, &'t', &'r');

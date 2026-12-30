@@ -115,6 +115,11 @@ capacity goes down, the leases that are already out stay valid until each
 client refreshes: [invariants.md](invariants.md), "Shrink windows", and the
 worked example in [algorithms.md](algorithms.md).
 
+The weights of the tenants can be replaced in the same way
+(`Allocator::set_weights`; D13). The capacity does not change, so the books
+stay within it, and the shares are the new ones after three rounds of
+refreshes.
+
 ### Validation
 
 Source: server.go:373-415. `wants` is not negative (the type makes this

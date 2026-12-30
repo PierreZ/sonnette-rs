@@ -6,7 +6,8 @@ use core::num::NonZeroU64;
 /// capacity, for the algorithms that share one.
 ///
 /// The answer for a tenant must stay the same until the caller changes the
-/// weights on purpose: the shares are computed again with each request.
+/// weights on purpose, with [`Allocator::set_weights`](crate::Allocator::set_weights):
+/// the shares are computed again with each request.
 ///
 /// Source: `docs/design/algorithms.md`, "Weights";
 /// `docs/design/deviations.md`, D13. Doorman has a number of subclients per

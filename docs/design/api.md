@@ -94,6 +94,11 @@ pub trait Timestamp: Copy + Ord + Debug {
 }
 ```
 
+`Nanos` and `NanosDuration` convert from a `core::time::Duration`
+(saturating), and `NanosDuration` converts back (exact). So a program passes
+`instant.elapsed().into()` as `now`, and can sleep until a time that the core
+gave.
+
 The core never asks for the current time. Every method that needs it takes
 `now`. If a caller passes a `now` that is earlier than one it passed
 before, the core uses the later of the two (OQ-S12).
@@ -274,12 +279,18 @@ impl Allocator {
     pub fn set_resource_with_store(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
                                    store: impl FnOnce() -> S);
     pub fn remove_resource(&mut self, resource: &R);
+    /// Replaces the weights. They apply from the next decision.
+    pub fn set_weights(&mut self, weights: W);
     pub fn on_request(&mut self, now: I, request: &Request) -> Response;
     pub fn on_release(&mut self, now: I, release: &Release);
     /// Removes expired leases of every resource. Optional: `on_request`
     /// cleans the resources it touches.
     pub fn on_tick(&mut self, now: I);
     pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus<Q>>;
+    /// The configured resources, in order.
+    pub fn resources(&self) -> impl Iterator<Item = &R>;
+    /// The leases that `status` sums, in key order: who holds what.
+    pub fn for_each_lease(&self, now: I, resource: &R, f: impl FnMut(&T, &C, &StoredLease<Q, I>));
 }
 
 /// The sums are in units, as in `LeaseStore`. Expired leases do not count.
@@ -301,7 +312,8 @@ invalid configuration does not exist and `set_resource` cannot fail.
 
 Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
 190-204 for `status` (sum of has, sum of wants, count, capacity, in
-learning mode).
+learning mode), 205-210 for `for_each_lease`; server.go:188-219 for
+`set_weights` and 930-945 for `resources`.
 
 ## The client
 
@@ -325,6 +337,11 @@ impl Client {
     pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> bool;
     /// All or nothing over several resources.
     pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool;
+    /// The earliest time at which `try_acquire` admits `n` under the limit in
+    /// force: `now` exactly when it would now, `None` when it never does.
+    pub fn next_available(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Option<I>;
+    /// The same for `try_acquire_all`.
+    pub fn next_available_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Option<I>;
     /// The limit in force: that of the lease, or of the fallback.
     pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Option<Limit<Q>>;
     /// The lease alone, if there is one that has not expired.
@@ -351,6 +368,10 @@ million because there is no `f64` (D5). For something that the
 client does not use, `limit` and `lease` answer `None` and `try_acquire`
 refuses. `next_poll` and `lease` take `&self` and do not record
 the time that they are given.
+
+`next_available` is for a program that waits, or that answers "retry after"
+(Doorman's `Wait`, ratelimiter.go:214-228). It reserves nothing, and it does
+not look past the end of the lease (OQ-S28).
 
 `with_first_seq` is for a client that restarts under the same identifier
 (OQ-S26).

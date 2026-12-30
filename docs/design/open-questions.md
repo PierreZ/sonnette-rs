@@ -141,6 +141,7 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S23 | Does a new token bucket start full or empty? | Empty, also after a limit of `Unlimited` | Sources: nothing. A full one would let a client that restarts admit a burst that the allocator never granted |
 | OQ-S24 | Does the status of a resource count leases that have expired but are not cleaned yet? | No. `status` skips them and changes nothing | Doorman's `Status` sums the store as it is (resource.go:190-204), up to one cleaning late. The caller gives the time, so the exact answer is available |
 | OQ-S25 | Can a large change of demand cut short the wait after a failure? | No. A resource that is added does | design.md:386-389 lets a client ask before the *refresh interval* has expired, and says nothing about the wait after a failure. In the Go client only a new resource cuts that wait (client.go:231-237). A spike of demand must not add load to an allocator that is in trouble |
+| OQ-S28 | The client says when work can start (`next_available`). What if the lease ends before that time? | The answer is for the limit in force now, and it does not look past the end of the lease. The documentation says so, and the program calls `try_acquire` again at that time | Sources: nothing. Doorman's `Wait` (ratelimiter.go:214-228) blocks until the limiter lets the caller go, whatever happens to the lease. In most cases a refresh replaces the lease before it ends, so the limit after its end is a guess |
 
 ### Not confirmed in a source
 

@@ -335,29 +335,53 @@ where
     /// Source: `docs/design/dimensions.md`; `docs/design/deviations.md`, D10.
     pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool {
         let now = self.advance(now);
-        let mut sums = BTreeMap::new();
-        for (resource, n) in needs {
-            *sums.entry(resource).or_insert(0) += u128::from(n.to_units());
-        }
-        let mut amounts = Vec::with_capacity(sums.len());
-        for (resource, units) in sums {
-            let n = Q::from_units_saturating(units);
-            let Some(entry) = find(&mut self.entries, tenant, resource) else {
-                return false;
-            };
-            entry.expire(now, &self.config.fallback);
-            // `now` exactly when `try_acquire` would admit it.
-            if u128::from(n.to_units()) != units
-                || entry.limiter.next_available(now, n) != Some(now)
-            {
-                return false;
-            }
-            amounts.push((resource, n));
+        let Some(amounts) = total(needs) else {
+            return false;
+        };
+        // `now` exactly when `try_acquire` would admit all of them.
+        if self.earliest(now, tenant, &amounts) != Some(now) {
+            return false;
         }
         amounts.into_iter().all(|(resource, n)| {
             let entry = find(&mut self.entries, tenant, resource);
             entry.is_some_and(|entry| entry.limiter.try_acquire(now, n))
         })
+    }
+
+    /// The earliest time at which [`try_acquire`](Self::try_acquire) admits
+    /// `n` units, for a program that waits or that answers "retry later". It
+    /// is `now` exactly when it would admit them now, and it takes nothing.
+    ///
+    /// `None` when the client does not use the resource, or when the limit in
+    /// force never admits `n`: a rate of zero, or more than the limiter holds.
+    /// A later response can change that.
+    ///
+    /// The answer holds while the limit in force stays the same and nothing
+    /// else is admitted. It is not a reservation, so call `try_acquire` at
+    /// that time. In particular, it does not look past the
+    /// [expiry](Lease::expiry) of the lease: when the lease ends before that
+    /// time, the fallback limit applies from then on, and the work may be
+    /// admitted earlier, later or never.
+    ///
+    /// Source: Doorman ratelimiter.go:214-228 (`Wait`);
+    /// `docs/design/deviations.md`, D10; `docs/design/open-questions.md`,
+    /// OQ-S28.
+    pub fn next_available(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Option<I> {
+        let latest = self.advance(now);
+        let at = self.earliest(latest, tenant, &[(resource, n)])?;
+        Some(if at == latest { now } else { at })
+    }
+
+    /// As [`next_available`](Self::next_available), for
+    /// [`try_acquire_all`](Self::try_acquire_all): the earliest time at which
+    /// all of `needs` are admitted together. `None` when one of them never is.
+    ///
+    /// Source: `docs/design/dimensions.md`; `docs/design/deviations.md`, D10;
+    /// `docs/design/open-questions.md`, OQ-S28.
+    pub fn next_available_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Option<I> {
+        let latest = self.advance(now);
+        let at = self.earliest(latest, tenant, &total(needs)?)?;
+        Some(if at == latest { now } else { at })
     }
 
     /// The limit in force: the capacity of the lease or, without one, the
@@ -381,6 +405,18 @@ where
         let now = self.latest(now);
         let entry = self.entries.get(tenant)?.get(resource)?;
         entry.lease.filter(|lease| lease.is_valid(now))
+    }
+
+    /// When all of `amounts` are available, each resource listed once. `now` is
+    /// the latest time seen.
+    fn earliest(&mut self, now: I, tenant: &T, amounts: &[(&R, Q)]) -> Option<I> {
+        let mut all = now;
+        for &(resource, n) in amounts {
+            let entry = find(&mut self.entries, tenant, resource)?;
+            entry.expire(now, &self.config.fallback);
+            all = all.max(entry.limiter.next_available(now, n)?);
+        }
+        Some(all)
     }
 
     /// The latest time seen, `now` included (OQ-S12).
@@ -424,6 +460,20 @@ where
                 .unwrap_or(DemandChange::NONE),
         }
     }
+}
+
+/// The sum of the amounts of each resource, or `None` when the quantity cannot
+/// express one.
+fn total<R: Ord, Q: Quantity>(needs: &[(R, Q)]) -> Option<Vec<(&R, Q)>> {
+    let mut sums = BTreeMap::new();
+    for (resource, n) in needs {
+        *sums.entry(resource).or_insert(0) += u128::from(n.to_units());
+    }
+    let amount = |(resource, units)| {
+        let n = Q::from_units_saturating(units);
+        (u128::from(n.to_units()) == units).then_some((resource, n))
+    };
+    sums.into_iter().map(amount).collect()
 }
 
 /// The entry of a (tenant, resource). It borrows the map only, and clones no

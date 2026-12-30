@@ -159,6 +159,18 @@ where
         self.resources.remove(resource);
     }
 
+    /// Replaces the weights of the tenants. The leases are kept, and the new
+    /// weights apply from the next decision, as a new capacity does. The books
+    /// stay within the capacity: a tenant whose share grows gets the rest once
+    /// the others have asked again.
+    ///
+    /// Source: Doorman server.go:188-219 (`LoadConfig`);
+    /// `docs/design/deviations.md`, D13; `docs/design/lease-protocol.md`,
+    /// "Capacity that changes".
+    pub fn set_weights(&mut self, weights: W) {
+        self.weights = weights;
+    }
+
     /// Decides how much the client may use of each resource that it asks for,
     /// and records it.
     ///
@@ -253,6 +265,39 @@ where
             }
         });
         Some(status)
+    }
+
+    /// The configured resources, in order.
+    ///
+    /// Source: Doorman server.go:930-945 (`Status`, which lists them);
+    /// `docs/design/deviations.md`, D16.
+    pub fn resources(&self) -> impl Iterator<Item = &R> {
+        self.resources.keys()
+    }
+
+    /// Calls `f` for each lease of a resource that is valid at `now`, in the
+    /// order of the tenants and then of the clients. The sums over them are
+    /// those of [`status`](Self::status). It calls nothing for a resource that
+    /// is not configured.
+    ///
+    /// Source: Doorman resource.go:205-210 and store.go:38-61
+    /// (`ResourceLeaseStatus`); `docs/design/deviations.md`, D16;
+    /// `docs/design/open-questions.md`, OQ-S24.
+    pub fn for_each_lease(
+        &self,
+        now: I,
+        resource: &R,
+        mut f: impl FnMut(&T, &C, &StoredLease<Q, I>),
+    ) {
+        let now = now.max(self.now);
+        let Some(resource) = self.resources.get(resource) else {
+            return;
+        };
+        resource.store.for_each(&mut |(tenant, client), lease| {
+            if now <= lease.expiry {
+                f(tenant, client, lease);
+            }
+        });
     }
 
     /// The latest time seen, `now` included (OQ-S12).

@@ -346,6 +346,27 @@ fn a_tick_cleans_and_the_status_does_not_count_what_expired() {
 }
 
 #[test]
+fn each_lease_is_listed_until_it_expires() {
+    let mut allocator = allocator(EqualWeights, 100, FairShare);
+    allocator.set_resource(Nanos(0), 'a', config(10, Static));
+    allocator.ask(0, 'Y', 1, 30);
+    allocator.ask(10, 'X', 2, 90);
+    let at = |now, resource| {
+        let mut leases = Vec::new();
+        allocator.for_each_lease(Nanos(now), &resource, |tenant, client, lease| {
+            leases.push((*tenant, *client, lease.has, lease.wants, lease.expiry.0));
+        });
+        leases
+    };
+    let late = ('X', 2, 70, 90, 10 + LEASE);
+    assert_eq!(at(LEASE, 'r'), [late, ('Y', 1, 30, 30, LEASE)]);
+    assert_eq!(at(LEASE + 1, 'r'), [late]);
+    assert_eq!(at(10, 'a'), []);
+    assert_eq!(at(10, 'x'), []);
+    assert_eq!(allocator.resources().collect::<Vec<_>>(), [&'a', &'r']);
+}
+
+#[test]
 fn a_new_configuration_does_not_ask_for_a_store() {
     let mut allocator = allocator(EqualWeights, 100, FairShare);
     allocator.ask(0, (), 0, 100);
@@ -558,6 +579,58 @@ proptest! {
         }
         for ((tenant, client), share) in driven.shares(&wants) {
             prop_assert_eq!(driven.allocator.held(tenant, client), Some(share));
+        }
+    }
+
+    /// `docs/design/lease-protocol.md`, "Capacity that changes", and
+    /// `docs/design/invariants.md`, I1.
+    #[test]
+    fn new_weights_give_new_shares_after_three_rounds(
+        (kind, weights, capacity) in driven(),
+        new_weights in prop::collection::vec(1..5_u64, usize::from(TENANTS)),
+        (wants, orders) in rounds(),
+    ) {
+        let mut driven = Driven::new(kind, weights, capacity);
+        // Three rounds with the old weights, then three with the new ones.
+        for turn in 0..2 {
+            for (tenant, client) in orders.iter().flatten().copied() {
+                driven.apply(Op::Ask(tenant, client, wants[&(tenant, client)]));
+                prop_assert!(driven.allocator.books() <= u128::from(capacity));
+            }
+            for ((tenant, client), share) in driven.shares(&wants) {
+                prop_assert_eq!(driven.allocator.held(tenant, client), Some(share));
+            }
+            if turn == 0 {
+                let books = driven.allocator.books();
+                driven.allocator.set_weights(Listed(new_weights.clone()));
+                prop_assert_eq!(driven.allocator.books(), books);
+            }
+        }
+    }
+
+    /// Any time, cleaned or not, and one that goes back.
+    #[test]
+    fn the_leases_add_up_to_the_status(
+        (kind, weights, capacity) in driven(),
+        ops in ops(),
+        ahead in 0..2 * LEASE,
+    ) {
+        let mut driven = Driven::new(kind, weights, capacity);
+        for op in ops {
+            driven.apply(op);
+            for now in [0, driven.now, driven.now + ahead] {
+                let mut keys = Vec::new();
+                let (mut has, mut wants) = (0, 0);
+                driven.allocator.for_each_lease(Nanos(now), &'r', |tenant, client, lease| {
+                    keys.push((*tenant, *client));
+                    has += u128::from(lease.has);
+                    wants += u128::from(lease.wants);
+                });
+                let status = driven.allocator.status(Nanos(now), &'r').unwrap();
+                prop_assert_eq!((has, wants), (status.sum_has, status.sum_wants));
+                prop_assert_eq!(keys.len(), status.leases);
+                prop_assert!(keys.is_sorted_by(|a, b| a < b));
+            }
         }
     }
 

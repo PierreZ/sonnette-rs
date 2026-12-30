@@ -30,6 +30,13 @@ cargo run -p sonnette --example quick_start
 One allocator shares 100 writes per second between two tenants, then stops
 answering. The example shows what each fallback mode does.
 
+```sh
+cargo run -p sonnette --example service
+```
+
+The same with threads, messages and a real clock: how to wire the library into
+a program.
+
 ## Build and test
 
 ```sh
