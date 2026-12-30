@@ -79,7 +79,7 @@ fn a_client_that_stops_gives_its_leases_back() {
     let findings = Findings::default();
     let each = findings.clone();
     let builder = Level::Calm
-        .processes()
+        .processes(Shape::Steady)
         .workload_factory(move || {
             Box::new(Leave(Driver::new(
                 Shape::Steady,

@@ -47,7 +47,7 @@ impl History {
             wants: WANTS,
             seq: 0,
         };
-        history.at(0, What::AllocatorBooted);
+        history.at(0, What::AllocatorBooted { allocator: 0 });
         for (resource, capacity) in (0..).zip(CAPACITIES) {
             history.configure(0, resource, capacity);
         }
@@ -78,6 +78,7 @@ impl History {
     fn configure(&mut self, ms: u64, resource: ResourceId, capacity: u64) {
         self.capacities[usize::try_from(resource).unwrap()] = capacity;
         let configured = What::ResourceConfigured {
+            allocator: 0,
             resource,
             capacity,
             lease_length: LEASE * 1_000_000,
@@ -105,12 +106,20 @@ impl History {
             for (client, shares) in (0..).zip(shares) {
                 self.seq += 1;
                 let (ms, seq) = (ms + 100 * client, self.seq);
-                self.at(ms, What::RequestSent { client, seq });
+                self.at(
+                    ms,
+                    What::RequestSent {
+                        client,
+                        seq,
+                        allocator: 0,
+                    },
+                );
                 let learning = ms <= LEASE;
                 let gets = |share| if learning { 0 } else { share };
                 let wants = self.wants[usize::try_from(client).unwrap()];
                 for (resource, (share, wants)) in (0..).zip(shares.into_iter().zip(wants)) {
                     let granted = What::Granted {
+                        allocator: 0,
                         key: key(client, resource),
                         seq,
                         wants,
@@ -156,6 +165,7 @@ impl History {
             demand: BTreeMap::new(),
             script: Vec::new(),
             faults: Duration::ZERO,
+            ring: None,
         }
     }
 

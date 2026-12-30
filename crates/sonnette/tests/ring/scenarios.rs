@@ -132,3 +132,32 @@ fn two_clients_with_different_lists() {
         assert_eq!((world.peak, world.lost), (CAPACITY, 0));
     }
 }
+
+/// `users` goes to a4 and comes back. a2 hears of it only when it is over. It must
+/// not go on with its old books: they are empty by then, and it would give client 1
+/// everything while client 2 still has a lease of a4.
+#[test]
+fn an_allocator_misses_a_list() {
+    for stored in [false, true] {
+        let mut world = settled(stored);
+        let list = world.new_list(&FOUR);
+        for name in ["a1", "a3", "a4"] {
+            world.bring(0, Process::Allocator(name), list);
+        }
+        for id in [1, 2] {
+            world.bring(0, Process::Client(id), list);
+        }
+        world.run(3 * LEASE);
+        let list = world.new_list(&THREE);
+        for name in FOUR {
+            world.bring(0, Process::Allocator(name), list);
+        }
+        world.bring(0, Process::Client(1), list);
+        world.bring(5 * SECOND, Process::Client(2), list);
+        world.run(6 * SECOND);
+        assert_eq!(world.is_learning("a2", "users"), Some(!stored));
+        world.run(3 * LEASE);
+        assert_eq!(world.held("users"), [Some(60), Some(60)]);
+        assert_eq!((world.peak, world.lost), (CAPACITY, 0));
+    }
+}

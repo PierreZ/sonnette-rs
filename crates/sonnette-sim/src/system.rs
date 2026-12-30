@@ -99,7 +99,7 @@ fn driven(
     let each = findings.clone();
     let workload = move || Box::new(Driver::new(shape, level, more, &each)) as _;
     run(
-        seeds(level.processes().workload_factory(workload)),
+        seeds(level.processes(shape).workload_factory(workload)),
         &findings,
     )
 }
@@ -175,6 +175,20 @@ impl fmt::Display for Report {
             let (seconds, millis) = (millis / 1_000, millis % 1_000);
             write!(f, "\nlongest time from the {from} to fair shares: ")?;
             write!(f, "{seconds}.{millis:03} s")?;
+        }
+        if let Some(time) = self.measures.two_owners {
+            let millis = time.div_ceil(1_000_000);
+            write!(f, "\nlongest time with two owners that clients ask: ")?;
+            write!(f, "{}.{:03} s", millis / 1_000, millis % 1_000)?;
+        }
+        let spreads = [
+            ("slowest list that did no harm", self.measures.slowest_safe),
+            ("fastest list that did", self.measures.fastest_unsafe),
+        ];
+        for (name, permille) in spreads {
+            let Some(permille) = permille else { continue };
+            write!(f, "\n{name}: {}.{} % of the ", permille / 10, permille % 10)?;
+            write!(f, "safe time")?;
         }
         if let Some(permille) = self.measures.rounding {
             write!(f, "\nrounding allowed in a group: at most ")?;

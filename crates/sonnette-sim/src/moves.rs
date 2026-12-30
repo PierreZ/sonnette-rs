@@ -3,10 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{Answer, ClientId, Event, Key, Mode, ResourceId, TenantId, What};
+use crate::event::{
+    AllocatorId, Answer, ClientId, Event, Key, Member, Mode, ResourceId, TenantId, What,
+};
+use crate::judge::{Moved, moved, two_owners};
 use crate::workload::Plan;
 
-/// The allocator started again.
+/// An allocator started again.
 pub const RESTARTED: &str = "allocator restarted";
 /// It started again while it was in learning mode.
 pub const RESTARTED_LEARNING: &str = "allocator restarted in learning mode";
@@ -71,6 +74,51 @@ struct Period {
     limiting: bool,
 }
 
+/// An allocator is new in the list.
+pub const JOINED: &str = "allocator joined";
+/// An allocator is not in the list any more.
+pub const LEFT: &str = "allocator left";
+/// An allocator has another weight.
+pub const REWEIGHED: &str = "allocator reweighed";
+/// A list gave a resource another owner.
+pub const MOVED: &str = "resource moved";
+/// A list gave a group another owner.
+pub const GROUP_MOVED: &str = "group moved";
+/// A process got a list without the one before.
+pub const SKIPPED: &str = "list skipped";
+/// An allocator ran on with an old list until the end.
+pub const NEVER_TOLD: &str = "allocator without the newest list";
+/// A client asked an allocator that did not own the resource, or not yet.
+pub const NOT_OWNER: &str = "request to an allocator that does not own it";
+/// A client asked an allocator that did not run.
+pub const NO_ANSWER: &str = "request to an allocator that is down";
+/// A client got back from a new owner what it had from the old one.
+pub const KEPT: &str = "lease kept through a move";
+/// Two allocators had clients for one resource.
+pub const TWO_OWNERS: &str = "two owners";
+/// And the capacity was out more than once.
+pub const TWICE: &str = "capacity out twice";
+/// A resource moved within the safe time.
+pub const SAFE: &str = "list within the safe time";
+/// The same, to an allocator that started late.
+pub const SAFE_LATE: &str = "list within the safe time of a late start";
+/// What a campaign on a ring must do too.
+pub const RING: [&str; 13] = [
+    JOINED,
+    LEFT,
+    REWEIGHED,
+    MOVED,
+    GROUP_MOVED,
+    SKIPPED,
+    NEVER_TOLD,
+    NOT_OWNER,
+    NO_ANSWER,
+    KEPT,
+    TWO_OWNERS,
+    SAFE,
+    SAFE_LATE,
+];
+
 /// One request of a client.
 struct Asked {
     /// Which start of the client sent it.
@@ -86,27 +134,48 @@ pub fn reached(events: &[Event], plan: &Plan) -> BTreeSet<&'static str> {
     for event in events {
         run.follow(event, plan);
     }
+    let is_old = |(member, version): (&Member, &u64)| {
+        matches!(member, Member::Allocator(_)) && *version < run.newest
+    };
+    if run.lists.iter().any(is_old) {
+        run.reached.insert(NEVER_TOLD);
+    }
     run.count_lost();
+    run.count_moves(events, plan);
     run.reached
+}
+
+/// The lives of one allocator.
+#[derive(Default)]
+struct Boots {
+    count: u64,
+    last: u64,
+    /// Its longest learning mode since then.
+    learning: u64,
 }
 
 #[derive(Default)]
 struct Run {
     reached: BTreeSet<&'static str>,
-    boots: u64,
-    booted: u64,
-    /// The longest learning mode of the allocator.
-    learning: u64,
+    /// The lives of each allocator.
+    boots: BTreeMap<AllocatorId, Boots>,
     capacities: BTreeMap<ResourceId, u64>,
     /// The sum of the leases of each resource, and whether the last grant was
     /// in learning mode.
-    books: BTreeMap<ResourceId, (u128, bool)>,
-    booked: BTreeMap<Key, u64>,
-    held: BTreeMap<Key, u64>,
+    books: BTreeMap<(AllocatorId, ResourceId), (u128, bool)>,
+    booked: BTreeMap<(AllocatorId, Key), u64>,
+    /// What each client holds, and from whom.
+    held: BTreeMap<Key, (AllocatorId, u64)>,
     /// The keys whose lease has expired.
     expired: BTreeSet<Key>,
-    /// The grants of this allocator, by key and `seq`.
-    grants: BTreeSet<(Key, u64)>,
+    /// The grants of each allocator in this life, by key and `seq`.
+    grants: BTreeSet<(AllocatorId, Key, u64)>,
+    /// Who granted it, in any life.
+    granters: BTreeMap<(Key, u64), AllocatorId>,
+    /// The list of each process that runs, and the newest one.
+    lists: BTreeMap<Member, u64>,
+    newest: u64,
+    running: BTreeSet<AllocatorId>,
     lives: BTreeMap<ClientId, u64>,
     asked: BTreeMap<(ClientId, u64), Asked>,
     /// The period of each machine.
@@ -115,37 +184,10 @@ struct Run {
 
 impl Run {
     fn follow(&mut self, event: &Event, plan: &Plan) {
+        self.follow_allocators(event, plan);
         match event.what {
             What::Moved(_) | What::ClaimForged { .. } | What::Count(_) => {
                 self.reached.insert(event.what.kind());
-            }
-            What::AllocatorBooted => {
-                self.boots += 1;
-                if self.boots > 1 {
-                    self.reached.insert(RESTARTED);
-                    if event.at - self.booted < self.learning {
-                        self.reached.insert(RESTARTED_LEARNING);
-                    }
-                }
-                self.booted = event.at;
-                self.learning = 0;
-                self.books.clear();
-                self.booked.clear();
-                self.grants.clear();
-            }
-            What::ResourceConfigured {
-                resource,
-                capacity,
-                learning_mode_duration,
-                ..
-            } => {
-                self.capacities.insert(resource, capacity);
-                self.learning = self.learning.max(learning_mode_duration);
-            }
-            What::Granted { .. } => self.granted(event, plan),
-            What::Freed { key, books, .. } => {
-                self.booked.remove(&key);
-                self.books.entry(key.resource).or_default().0 = books;
             }
             What::Answered {
                 client,
@@ -165,6 +207,7 @@ impl Run {
             What::UsageGiven { .. } => self.end_period(event, plan),
             What::ClientBooted { client } => {
                 self.periods.remove(&client);
+                self.lists.remove(&Member::Client(client));
                 let life = self.lives.entry(client).or_default();
                 *life += 1;
                 if *life > 1 {
@@ -175,7 +218,12 @@ impl Run {
                 self.held.retain(|key, _| key.client != client);
                 self.expired.retain(|key| key.client != client);
             }
-            What::RequestSent { client, seq } => {
+            What::RequestSent {
+                client,
+                seq,
+                allocator,
+            } => {
+                self.look_for_owner(client, allocator, plan);
                 let asked = Asked {
                     life: self.lives.get(&client).copied().unwrap_or(0),
                     granted: false,
@@ -192,9 +240,12 @@ impl Run {
                     self.reached.insert(RESPONSE_LATE);
                 }
             }
-            What::ResponseApplied { key, capacity, .. } => {
+            What::ResponseApplied {
+                key, seq, capacity, ..
+            } => {
                 self.expired.remove(&key);
-                self.held.insert(key, capacity);
+                let by = self.granters.get(&(key, seq)).copied().unwrap_or(0);
+                self.held.insert(key, (by, capacity));
                 self.look_for_shrink(key);
             }
             What::LeaseDropped { key } => {
@@ -212,6 +263,71 @@ impl Run {
             What::ReleaseSent { key } | What::LeftSilently { key } => {
                 self.held.remove(&key);
                 self.expired.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
+    /// What the allocators do, and their lists.
+    fn follow_allocators(&mut self, event: &Event, plan: &Plan) {
+        match event.what {
+            What::AllocatorBooted { allocator } => {
+                let boots = self.boots.entry(allocator).or_default();
+                boots.count += 1;
+                if boots.count > 1 {
+                    self.reached.insert(RESTARTED);
+                    if event.at - boots.last < boots.learning {
+                        self.reached.insert(RESTARTED_LEARNING);
+                    }
+                }
+                boots.last = event.at;
+                boots.learning = 0;
+                self.books.retain(|(it, _), _| *it != allocator);
+                self.booked.retain(|(it, _), _| *it != allocator);
+                self.grants.retain(|(it, _, _)| *it != allocator);
+                self.lists.remove(&Member::Allocator(allocator));
+                self.running.insert(allocator);
+            }
+            What::AllocatorStopped { allocator } => {
+                self.running.remove(&allocator);
+                self.lists.remove(&Member::Allocator(allocator));
+            }
+            What::ListPublished { version } => self.published(version, plan),
+            What::ListSeen { member, version } => {
+                let before = self.lists.insert(member, version);
+                if before.is_some_and(|before| before + 1 < version) {
+                    self.reached.insert(SKIPPED);
+                }
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => {
+                self.books.remove(&(allocator, resource));
+                let forgotten = (allocator, resource);
+                self.booked
+                    .retain(|(it, key), _| (*it, key.resource) != forgotten);
+            }
+            What::ResourceConfigured {
+                allocator,
+                resource,
+                capacity,
+                learning_mode_duration,
+                ..
+            } => {
+                self.capacities.insert(resource, capacity);
+                let boots = self.boots.entry(allocator).or_default();
+                boots.learning = boots.learning.max(learning_mode_duration);
+            }
+            What::Granted { .. } => self.granted(event, plan),
+            What::Freed {
+                allocator,
+                key,
+                books,
+                ..
+            } => {
+                self.booked.remove(&(allocator, key));
+                self.books.entry((allocator, key.resource)).or_default().0 = books;
             }
             _ => {}
         }
@@ -250,6 +366,7 @@ impl Run {
 
     fn granted(&mut self, event: &Event, plan: &Plan) {
         let What::Granted {
+            allocator,
             key,
             seq,
             has,
@@ -261,14 +378,21 @@ impl Run {
         else {
             return;
         };
-        if learning && self.boots > 1 {
+        let other = |(by, _): &(AllocatorId, u64)| *by != allocator;
+        if learning && capacity > 0 && self.held.get(&key).is_some_and(other) {
+            self.reached.insert(KEPT);
+        }
+        let boots = self.boots.get(&allocator).map_or(0, |it| it.count);
+        if learning && boots > 1 {
             match has {
                 None => self.reached.insert(NOTHING_NEW),
                 Some(_) if capacity > 0 => self.reached.insert(GIVEN_BACK),
                 Some(_) => false,
             };
         }
-        let before = self.books.insert(key.resource, (books, learning));
+        let before = self
+            .books
+            .insert((allocator, key.resource), (books, learning));
         let planned = plan.resources.get(&key.resource);
         let limit = self.capacities.get(&key.resource).copied().unwrap_or(0);
         if let Some((before, true)) = before
@@ -278,22 +402,97 @@ impl Run {
         {
             self.reached.insert(LEARNED_TOO_MUCH);
         }
-        if !self.grants.insert((key, seq)) {
+        if !self.grants.insert((allocator, key, seq)) {
             self.reached.insert(REQUEST_TWICE);
         }
         if let Some(asked) = self.asked.get_mut(&(key.client, seq)) {
             asked.granted = true;
         }
-        self.booked.insert(key, capacity);
+        self.granters.insert((key, seq), allocator);
+        self.booked.insert((allocator, key), capacity);
         self.look_for_shrink(key);
     }
 
     fn look_for_shrink(&mut self, key: Key) {
-        if let (Some(held), Some(booked)) = (self.held.get(&key), self.booked.get(&key))
-            && held > booked
+        if let Some((by, held)) = self.held.get(&key)
+            && self.booked.get(&(*by, key)).is_some_and(|it| held > it)
         {
             self.reached.insert(SHRINK);
         }
+    }
+
+    /// What the program changed with a list.
+    fn published(&mut self, version: u64, plan: &Plan) {
+        self.newest = version;
+        let Some(ring) = plan.ring.as_ref().filter(|_| version > 1) else {
+            return;
+        };
+        let (before, after) = (ring.list(version - 1), ring.list(version));
+        let is_moved = |it: &ResourceId| before.owners.get(it) != after.owners.get(it);
+        let mut in_both = before.allocators.iter();
+        let done = [
+            (
+                JOINED,
+                after
+                    .allocators
+                    .keys()
+                    .any(|it| !before.allocators.contains_key(it)),
+            ),
+            (
+                LEFT,
+                before
+                    .allocators
+                    .keys()
+                    .any(|it| !after.allocators.contains_key(it)),
+            ),
+            (
+                REWEIGHED,
+                in_both.any(|(it, old)| after.allocators.get(it).is_some_and(|new| new != old)),
+            ),
+            (MOVED, plan.resources.keys().any(is_moved)),
+            (GROUP_MOVED, plan.group().iter().any(is_moved)),
+        ];
+        let done = done.into_iter().filter(|(_, is_done)| *is_done);
+        self.reached.extend(done.map(|(name, _)| name));
+    }
+
+    /// A client asks an allocator, which can be down or have another list.
+    fn look_for_owner(&mut self, client: ClientId, allocator: AllocatorId, plan: &Plan) {
+        let Some(ring) = &plan.ring else {
+            return;
+        };
+        if !self.running.contains(&allocator) {
+            self.reached.insert(NO_ANSWER);
+            return;
+        }
+        let owned = |member: Member| -> BTreeSet<ResourceId> {
+            let list = self.lists.get(&member).map(|it| ring.list(*it));
+            let owners = list.into_iter().flat_map(|list| &list.owners);
+            let own = owners.filter(|(_, owner)| **owner == allocator);
+            own.map(|(resource, _)| *resource).collect()
+        };
+        let asked = owned(Member::Client(client));
+        let owns = owned(Member::Allocator(allocator));
+        let mut asked = asked.iter().filter(|it| plan.resources.contains_key(it));
+        if asked.any(|it| !owns.contains(it)) {
+            self.reached.insert(NOT_OWNER);
+        }
+    }
+
+    /// What the judges of a ring find in the whole run.
+    fn count_moves(&mut self, events: &[Event], plan: &Plan) {
+        if plan.ring.is_none() {
+            return;
+        }
+        let moves = moved(events, plan);
+        let done = [
+            (TWO_OWNERS, two_owners(events, plan).is_some()),
+            (TWICE, moves.iter().any(Moved::is_out_twice)),
+            (SAFE, moves.iter().any(|it| it.is_safe() && !it.is_late)),
+            (SAFE_LATE, moves.iter().any(|it| it.is_safe() && it.is_late)),
+        ];
+        let done = done.into_iter().filter(|(_, is_done)| *is_done);
+        self.reached.extend(done.map(|(name, _)| name));
     }
 
     /// A request is lost for good when nothing came of it until the end, and

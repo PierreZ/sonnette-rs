@@ -16,7 +16,11 @@ const KEY: Key = Key {
     resource: 0,
 };
 
-const SENT: fn(u64) -> What = |seq| What::RequestSent { client: 0, seq };
+const SENT: fn(u64) -> What = |seq| What::RequestSent {
+    client: 0,
+    seq,
+    allocator: 0,
+};
 const ARRIVED: fn(u64) -> What = |seq| What::ResponseArrived { client: 0, seq };
 const CLIENT: What = What::ClientBooted { client: 0 };
 const GONE: What = What::ClientStopped { client: 0 };
@@ -24,6 +28,7 @@ const DROPPED: What = What::LeaseDropped { key: KEY };
 
 fn granted(seq: u64, has: Option<u64>, capacity: u64, learning: bool) -> What {
     What::Granted {
+        allocator: 0,
         key: KEY,
         seq,
         wants: 10,
@@ -51,6 +56,7 @@ fn fallback(mode: Mode) -> What {
 }
 
 const CONFIGURED: What = What::ResourceConfigured {
+    allocator: 0,
     resource: 0,
     capacity: 100,
     lease_length: 5,
@@ -85,8 +91,9 @@ fn check(events: &[What], expected: &[&str]) {
         demand: BTreeMap::new(),
         script: Vec::new(),
         faults: Duration::ZERO,
+        ring: None,
     };
-    let start = [What::AllocatorBooted, CONFIGURED, CLIENT];
+    let start = [What::AllocatorBooted { allocator: 0 }, CONFIGURED, CLIENT];
     let events = start.iter().chain(events);
     let events: Vec<_> = (0..)
         .zip(events)
@@ -122,7 +129,7 @@ fn an_allocator_can_restart() {
     let back = granted(0, Some(5), 5, true);
     // The first allocator starts in learning mode too.
     check(&[new, back], &[moves::REQUEST_TWICE]);
-    let boot = What::AllocatorBooted;
+    let boot = What::AllocatorBooted { allocator: 0 };
     let wait = What::DemandSeen { key: KEY, wants: 1 };
     let late = [wait, wait, wait, boot, CONFIGURED];
     check(&late, &[moves::RESTARTED]);

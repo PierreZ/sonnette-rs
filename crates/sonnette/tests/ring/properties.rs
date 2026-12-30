@@ -15,10 +15,8 @@ const fn safe(wait: u64) -> u64 {
     (usable - REFRESH - wait) * RIGHT / (RIGHT + DRIFT)
 }
 
-/// The floor of the refresh interval: 37 s.
-const SAFE: u64 = safe(5 * SECOND);
-/// The request timeout, and the backoff after six failures: 33 s.
-const SAFE_WITHOUT_ANSWER: u64 = safe(5 * SECOND + 3_720_000_000);
+/// The refresh interval, after an answer without a grant: 32 s.
+const SAFE: u64 = safe(REFRESH);
 
 /// What happens in one world.
 #[derive(Clone, Debug)]
@@ -134,10 +132,11 @@ proptest! {
         check_safe(&Plan { ready: true, ..plan })?;
     }
 
-    /// The same, where an allocator that has no list does not answer at all.
+    /// The same, where an allocator that has no list does not answer at all. The
+    /// request timeout and the backoff are shorter than the refresh interval here.
     #[test]
     fn a_new_allocator_that_starts_late_does_no_harm(
-        plan in plan(1, SAFE_WITHOUT_ANSWER, 0),
+        plan in plan(1, SAFE, 0),
     ) {
         check_safe(&plan)?;
     }

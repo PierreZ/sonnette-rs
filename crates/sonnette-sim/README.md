@@ -3,10 +3,10 @@
 The simulation of sonnette under
 [moonpool](https://github.com/PierreZ/moonpool). Test only, never published.
 
-One allocator and three to eight clients run the code of `sonnette`, each in a
-process of its own. They talk by datagrams on a simulated network, on
-simulated clocks, all from one seed: the same seed gives the same run. The
-processes keep nothing on a disk.
+One allocator, or a ring of two to four, and three to eight clients run the
+code of `sonnette`, each in a process of its own. They talk by datagrams on a
+simulated network, on simulated clocks, all from one seed: the same seed gives
+the same run. The processes keep nothing on a disk.
 
 The design is in `docs/design/simulation.md`, and the properties that a run
 must have are in `docs/design/invariants.md`.
@@ -27,7 +27,7 @@ On most seeds, some clients also have a machine that can do less than their
 quotas allow, and that refuses work when it is full. Its usage reaches sonnette late,
 and sometimes not at all.
 
-There are two shapes of run:
+There are three shapes of run:
 
 - **Steady**: every resource is in a group or shared by `FairShare`, and each client wants the
   same until the end.
@@ -38,6 +38,10 @@ There are two shapes of run:
   false claims, an extreme weight), and those of a nemesis (new weights, all
   clients at once, a tenant that leaves and comes back at one instant). Over a
   campaign, some seed must have made each of them.
+
+- **Ring**: as mixed, on two to four allocators whose list changes one to three
+  times. The list reaches each process late, and some allocators never hear that
+  they are out.
 
 A campaign also has a level of faults:
 
@@ -72,6 +76,8 @@ A run goes like this:
 | `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds. A group is judged as a whole |
 | `answer` | Each piece of work gets the answer that the quotas and the machine have to give, and a refusal takes nothing |
 | `relief` | A machine that limits goes back under its limit in time |
+| `owner` | Only the owner of a resource grants it, and one lease after the lists agree nobody has a lease of another one |
+| `move` | A list that travels fast enough puts nothing out twice, and costs no client its lease |
 
 The shares come from an oracle that computes them from the demand alone, with
 no code of `sonnette`. The report of a campaign prints numbers that no judge

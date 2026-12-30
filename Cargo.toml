@@ -26,6 +26,7 @@ serde_json = "1"
 sonnette = { path = "crates/sonnette" }
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
+md5 = "0.8"
 
 # moonpool is pinned to the commit of its main branch that Paros uses. Every
 # moonpool crate of the build comes from that one commit, so the parts of the

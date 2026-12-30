@@ -1,9 +1,12 @@
-//! The allocator, in a process of its own.
+//! An allocator, in a process of its own.
+//!
+//! On a ring there are several. Each one serves what it owns by its own list
+//! (`docs/design/ring.md`), and grants nothing for the rest.
 //!
 //! It keeps nothing on a disk: each boot has a new [`Allocator`] with no
 //! lease, so each boot starts in learning mode.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,21 +15,28 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, SimContext, SimulationResult, TimeProvider,
 };
 use sonnette::core::Allocator;
-use sonnette::{Drf, LeaseChange, Nanos, NanosDuration, Release, Request};
+use sonnette::{
+    Drf, LeaseChange, Nanos, NanosDuration, Release, Request, ResourceConfig, Ring, SavedResource,
+};
 
 use crate::event::{
-    ClientId, Key, LastWord, Registry, ResourceId, Settings, TenantId, What, nanos,
+    AllocatorId, ClientId, Key, LastWord, Member, Registry, ResourceId, Settings, TenantId, What,
+    nanos,
 };
+use crate::ring::RingPlan;
 use crate::wire::{LARGEST, Message, PORT};
 use crate::workload::{Plan, PlannedResource, TenantWeights};
 
-/// The group of the allocator, and the name of its process.
+/// The group of the allocators, and the name of its process.
 pub const GROUP: &str = "allocator";
 
 /// How often it removes the expired leases of every resource.
 const TICK: NanosDuration = NanosDuration::from_secs(1);
 
-/// The process of the allocator.
+/// How often one that is out of order looks if it can start.
+const REST: Duration = Duration::from_millis(250);
+
+/// The process of an allocator.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AllocatorProcess;
 
@@ -39,71 +49,120 @@ impl Process for AllocatorProcess {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let (registry, plan) = Registry::ready(ctx).await?;
         let at = format!("{}:{PORT}", ctx.my_ip());
-        let socket = ctx.network().bind_udp(&at).await?;
-        let now = || Nanos(nanos(ctx.time().now()));
-
-        let _last = LastWord(registry.clone(), What::AllocatorStopped);
-        let mut server = Server::boot(now(), plan, registry);
-        let mut tick = now().0 + TICK.0;
-        let mut datagram = vec![0; LARGEST];
+        let id = ctx.client_id() as AllocatorId;
         loop {
-            let wait = Duration::from_nanos(tick.saturating_sub(now().0));
-            let received = moonpool_sim::select! {
-                () = ctx.shutdown().cancelled() => return Ok(()),
-                received = socket.recv_from(&mut datagram) => Some(received?),
-                _ = ctx.time().sleep(wait) => None,
-            };
-            // Before any decision, so that a change counts from its instant.
-            server.follow_settings(now());
-            if now().0 >= tick {
-                server.on_tick(now());
-                tick = now().0 + TICK.0;
-            }
-            let Some((length, from)) = received else {
-                continue;
-            };
-            match Message::decode(&datagram[..length]) {
-                Some(Message::Request(request)) => {
-                    let response = server.on_request(now(), &request);
-                    // The client asks again if this fails.
-                    let _ = socket.send_to(&response.encode(), from).await;
+            while registry.is_off(id) {
+                moonpool_sim::select! {
+                    () = ctx.shutdown().cancelled() => return Ok(()),
+                    _ = ctx.time().sleep(REST) => {}
                 }
-                Some(Message::Release(release)) => server.on_release(now(), &release),
-                Some(Message::Response(_)) | None => {}
             }
+            if let End::Shutdown = serve(ctx, id, &at, &registry, &plan).await? {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Why an allocator stops.
+enum End {
+    /// The simulation asks for it.
+    Shutdown,
+    /// The plan has it out of order from now on.
+    Off,
+}
+
+/// One life of an allocator. All that it has is gone after it.
+async fn serve(
+    ctx: &SimContext,
+    id: AllocatorId,
+    at: &str,
+    registry: &Registry,
+    plan: &Arc<Plan>,
+) -> SimulationResult<End> {
+    let socket = ctx.network().bind_udp(at).await?;
+    let now = || Nanos(nanos(ctx.time().now()));
+    let _last = LastWord(registry.clone(), What::AllocatorStopped { allocator: id });
+    let mut server = Server::boot(now(), id, plan.clone(), registry.clone());
+    let mut tick = now().0 + TICK.0;
+    let mut datagram = vec![0; LARGEST];
+    loop {
+        let wait = Duration::from_nanos(tick.saturating_sub(now().0));
+        let received = moonpool_sim::select! {
+            () = ctx.shutdown().cancelled() => return Ok(End::Shutdown),
+            received = socket.recv_from(&mut datagram) => Some(received?),
+            _ = ctx.time().sleep(wait) => None,
+        };
+        if registry.is_off(id) {
+            return Ok(End::Off);
+        }
+        // Before any decision, so that a change counts from its instant.
+        server.follow_settings(now());
+        server.follow_list(now());
+        if now().0 >= tick {
+            server.on_tick(now());
+            tick = now().0 + TICK.0;
+        }
+        let Some((length, from)) = received else {
+            continue;
+        };
+        match Message::decode(&datagram[..length]) {
+            Some(Message::Request(request)) => {
+                let response = server.on_request(now(), &request);
+                // The client asks again if this fails.
+                let _ = socket.send_to(&response.encode(), from).await;
+            }
+            Some(Message::Release(release)) => server.on_release(now(), &release),
+            Some(Message::Response(_)) | None => {}
         }
     }
 }
 
 /// An allocator that writes what it does to the event stream.
 struct Server {
+    id: AllocatorId,
     allocator: Allocator<ClientId, TenantId, ResourceId, u64, Nanos, TenantWeights>,
     /// The leases that the changes tell of: a second copy of the books.
     leases: BTreeMap<Key, u64>,
     registry: Registry,
     plan: Arc<Plan>,
     settings: Settings,
+    /// The version of its list, and what it owns by it. Without a ring, it owns
+    /// everything.
+    list: Option<u64>,
+    owned: BTreeSet<ResourceId>,
 }
 
 impl Server {
-    fn boot(now: Nanos, plan: Arc<Plan>, registry: Registry) -> Self {
-        registry.record(What::AllocatorBooted);
+    fn boot(now: Nanos, id: AllocatorId, plan: Arc<Plan>, registry: Registry) -> Self {
+        registry.record(What::AllocatorBooted { allocator: id });
         let settings = registry.settings(None).expect("the run has started");
         let mut allocator = Allocator::new(now, settings.weights.clone());
         allocator.record_changes();
         let mut server = Self {
+            id,
             allocator,
             leases: BTreeMap::new(),
             registry,
             plan,
             settings,
+            list: None,
+            owned: BTreeSet::new(),
         };
-        let resources: Vec<_> = server.plan.resources.keys().copied().collect();
-        for resource in resources {
-            server.configure(now, resource);
-        }
+        // Also what it does not own yet: a group is always whole here.
         let group = server.plan.group();
         server.allocator.set_group(group, Box::new(Drf));
+        if server.plan.ring.is_some() {
+            server.follow_list(now);
+        } else {
+            server.owned = server.plan.resources.keys().copied().collect();
+            for resource in server.owned.clone() {
+                let config = server.configured(resource);
+                server.allocator.set_resource(now, resource, config);
+            }
+            // It frees no lease.
+            server.allocator.take_changes();
+        }
         server
     }
 
@@ -115,29 +174,94 @@ impl Server {
         self.allocator.set_weights(new.weights.clone());
         let old = std::mem::replace(&mut self.settings, new).capacities;
         for (resource, capacity) in self.settings.capacities.clone() {
-            if old.get(&resource) != Some(&capacity) {
-                self.configure(now, resource);
+            if old.get(&resource) != Some(&capacity) && self.owned.contains(&resource) {
+                let config = self.configured(resource);
+                self.allocator.set_resource(now, resource, config);
+                // It frees no lease.
+                self.allocator.take_changes();
             }
         }
     }
 
-    /// Configures a resource with its capacity of now.
-    fn configure(&mut self, now: Nanos, resource: ResourceId) {
+    /// Takes a new list of allocators, if one has reached it. As the program of
+    /// `docs/design/ring.md`, "A resource moves".
+    ///
+    /// Lists can come late and in the wrong order, so it can have missed one, and
+    /// that one can have given a resource to somebody else for a while. So it goes
+    /// through every list in order, and such a resource starts again.
+    fn follow_list(&mut self, now: Nanos) {
+        let plan = self.plan.clone();
+        let Some(ring) = &plan.ring else {
+            return;
+        };
+        let member = Member::Allocator(self.id);
+        let Some(version) = self.registry.list(member, self.list) else {
+            return;
+        };
+        self.registry.record(What::ListSeen { member, version });
+        match self.list.replace(version) {
+            Some(before) => {
+                for version in before + 1..=version {
+                    self.move_to(now, ring, &ring.ring(version - 1), version);
+                }
+            }
+            // One that starts owned nothing before.
+            None => self.move_to(now, ring, &Ring::new(0, []), version),
+        }
+        // They say that the new books are empty.
+        self.allocator.take_changes();
+    }
+
+    fn move_to(&mut self, now: Nanos, ring: &RingPlan, before: &Ring<AllocatorId>, version: u64) {
+        let resources: Vec<_> = self
+            .plan
+            .resources
+            .keys()
+            .map(|it| ring.placed(*it))
+            .collect();
+        let moves = before.moves(&ring.ring(version), &self.id, resources);
+        let moves = moves.expect("a newer list");
+        let allocator = self.id;
+        for placed in moves.given_up {
+            let resource = placed.resource;
+            self.allocator.give_up(&resource);
+            self.owned.remove(&resource);
+            self.leases.retain(|key, _| key.resource != resource);
+            self.registry.record(What::ResourceGivenUp {
+                allocator,
+                resource,
+            });
+        }
+        for placed in moves.gained {
+            let resource = placed.resource;
+            self.registry.record(What::ResourceGained {
+                allocator,
+                resource,
+            });
+            let config = self.configured(resource);
+            let saved = SavedResource::default();
+            self.allocator.take_over(now, resource, config, saved);
+            self.owned.insert(resource);
+        }
+    }
+
+    /// The configuration of a resource with its capacity of now. It goes to the
+    /// stream too.
+    fn configured(&self, resource: ResourceId) -> ResourceConfig {
         let planned = PlannedResource {
             capacity: self.settings.capacities[&resource],
             ..self.plan.resources[&resource]
         };
         let config = planned.config();
         self.registry.record(What::ResourceConfigured {
+            allocator: self.id,
             resource,
             capacity: config.capacity(),
             lease_length: config.lease_length().0,
             refresh_interval: config.refresh_interval().0,
             learning_mode_duration: config.learning_mode_duration().0,
         });
-        self.allocator.set_resource(now, resource, config);
-        // It frees no lease.
-        self.allocator.take_changes();
+        config
     }
 
     fn on_request(
@@ -183,6 +307,7 @@ impl Server {
                 .expect("a grant answers an entry of the request");
             let status = self.allocator.status(now, &key.resource);
             self.registry.record(What::Granted {
+                allocator: self.id,
                 key,
                 seq: request.seq,
                 wants: entry.wants,
@@ -245,6 +370,7 @@ impl Server {
         for key in freed {
             let books = self.books(key.resource);
             self.registry.record(What::Freed {
+                allocator: self.id,
                 key,
                 released,
                 books,

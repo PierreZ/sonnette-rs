@@ -128,7 +128,7 @@ fn a_list_that_is_not_newer_moves_nothing() {
     for version in [0, 4, 5] {
         assert_eq!(ring.moves(&list(version, &["a1"]), &"a1", RESOURCES), None);
     }
-    // A process may skip versions.
+    // The versions need not be next to each other.
     let moves = ring.moves(&list(9, &["a1", "a3"]), &"a1", RESOURCES);
     let moves = moves.expect("a newer list");
     assert_eq!(moves.gained, ["users"]);

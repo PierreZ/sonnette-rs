@@ -3,11 +3,12 @@
 //! meet.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU16, NonZeroU64};
 
 use proptest::prelude::*;
-use sonnette::{Algorithm, FairShare, ProportionalShare};
+use sonnette::{Algorithm, FairShare, ProportionalShare, Ring};
 use sonnette_sim::event::{Key, TenantId};
+use sonnette_sim::oracle::ring::owner;
 use sonnette_sim::oracle::{Claim, Ratio, Rule, ideals, split};
 
 fn shares(rule: Rule, capacity: u64, claims: &[(u64, u64)]) -> Vec<Ratio> {
@@ -177,6 +178,22 @@ proptest! {
             let sum: u128 = shares.values().copied().map(u128::from).sum();
             let (least, most) = ideals.total.unwrap();
             prop_assert!(least <= sum && sum <= most, "{rule:?}: {sum}, not {least} to {most}");
+        }
+    }
+}
+
+proptest! {
+    /// The owner of a resource, with the ring of the core and with the oracle.
+    #[test]
+    fn the_ring_of_the_core_has_the_same_owners(
+        allocators in prop::collection::btree_map(any::<u64>(), 1..5_u16, 0..6),
+        keys in prop::collection::vec(any::<u64>(), 1..20),
+    ) {
+        let list = allocators.iter();
+        let list = list.map(|(it, weight)| (*it, NonZeroU16::new(*weight).unwrap()));
+        let ring = Ring::new(1, list);
+        for key in keys {
+            prop_assert_eq!(ring.owner(&key).copied(), owner(&allocators, key));
         }
     }
 }

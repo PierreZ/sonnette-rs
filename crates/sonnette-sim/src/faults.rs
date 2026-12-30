@@ -1,4 +1,4 @@
-//! Faults that are aimed at the allocator. Those of moonpool strike any
+//! Faults that are aimed at an allocator. Those of moonpool strike any
 //! process, for a time that has nothing to do with a lease.
 
 use std::ops::Range;
@@ -36,7 +36,7 @@ async fn wait(ctx: &FaultContext, range: Range<u64>) -> SimulationResult<bool> {
     }
 }
 
-/// Cuts the allocator off from some clients, or from all of them.
+/// Cuts an allocator off from some clients, or from all of them.
 pub(crate) struct Splits {
     /// The part of the seeds that has them.
     pub(crate) chance: f64,
@@ -54,8 +54,9 @@ impl FaultInjector for Splits {
         }
         let (registry, plan) = Registry::wait(ctx.state(), ctx.time()).await?;
         let lease = longest_lease(&plan);
-        let allocator = ctx.ips_in_group(allocator::GROUP).remove(0);
         while wait(ctx, SECOND..lease).await? {
+            let allocators = ctx.ips_in_group(allocator::GROUP);
+            let allocator = &allocators[ctx.random().random_range(0..allocators.len())];
             let mut clients = ctx.ips_in_group(client::GROUP);
             let part = [0.3, 0.6, 1.0][ctx.random().random_range(0..3)];
             let one = ctx.random().random_range(0..clients.len());
@@ -63,7 +64,7 @@ impl FaultInjector for Splits {
             clients.retain(|_| ctx.random().random_bool(part));
             clients.push(one);
             for client in &clients {
-                ctx.partition(&allocator, client)?;
+                ctx.partition(allocator, client)?;
             }
             registry.record(What::Count(SPLIT));
             // Half of them last until every lease has expired.
@@ -76,7 +77,7 @@ impl FaultInjector for Splits {
             // The end of the faults heals it too.
             let is_over = wait(ctx, time).await?;
             for client in &clients {
-                ctx.heal_partition(&allocator, client)?;
+                ctx.heal_partition(allocator, client)?;
             }
             registry.record(What::Count(HEALED));
             if is_over && is_long {
@@ -87,7 +88,7 @@ impl FaultInjector for Splits {
     }
 }
 
-/// Restarts the allocator, often again while it is in learning mode, and
+/// Restarts an allocator, often again while it is in learning mode, and
 /// sometimes a client.
 pub(crate) struct Crashes {
     /// The part of the seeds that has them.

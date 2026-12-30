@@ -33,7 +33,8 @@ fn soon(events: &[Event], plan: &Plan) -> Result<(), String> {
     let resources = || plan.resources.values();
     let refresh = resources().map(|it| it.refresh_interval.0).max();
     let lease = resources().map(|it| it.lease_length.0).max();
-    let retry = if plan.faults.is_zero() { 0 } else { RETRY };
+    let is_calm = plan.faults.is_zero() && plan.ring.is_none();
+    let retry = if is_calm { 0 } else { RETRY };
     let rounds = slowest(3 * refresh.unwrap_or(0) + retry) + MARGIN;
     let wait = slowest(3 * lease.unwrap_or(0));
     let in_rounds = measures.in_rounds.unwrap_or(0);

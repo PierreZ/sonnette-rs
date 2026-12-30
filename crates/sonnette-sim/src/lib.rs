@@ -8,6 +8,8 @@
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`level`]: the faults of a campaign.
 //! - [`moves`]: what a run did.
+//! - [`ring`]: the lists of allocators, and when each process gets them.
+//! - `quotas`: the client of one allocator, or that of a ring.
 //! - [`oracle`]: the ideal shares, by rules written a second time.
 //! - [`judge`]: the rules that a run must keep, one judge per invariant.
 //! - [`workload`]: the plan of a run, and its driver.
@@ -23,6 +25,8 @@ pub mod level;
 mod machine;
 pub mod moves;
 pub mod oracle;
+mod quotas;
+pub mod ring;
 pub mod script;
 pub mod system;
 mod wire;
@@ -76,5 +80,13 @@ pub fn must_reach(level: Level) -> Vec<&'static str> {
     if matches!(level, Level::Restarts | Level::Top) {
         names.extend(restarts);
     }
+    names
+}
+
+/// The same for a campaign of [`Shape::Ring`](workload::Shape).
+#[must_use]
+pub fn must_reach_on_ring(level: Level) -> Vec<&'static str> {
+    let mut names = must_reach(level);
+    names.extend(moves::RING);
     names
 }

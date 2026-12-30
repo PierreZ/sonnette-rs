@@ -16,6 +16,12 @@
 //!   quotas and the machine have to give, and a refusal took nothing.
 //! - **relief** (I11): the usage of a machine that limits goes back under the
 //!   limit in time.
+//! - **owner** (O1, O4): only the owner of a resource grants it, and one lease
+//!   after the lists agree every lease is from the owner by the newest one.
+//! - **move** (O4): a list that travels fast enough puts nothing out twice, and
+//!   costs no client its lease.
+//!
+//! On a ring, I1 and I6 are about each allocator apart.
 //!
 //! [`Measures`] has the numbers that have no bound (I3).
 //!
@@ -26,15 +32,17 @@
 
 mod fair;
 mod machine;
+mod ring;
 
 use std::collections::BTreeMap;
 
 use moonpool_sim::ClockModel;
 
+pub(crate) use self::ring::{Moved, moved, safe_spread, two_owners};
 pub(crate) use fair::RETRY;
 pub use fair::{Measures, Peak};
 
-use crate::event::{Event, Key, Mode, ResourceId, What};
+use crate::event::{AllocatorId, Event, Key, Mode, ResourceId, What};
 use crate::oracle::Rule;
 use crate::system::Judge;
 use crate::workload::Plan;
@@ -73,6 +81,14 @@ pub const ALL: &[Judge] = &[
         name: "relief",
         check: machine::relief,
     },
+    Judge {
+        name: "owner",
+        check: ring::owner,
+    },
+    Judge {
+        name: "move",
+        check: ring::safe,
+    },
 ];
 
 /// One million: rate errors are in parts per million.
@@ -100,16 +116,17 @@ fn red<T>(event: &Event, why: impl std::fmt::Display) -> Result<T, String> {
     Err(format!("{why}, at {} ns: {:?}", event.at, event.what))
 }
 
-/// What the allocator of the moment does with a resource.
+/// What an allocator does with a resource.
 #[derive(Clone, Copy)]
 struct Resource {
     rule: Rule,
     capacity: u64,
     lease_length: u64,
     refresh_interval: u64,
-    /// When the allocator started.
-    booted: u64,
-    /// Learning mode counts from the boot. A later configuration does not
+    /// Learning mode counts from here: from the boot of the allocator, or from
+    /// the moment when it took the resource over.
+    started: u64,
+    /// How long learning mode lasts. A later configuration does not
     /// change it.
     learning: u64,
     /// The resource is settled from then on.
@@ -119,18 +136,36 @@ struct Resource {
 /// The resources, as the stream configures them.
 #[derive(Default)]
 struct Resources {
-    booted: u64,
-    known: BTreeMap<ResourceId, Resource>,
+    /// When each allocator started.
+    booted: BTreeMap<AllocatorId, u64>,
+    /// When it took over a resource, on a ring.
+    gained: BTreeMap<(AllocatorId, ResourceId), u64>,
+    known: BTreeMap<(AllocatorId, ResourceId), Resource>,
 }
 
 impl Resources {
     fn follow(&mut self, event: &Event, plan: &Plan) -> Result<(), String> {
         match event.what {
-            What::AllocatorBooted => {
-                self.booted = event.at;
-                self.known.clear();
+            What::AllocatorBooted { allocator } => {
+                self.booted.insert(allocator, event.at);
+                self.gained.retain(|(it, _), _| *it != allocator);
+                self.known.retain(|(it, _), _| *it != allocator);
+            }
+            What::ResourceGained {
+                allocator,
+                resource,
+            } => {
+                self.gained.insert((allocator, resource), event.at);
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => {
+                self.gained.remove(&(allocator, resource));
+                self.known.remove(&(allocator, resource));
             }
             What::ResourceConfigured {
+                allocator,
                 resource,
                 capacity,
                 lease_length,
@@ -140,13 +175,23 @@ impl Resources {
                 let Some(planned) = plan.resources.get(&resource) else {
                     return red(event, "the plan has no such resource");
                 };
-                let before = self.known.get(&resource);
-                let learning = before.map_or(learning_mode_duration, |it| it.learning);
+                let place = (allocator, resource);
+                let booted = self.booted.get(&allocator).copied().unwrap_or(0);
+                let started = self.gained.get(&place).copied().unwrap_or(booted);
+                let before = self.known.get(&place);
+                // One that is taken over learns for one lease at least.
+                let least = if self.gained.contains_key(&place) {
+                    lease_length
+                } else {
+                    0
+                };
+                let learning = learning_mode_duration.max(least);
+                let learning = before.map_or(learning, |it| it.learning);
                 // A lease of the old configuration can still be out.
                 let longest = before.map_or(0, |it| it.lease_length).max(lease_length);
                 let window = slowest(2 * longest);
                 let settled = match before {
-                    None => event.at.max(self.booted + slowest(learning)) + window,
+                    None => event.at.max(started + slowest(learning)) + window,
                     Some(it) if capacity < it.capacity => it.settled.max(event.at + window),
                     Some(it) => it.settled,
                 };
@@ -155,19 +200,20 @@ impl Resources {
                     capacity,
                     lease_length,
                     refresh_interval,
-                    booted: self.booted,
+                    started,
                     learning,
                     settled,
                 };
-                self.known.insert(resource, configured);
+                self.known.insert(place, configured);
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn of(&self, event: &Event, key: Key) -> Result<Resource, String> {
-        match self.known.get(&key.resource) {
+    /// On the allocator that did something with it.
+    fn of(&self, event: &Event, allocator: AllocatorId, key: Key) -> Result<Resource, String> {
+        match self.known.get(&(allocator, key.resource)) {
             Some(resource) => Ok(*resource),
             None => red(event, "the resource is not configured"),
         }
@@ -177,26 +223,33 @@ impl Resources {
 /// I1.
 fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut resources = Resources::default();
-    let mut leases: BTreeMap<Key, u64> = BTreeMap::new();
+    let mut leases: BTreeMap<(AllocatorId, Key), u64> = BTreeMap::new();
     for event in events {
         resources.follow(event, plan)?;
         match event.what {
-            What::AllocatorBooted => leases.clear(),
-            What::Freed { key, .. } => {
-                leases.remove(&key);
+            What::AllocatorBooted { allocator } => leases.retain(|(it, _), _| *it != allocator),
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => leases.retain(|(it, key), _| (*it, key.resource) != (allocator, resource)),
+            What::Freed { allocator, key, .. } => {
+                leases.remove(&(allocator, key));
             }
             What::Granted {
+                allocator,
                 key,
                 capacity: granted,
                 learning,
                 books,
                 ..
             } => {
-                let resource = resources.of(event, key)?;
-                leases.remove(&key);
-                let same = leases.iter().filter(|(it, _)| it.resource == key.resource);
+                let resource = resources.of(event, allocator, key)?;
+                leases.remove(&(allocator, key));
+                let same = leases
+                    .iter()
+                    .filter(|((by, it), _)| (*by, it.resource) == (allocator, key.resource));
                 let others: u128 = same.map(|(_, has)| u128::from(*has)).sum();
-                leases.insert(key, granted);
+                leases.insert((allocator, key), granted);
                 let sum = others + u128::from(granted);
                 if sum != books {
                     return red(event, format!("the leases add up to {sum}"));
@@ -225,6 +278,7 @@ fn books(events: &[Event], plan: &Plan) -> Result<(), String> {
 /// A grant, for the client that applies it.
 #[derive(Clone, Copy)]
 struct Granted {
+    by: AllocatorId,
     at: u64,
     capacity: u64,
     safe_capacity: Option<u64>,
@@ -239,6 +293,7 @@ struct Grants(BTreeMap<(Key, u64), Vec<Granted>>);
 impl Grants {
     fn follow(&mut self, event: &Event, resources: &Resources) -> Result<(), String> {
         if let What::Granted {
+            allocator,
             key,
             seq,
             capacity,
@@ -246,8 +301,9 @@ impl Grants {
             ..
         } = event.what
         {
-            let resource = resources.of(event, key)?;
+            let resource = resources.of(event, allocator, key)?;
             self.0.entry((key, seq)).or_default().push(Granted {
+                by: allocator,
                 at: event.at,
                 capacity,
                 safe_capacity,
@@ -280,8 +336,8 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut resources = Resources::default();
     let mut grants = Grants::default();
     let mut held: BTreeMap<Key, Granted> = BTreeMap::new();
-    // When the allocator last freed a lease of each key because it expired.
-    let mut freed: BTreeMap<Key, u64> = BTreeMap::new();
+    // When each allocator last freed a lease of each key because it expired.
+    let mut freed: BTreeMap<(AllocatorId, Key), u64> = BTreeMap::new();
     for event in events {
         resources.follow(event, plan)?;
         grants.follow(event, &resources)?;
@@ -291,11 +347,12 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
                 held.remove(&key);
             }
             What::Freed {
+                allocator,
                 key,
                 released: false,
                 ..
             } => {
-                freed.insert(key, event.at);
+                freed.insert((allocator, key), event.at);
             }
             What::ResponseApplied {
                 key,
@@ -323,7 +380,8 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
                     return red(event, "work on a lease that the client does not hold");
                 };
                 // What the two sides did, whatever their clocks.
-                if freed.get(&key).is_some_and(|at| *at > granted.at) {
+                let freed = freed.get(&(granted.by, key));
+                if freed.is_some_and(|at| *at > granted.at) {
                     return red(event, "work on a lease that the allocator has freed");
                 }
                 // What a faster clock of the allocator could have done.
@@ -587,6 +645,7 @@ fn learning(events: &[Event], plan: &Plan) -> Result<(), String> {
     for event in events {
         resources.follow(event, plan)?;
         let What::Granted {
+            allocator,
             key,
             has,
             capacity,
@@ -596,8 +655,8 @@ fn learning(events: &[Event], plan: &Plan) -> Result<(), String> {
         else {
             continue;
         };
-        let resource = resources.of(event, key)?;
-        let since = event.at - resource.booted;
+        let resource = resources.of(event, allocator, key)?;
+        let since = event.at - resource.started;
         let duration = resource.learning;
         if !learning {
             // The last instant of learning mode is included.

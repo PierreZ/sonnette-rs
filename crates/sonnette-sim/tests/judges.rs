@@ -77,7 +77,7 @@ impl History {
     }
 
     fn boot(&mut self, ms: u64) {
-        self.at(ms, What::AllocatorBooted);
+        self.at(ms, What::AllocatorBooted { allocator: 0 });
         self.books.clear();
         self.booted = ms;
         self.configure(ms, self.capacity, LEASE);
@@ -86,6 +86,7 @@ impl History {
     fn configure(&mut self, ms: u64, capacity: u64, learning: u64) {
         self.capacity = capacity;
         let what = What::ResourceConfigured {
+            allocator: 0,
             resource: 0,
             capacity,
             lease_length: LEASE * 1_000_000,
@@ -109,7 +110,14 @@ impl History {
     fn send(&mut self, ms: u64, client: u64) -> &mut Self {
         self.seq += 1;
         let seq = self.seq;
-        self.at(ms, What::RequestSent { client, seq })
+        self.at(
+            ms,
+            What::RequestSent {
+                client,
+                seq,
+                allocator: 0,
+            },
+        )
     }
 
     fn grant(&mut self, ms: u64, client: u64, capacity: u64) -> &mut Self {
@@ -121,6 +129,7 @@ impl History {
         let key = key(client);
         self.books.insert(key, capacity);
         let granted = What::Granted {
+            allocator: 0,
             key,
             seq: self.seq,
             wants: self.wants.get(&key).copied().unwrap_or(0),
@@ -157,6 +166,7 @@ impl History {
         self.books.remove(&key);
         let books = self.books.values().copied().map(u128::from).sum();
         let freed = What::Freed {
+            allocator: 0,
             key,
             released,
             books,
@@ -206,6 +216,7 @@ impl History {
             demand: self.wants.clone(),
             script: Vec::new(),
             faults: self.faults,
+            ring: None,
         }
     }
 
@@ -695,7 +706,7 @@ fn a_new_configuration_does_not_move_the_end_of_learning_mode() {
 #[test]
 fn learning_mode_can_be_off() {
     let mut history = History::new();
-    history.at(0, What::AllocatorBooted);
+    history.at(0, What::AllocatorBooted { allocator: 0 });
     history.configure(0, 100, 0);
     history
         .clone()
@@ -791,6 +802,7 @@ fn a_round_needs_every_client() {
         ..key(0)
     };
     let configured = What::ResourceConfigured {
+        allocator: 0,
         resource: 1,
         capacity: 100,
         lease_length: LEASE * 1_000_000,
@@ -812,6 +824,7 @@ fn a_round_needs_every_client() {
             history.refresh(ms, 0, gets);
             let seq = history.seq;
             let granted = What::Granted {
+                allocator: 0,
                 key: quick,
                 seq,
                 wants: 0,
@@ -1195,6 +1208,7 @@ fn the_measures_of_two_runs_give_the_worst() {
         in_rounds: to_fair,
         rounding: to_fair,
         judged,
+        ..Measures::default()
     };
     let (one, two) = (measures(90, None, true), measures(80, Some(7), false));
     let worst = measures(90, Some(7), false);

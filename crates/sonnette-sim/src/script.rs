@@ -126,6 +126,8 @@ pub enum Change {
     Weight(TenantId, NonZeroU64),
     /// What a client says in its next request.
     Claim(ClientId, Claim),
+    /// The next list of allocators is the newest one.
+    List,
 }
 
 /// Changes that happen at one instant.
@@ -153,6 +155,7 @@ impl Step {
                 Change::Capacity(resource, capacity) => registry.set_capacity(resource, capacity),
                 Change::Weight(tenant, weight) => registry.set_weight(tenant, weight),
                 Change::Claim(client, claim) => registry.forge(client, claim),
+                Change::List => registry.publish_list(),
             }
         }
     }
