@@ -9,13 +9,15 @@
      puts the output of `cargo doc` in api/ next to it, so those links only work on the
      site. The code is the quick start of
      crates/sonnette/README.md: change it there first. -->
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔔</text></svg>">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <nav class="site" aria-label="Site"><b>sonnette</b><a href="api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="papers/index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
 <main>
-<h1>sonnette</h1>
+<h1>sonnette <span aria-hidden="true">🔔</span></h1>
 <p>A Rust library for quotas, when the work of each tenant is spread over many machines.</p>
+<p>sonnette is an open-source implementation, in Rust, of two designs: <a href="papers/doorman.html">Doorman</a>, the rate limiter that Google published with its Go code, and the <a href="papers/dynamodb.html">global admission control of DynamoDB</a>, which Amazon described in a paper.</p>
 <p>A central <b>allocator</b> splits a fixed capacity, for example 100 writes per second, between tenants. It hands out <b>leases</b>: a rate that one machine may use for a limited time. Each machine runs a <b>client</b> that enforces its lease locally, so admitting work costs no network call.</p>
 <ul>
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
@@ -26,7 +28,7 @@
 <h2>Install</h2>
 <pre><code>cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre>
 <p class="soft">Work in progress: sonnette is not on crates.io yet. It needs Rust 1.101 or later.</p>
-<p class="soft">Planned for the first version, and not built yet: fairness across several resources at once, such as writes and bytes (Dominant Resource Fairness).</p>
+<p class="soft">Planned for the first version, and not built yet: fairness across several resources at once, such as writes and bytes (Dominant Resource Fairness), and several allocators, as a hash ring or as a tree.</p>
 
 <h2 id="start">Quick start</h2>
 <pre><code id="code">use sonnette::prelude::*;
@@ -75,7 +77,7 @@ assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre>
 <li>It answers with a rate, how long it is valid, and when to ask again.</li>
 <li>The client admits work up to that rate, and asks again well before the lease ends.</li>
 </ol>
-<p>This is the design of Google's <a href="papers/doorman.html">Doorman</a> and of the global admission control of <a href="papers/dynamodb.html">DynamoDB</a>.</p>
+<p>The <a href="papers/index.html">pages on the papers</a> explain where each step comes from.</p>
 
 <h2>Traits</h2>
 <p>You can replace each of these parts with your own type.</p>
