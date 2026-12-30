@@ -138,18 +138,26 @@ pub trait LeaseStore<K, Q, I: Timestamp> {
     fn release(&mut self, key: &K);
     /// Removes the leases that expired before `now`. Returns how many.
     fn clean(&mut self, now: I) -> usize;
-    fn sum_has(&self) -> Q;
-    fn sum_wants(&self) -> Q;
+    /// In units (`Quantity::to_units`), so the sum is exact.
+    fn sum_has(&self) -> u128;
+    fn sum_wants(&self) -> u128;
     fn len(&self) -> usize;
+    // Provided: is_empty.
     /// In key order.
     fn for_each(&self, f: &mut dyn FnMut(&K, &StoredLease<Q, I>));
 }
 ```
 
+The sums are a `u128` count of units, not a `Q`: a sum that saturated in a
+narrow type would no longer match the content after a `release`.
+`MemoryStore`, the default, implements `Default`. The trait does not say how
+a store is created, so one that needs arguments can take them.
+
 Source: store.go:68-103. `Subclients` and `Count` become `len` and the
-weights (D13). The trait is synchronous: a store that persists must do it
-inside these calls or outside the library. The allocator's state "lives in
-memory only" stays true for the default.
+weights (D13); `HasClient` is `get`; `Map` becomes `for_each`, in key order
+(D16). The trait is synchronous: a store that persists must do it inside
+these calls or outside the library. The allocator's state "lives in memory
+only" stays true for the default.
 
 ### `FallbackPolicy`
 

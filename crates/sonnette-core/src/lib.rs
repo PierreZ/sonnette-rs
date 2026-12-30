@@ -9,10 +9,12 @@
 
 mod id;
 mod quantity;
+mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod time;
 
 pub use id::Id;
 pub use quantity::Quantity;
+pub use store::{LeaseStore, MemoryStore, StoredLease};
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
