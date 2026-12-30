@@ -209,7 +209,7 @@ store.go:34-35).
 `Weights` trait.
 
 **Why.** It is the same arithmetic. Subclients exist for the server tree,
-which is not in v0.1; weights serve tenants now and the tree later.
+which is planned (#76); weights serve tenants now and the tree later.
 
 ## D14. ProportionalShare tests the overload with the new `wants`
 

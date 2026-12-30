@@ -21,6 +21,8 @@ testing = []
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+num-bigint.workspace = true
+num-rational.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 

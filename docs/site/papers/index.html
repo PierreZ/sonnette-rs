@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The papers behind sonnette</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="How Dynamo, DynamoDB and Doorman decide who may use a shared capacity, and what sonnette takes from each.">
+<!-- The numbers and the claims come from docs/design: change them there first. -->
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
+<nav class="sub" aria-label="Papers"><a href="index.html" aria-current="page">Overview</a><a href="dynamo.html">Dynamo</a><a href="dynamodb.html">DynamoDB</a><a href="doorman.html">Doorman</a><a href="sonnette.html">sonnette</a></nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker>
+</defs></svg>
+<main>
+<h1>The papers behind sonnette</h1>
+<p>How Dynamo, DynamoDB and Doorman decide who may use a shared capacity, and what sonnette takes from each.</p>
+<section id="problem">
+<h2>Every machine must say yes or no alone, and the total must still be right</h2>
+<div class="cols">
+<div class="fig"><svg viewBox="0 0 560 420" role="img" aria-label="Requests of several tenants reach three machines, which all use one shared service">
+<g class="h"><rect class="fa" x="0" y="40" width="110" height="50"/><rect class="fb" x="0" y="185" width="110" height="50"/><rect class="fc" x="0" y="330" width="110" height="50"/>
+<text class="w m" x="55" y="71">Tenant A</text><text class="w m" x="55" y="216">Tenant B</text><text class="w m" x="55" y="361">Tenant C</text></g>
+<g stroke-width="2.5" fill="none"><path style="stroke:var(--main)" d="M110 60L230 60M110 65L230 200M110 70L230 340"/><path style="stroke:var(--b)" d="M110 205L230 75M110 210L230 212"/><path style="stroke:var(--c)" d="M110 350L230 222M110 355L230 357"/></g>
+<g><rect class="bx" x="232" y="35" width="120" height="60"/><rect class="bx" x="232" y="180" width="120" height="60"/><rect class="bx" x="232" y="325" width="120" height="60"/>
+<text class="m" x="292" y="71">Machine 1</text><text class="m" x="292" y="216">Machine 2</text><text class="m" x="292" y="361">Machine 3</text></g>
+<path class="ln" marker-end="url(#ar)" d="M352 65L436 175"/><path class="ln" marker-end="url(#ar)" d="M352 210H434"/><path class="ln" marker-end="url(#ar)" d="M352 355L436 245"/>
+<rect x="438" y="150" width="122" height="120" style="fill:var(--box)"/><text class="w m h" x="499" y="202">Shared</text><text class="w m h" x="499" y="228">service</text>
+<text class="s m" x="499" y="296">fixed capacity</text>
+</svg></div>
+<div>
+<p>Doorman states four goals:</p>
+<ul>
+<li>Each client gets a rate limit and enforces it <b>itself</b>.</li>
+<li>All the traffic together does <b>not exceed</b> the capacity.</li>
+<li><b>No capacity is left unused.</b></li>
+<li>The capacity is shared <b>fairly</b>, for some definition of fair.</li>
+</ul>
+<p class="note">Asking a central server before each request would be exact. It would also add a network call to every request, and a server that must answer all of them.</p>
+</div></div>
+<p class="src">Source: Doorman design.md:13-18</p>
+</section>
+<section id="fixed">
+<h2>A fixed slice per machine refuses work while capacity sits idle</h2>
+<div class="cols">
+<div class="live" id="split"></div>
+<div>
+<p>The demand is 70 + 10 + 5 + 5 = <b>90</b>. It fits in 100.</p>
+<p>The service still admits only <b>45</b>. The unused part of machines 2, 3 and 4 cannot reach machine 1.</p>
+<p>Raise every limit to 70 and the opposite happens: on a busy day the four machines send <b>280</b>.</p>
+<p class="key">The limit of a machine has to follow the demand of the others.</p>
+</div></div>
+<p class="src">Source: Doorman design.md:46-48. The numbers are our own example</p>
+</section>
+<section id="sources">
+<h2>Three systems, three parts of the answer</h2>
+<div class="cols three">
+<div class="zone"><span class="big">2007</span><h3><a href="dynamo.html">Dynamo, Amazon</a></h3><p>One node protects its user requests from its own background work, with a feedback loop on measured latency.</p><p class="note">SOSP 2007, section 6.5</p></div>
+<div class="zone"><span class="big">2016</span><h3><a href="doorman.html">Doorman, YouTube</a></h3><p>A server lends capacity to clients for a limited time. Its design says how to share and what to do when things fail.</p><p class="note">Open source, last commit in 2016</p></div>
+<div class="zone"><span class="big">2022</span><h3><a href="dynamodb.html">DynamoDB, Amazon</a></h3><p>Why limits per partition failed over the years, and the global admission control (GAC) that replaced them.</p><p class="note">USENIX ATC 2022, section 4</p></div>
+</div>
+<p><b>Dynamo is not DynamoDB.</b> Dynamo was a system that each Amazon team ran for itself. DynamoDB is a managed service with many customers on the same machines. The two share a name and little of their architecture. So Dynamo balances work <em>inside one node</em>, and DynamoDB has to be fair <em>between customers</em>.</p>
+<p class="src">Source: docs/design/sources.md</p>
+</section>
+<section id="remember">
+<h2>What to remember</h2>
+<ol>
+<li><b>Decide centrally, enforce locally.</b> The slow part runs every few seconds, the fast part on each request.</li>
+<li><b>Lend, never give.</b> With an end date on each grant, a crash repairs itself.</li>
+<li><b>Let the clients remember.</b> The server can then lose everything.</li>
+<li><b>Keep a second guard</b> close to the resource.</li>
+</ol>
+</section>
+<section id="read">
+<h2>The papers themselves</h2>
+<p><a href="https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/dynamo.pdf">Dynamo: Amazon's Highly Available Key-value Store</a>, DeCandia et al., SOSP 2007, section 6.5</p>
+<p><a href="https://www.usenix.org/system/files/atc22-elhemali.pdf">Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service</a>, Elhemali et al., USENIX ATC 2022, section 4</p>
+<p><a href="https://github.com/youtube/doorman/blob/e2b69e17fa85f7ccda14032ebf0daed034e2e7f7/doc/design.md">Doorman design document</a> and its <a href="https://github.com/youtube/doorman/blob/e2b69e17fa85f7ccda14032ebf0daed034e2e7f7/doc/algorithms.md">algorithms</a>, YouTube</p>
+<p><a href="https://github.com/PierreZ/sonnette-rs/tree/main/docs/design">The design of sonnette</a>, with the source of each mechanism</p>
+</section>
+</main>
+<nav class="next" aria-label="Previous and next"><span></span><a href="dynamo.html">Dynamo →</a></nav>
+<footer><a href="https://github.com/PierreZ/sonnette-rs/blob/main/LICENSE">Apache-2.0</a>. sonnette ports algorithms from Doorman: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/NOTICE">NOTICE</a>.</footer>
+<script src="papers.js"></script>
+</body>
+</html>

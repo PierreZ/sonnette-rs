@@ -147,7 +147,7 @@ are the two that do not respect the capacity.
 
 ### `GroupAlgorithm`
 
-Not built yet: #30 for the trait and `Drf`, #31 for the allocator.
+The allocator does not use it yet: #31.
 
 ```rust
 /// What one participant wants on each resource of the group.
@@ -158,6 +158,7 @@ pub trait GroupAlgorithm<Q: Quantity>: Debug + Send + Sync {
     /// are split between all `claims`. `wants` has the order of `capacities`.
     /// On each resource, the shares of all claims add up to the capacity at
     /// most. The position of a claim breaks ties. Pure: no state, no time.
+    /// Never more than the claim wants.
     fn shares(&self, capacities: &[Q], claims: &[GroupClaim<Q>], requester: usize) -> Vec<Q>;
 }
 
@@ -449,4 +450,3 @@ The traits leave room for these, and none is in v0.1:
   "done" call beside `try_acquire`.
 - An estimator of `wants` from observed demand
   (adaptive_ratelimiter.go:129-156).
-- Allocators in a tree: [hierarchy.md](hierarchy.md).

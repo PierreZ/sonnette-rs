@@ -22,10 +22,9 @@ The design, and the source of each mechanism, is in
 [docs/design](docs/design/README.md).
 
 The [site](https://pierrez.github.io/sonnette-rs/) has the API
-documentation, and [slides](https://pierrez.github.io/sonnette-rs/slides/)
+documentation, and [pages](https://pierrez.github.io/sonnette-rs/papers/)
 that explain the papers behind sonnette: Dynamo, DynamoDB and Doorman. Its
-sources are [docs/site](docs/site/index.html) and
-[docs/slides](docs/slides/index.html).
+source is [docs/site](docs/site/index.html).
 
 ## Try it
 
