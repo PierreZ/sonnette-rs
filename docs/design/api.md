@@ -528,6 +528,28 @@ have the same one. An allocator needs no type of its own for a ring: the program
 each entry and a timer for each owner. A `Client` has one owner without a name, so it
 needs no ring and its identifiers no `RingKey`.
 
+### A node below a ring
+
+[ring.md](ring.md), "With a tree", has the behaviour.
+
+```rust
+/// A `Node` directly below the roots, which are on a ring.
+pub struct RingNode<A, C, T, R, Q, I, P = DoormanRefresh<D>> { … }
+
+impl RingNode {
+    pub fn new(now: I, id: C, config: NodeConfig<D, P>, ring: Ring<A>) -> Self;
+    /// As `RingClient`: false, with no change, if the version is not above the current one.
+    pub fn set_ring(&mut self, now: I, ring: Ring<A>) -> bool;
+    pub fn ring(&self) -> &Ring<A>;
+    /// A request that is due, and the root to send it to. Call it until it gives `None`.
+    pub fn poll(&mut self, now: I) -> Option<(A, Request)>;
+    // All the rest as `Node`: a response is matched by its `seq`.
+}
+```
+
+`Node` and `RingNode` are two types around the same state, as `Client` and `RingClient`
+are. The clients of a `RingNode` are plain `Client`s: for them it is one allocator.
+
 ## The client
 
 ```rust
