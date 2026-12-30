@@ -95,7 +95,7 @@ a percentile over a trailing window with a threshold (the example is the
 number of slices that background work gets.
 
 Contribution to sonnette: the idea that a measure and a threshold set how much
-work is admitted ([machine-limit.md](machine-limit.md), D20); the function is
+work is admitted ([machine-limit.md](machine-limit.md), D25); the function is
 not in the paper. It is also the model for a later `LocalLimiter` or capacity
 source that follows measured latency ([api.md](api.md), "Later work").
 

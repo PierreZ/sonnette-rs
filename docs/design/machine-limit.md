@@ -36,7 +36,7 @@ bucket for its node, checked together (ATC'22 §4.1.1), and a local layer kept
 under the global one (§4.2). The node's bucket there is a fixed rate. A limit
 that follows a measure is the idea of Dynamo's admission controller (SOSP'07
 §6.5), which limits background work and not tenants. Neither gives a rule
-from a percentage to a decision: D20 and OQ-S34.
+from a percentage to a decision: D25 and OQ-S41.
 
 ## Usage
 
@@ -45,7 +45,7 @@ from a percentage to a decision: D20 and OQ-S34.
 it measures does not matter: CPU, disk, a rate over a maximum.
 
 - **One number per machine.** With several (CPU and disk), the program gives
-  the highest (OQ-S35).
+  the highest (OQ-S42).
 - **It must stay high while work waits.** Work that is queued on a machine
   must show, or the machine looks free while it is still behind. A busy time
   does this; a rate of arrivals does not.
@@ -79,7 +79,7 @@ The margin does not help a machine whose normal usage is within the noise of
 **Below the limit: everything.** The quotas alone decide, as today. The
 machine only counts what each tenant asks for.
 
-**At the limit: half.** `set_usage` applies this rule (D20):
+**At the limit: half.** `set_usage` applies this rule (D25):
 
 1. **The usage reaches `limit`.** The budget becomes half of the rate that the
    machine admitted in the period that just ended.
@@ -179,7 +179,7 @@ overload; with reports every second, it did in most cycles.
 | No report yet | Admits everything | The quotas still hold. Refusing would make the measure mandatory |
 | Reports stop | Keeps its state: all is admitted, or the last caps stay | Loosening is wrong when the reports stop *because* the machine is overloaded; refusing all turns a lost measure into an outage |
 
-No source has this case (OQ-S36). There is no timer: the report carries the
+No source has this case (OQ-S43). There is no timer: the report carries the
 **age** of the usage, and the program decides. It can alert, or give a value
 itself: `set_usage(now, Percent(0))` ends the limitation.
 
@@ -197,7 +197,7 @@ one that applies is the answer:
 
 The quota comes first, as the partition's bucket comes before the node's
 (§4.1.1): a tenant over its quota should slow down, not go elsewhere. No source
-says what a refused caller is told (OQ-S37).
+says what a refused caller is told (OQ-S44).
 
 With several resources, the first reason in this order over all of them is the
 answer. An amount larger than the bucket of a cap is `MachineBusy`: the

@@ -28,7 +28,7 @@ adds an entry in the same pull request.
 | D17 | behaviour | Learning mode includes its last instant |
 | D18 | behaviour, OQ-S31 | DRF runs between tenants, then between the clients of a tenant |
 | D19 | behaviour | One weight per tenant in DRF, not one per resource |
-| D20 | behaviour, OQ-S34 | The machine's limit follows a usage percentage, not a fixed rate |
+| D25 | behaviour, OQ-S41 | The machine's limit follows a usage percentage, not a fixed rate |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -286,7 +286,7 @@ capacity while it is.
  and the same tenants are weighted in both cases. Nobody asked for more, and a
  weight per resource can be added in the group algorithm later.
 
-## D20. The machine's limit follows a usage percentage
+## D25. The machine's limit follows a usage percentage
 
 **Source.** A DynamoDB node has a token bucket with a rate, checked with the
 buckets of the partition (ATC'22 §4.1.1). A percentage of the node's maximum
