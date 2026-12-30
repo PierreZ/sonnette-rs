@@ -43,3 +43,11 @@ moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 disallowed_types = "deny"
+
+# The build of the simulation in CI, as in Paros: release code, so that a campaign
+# runs many seeds, with the checks of a debug build kept on. A `debug_assert!` or an
+# integer that overflows is a red seed.
+[profile.campaigns]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

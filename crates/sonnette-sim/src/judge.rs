@@ -55,6 +55,7 @@ mod claim;
 mod fair;
 mod machine;
 mod ring;
+mod soon;
 mod stored;
 mod tree;
 
@@ -73,6 +74,13 @@ use crate::oracle::Rule;
 use crate::system::Judge;
 use crate::tree::{node_of, own_entry};
 use crate::workload::Plan;
+
+/// What a campaign asks of each run beside [`ALL`]: that the judge `fair` had its three
+/// rounds, and that the shares were fair soon after the last change.
+pub const OF_CAMPAIGNS: &[Judge] = &[Judge {
+    name: "soon",
+    check: soon::soon,
+}];
 
 /// Every judge. A seed is green when each one accepts its stream.
 pub const ALL: &[Judge] = &[

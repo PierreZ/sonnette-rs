@@ -1,0 +1,62 @@
+# The simulation every night, on many more seeds than a push to `main` runs
+# (`campaigns` in rust.yml), as the nightly run of Paros's journal-sim.
+#
+# A path that needs several rare things in one seed shows up once in thousands of
+# seeds. Each night draws new ones. A job fails on a red seed, or on a move that no
+# seed of its level made. Its log names the seed, to run again with
+# `sonnette-campaign replay <level> <seed>`. Nothing opens an issue by itself.
+name: Nightly campaigns
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds of each level
+        default: '10000'
+      minutes:
+        description: No new seed starts after so many minutes
+        default: '60'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  level:
+    # A fork has no use for it.
+    if: github.repository == 'PierreZ/sonnette-rs'
+    name: level (${{ matrix.level }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [calm, network, restarts, clocks, top]
+    env:
+      LEVEL: ${{ matrix.level }}
+      SEEDS: ${{ inputs.seeds || '10000' }}
+      MINUTES: ${{ inputs.minutes || '60' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - name: Build
+        run: nix develop --command cargo build --profile campaigns -p sonnette-sim --bin sonnette-campaign
+      - name: Run the level
+        run: nix develop --command target/campaigns/sonnette-campaign run "$LEVEL" "$SEEDS" "$LEVEL.moves" --minutes "$MINUTES"
+      # How many seeds made each move: the rarest ones are the next to be missed.
+      - name: Keep the moves
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: moves-${{ matrix.level }}
+          path: ${{ matrix.level }}.moves
+          if-no-files-found: ignore
+          retention-days: 14

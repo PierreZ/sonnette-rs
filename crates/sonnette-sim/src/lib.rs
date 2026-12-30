@@ -41,6 +41,7 @@ mod wire;
 pub mod workload;
 
 use level::Level;
+use workload::Shape;
 
 /// What the seeds of a campaign of [`Shape::Mixed`](workload::Shape) must have
 /// done together at `level`: a judge that never sees a situation proves nothing
@@ -97,7 +98,7 @@ pub fn must_reach(level: Level) -> Vec<&'static str> {
 pub fn must_reach_on_ring(level: Level) -> Vec<&'static str> {
     let mut names = must_reach(level);
     names.extend(moves::RING);
-    names
+    without_calm_moves(names, level)
 }
 
 /// The same for a campaign of [`Shape::Tree`](workload::Shape).
@@ -122,7 +123,30 @@ pub fn must_reach_on_ring_tree(level: Level) -> Vec<&'static str> {
     names.extend(moves::RING);
     names.extend(moves::RING_TREE);
     names.retain(|name| !needs_storage(name));
+    without_calm_moves(names, level)
+}
+
+/// The judge `move` speaks only about a resource that moves while nothing else happens.
+/// With faults that is rare, so only the levels without a window of faults must reach it
+/// (`docs/design/simulation.md`, "Moves that a campaign must reach").
+fn without_calm_moves(mut names: Vec<&'static str>, level: Level) -> Vec<&'static str> {
+    if !level.window().is_zero() {
+        names.retain(|name| ![moves::SAFE, moves::SAFE_LATE, moves::SAFE_BELOW].contains(name));
+    }
     names
+}
+
+/// What a campaign of `shape` must reach at `level`. Nothing for a shape in which
+/// no script plays.
+#[must_use]
+pub fn must_reach_in(shape: Shape, level: Level) -> Vec<&'static str> {
+    match shape {
+        Shape::Steady | Shape::Doorman { .. } => Vec::new(),
+        Shape::Mixed => must_reach(level),
+        Shape::Ring => must_reach_on_ring(level),
+        Shape::Tree => must_reach_on_tree(level),
+        Shape::RingTree => must_reach_on_ring_tree(level),
+    }
 }
 
 /// The shapes with a tree have no storage.

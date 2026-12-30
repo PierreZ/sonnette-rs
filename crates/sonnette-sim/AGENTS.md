@@ -27,7 +27,8 @@ it, and never make a judge less strict to pass.
   `src/oracle/ring.rs` has the owner of a resource, and `src/oracle/tree.rs` the shares
   in a tree.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
-  (`judge::ALL`), and the numbers of the report (`Measures`).
+  (`judge::ALL`), and the numbers of the report (`Measures`). `src/judge/soon.rs` is what a
+  campaign asks beside them.
   `src/judge/ring.rs` has those of a ring, and which list each process has.
   `src/judge/tree.rs` has those of a tree, and `src/judge/claim.rs` what a client
   says that it holds. `src/judge/stored.rs` follows what the
@@ -40,6 +41,7 @@ it, and never make a judge less strict to pass.
 - `src/moves.rs`: finds in the stream what a run did. `must_reach` in `src/lib.rs`
   has what a campaign must reach at each level.
 - `src/system.rs`: the processes, and a campaign with its report.
+- `src/bin/sonnette-campaign.rs`: many seeds of one level, and the event stream of one seed.
 - `tests/steady.rs`, `tests/mixed.rs`, `tests/ring.rs`, `tests/tree.rs`, `tests/ring_tree.rs` and `tests/faults.rs`: the
   campaigns that CI runs.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
@@ -60,7 +62,7 @@ Rules:
 - A process reads the time from `ctx.time()` only, and only the event stream has
   the time of the world.
 - Randomness comes from `ctx.random()` only. No `HashMap`, no thread, no wall
-  clock. `select!` is the one of moonpool, whose order is a draw of the seed.
+  clock. Only `sonnette-campaign`, outside the simulation, has a clock and the threads of moonpool. `select!` is the one of moonpool, whose order is a draw of the seed.
 - The oracle and the judges use nothing of `sonnette`: they are a second copy of
   the rules.
 - Only this crate depends on moonpool.

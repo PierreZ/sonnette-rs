@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use moonpool_sim::SimulationBuilder;
+use moonpool_sim::{SimulationBuilder, SimulationReport};
 
 use crate::event::Event;
 use crate::judge::Measures;
@@ -82,6 +83,39 @@ pub fn campaign_twice(shape: Shape, level: Level, seeds: usize, more: &'static [
     })
 }
 
+/// As [`campaign`], for `seeds` that the caller drew, on every core of the machine.
+/// Once `budget` has passed no new seed starts, and the report says how many ran.
+///
+/// # Panics
+///
+/// As [`run`].
+#[must_use]
+pub fn campaign_of(
+    shape: Shape,
+    level: Level,
+    seeds: &[u64],
+    budget: Option<Duration>,
+    more: &'static [Judge],
+) -> Report {
+    let findings = Findings::default();
+    // Each thread of moonpool has a builder and a simulation of its own.
+    let build = || {
+        let each = findings.clone();
+        let workload = move || Box::new(Driver::new(shape, level, more, &each)) as _;
+        let builder = level.processes(shape).workload_factory(workload);
+        let builder = builder
+            .set_debug_seeds(seeds.to_vec())
+            .set_iterations(seeds.len());
+        match budget {
+            Some(budget) => builder.wall_clock_budget(budget),
+            None => builder,
+        }
+    };
+    let jobs = moonpool_sim::campaign::cores();
+    let report = moonpool_sim::campaign::run(jobs, build).expect("the simulation is configured");
+    Report::new(&report, &findings)
+}
+
 /// Runs only `seed`, to debug a red seed that a report named.
 #[must_use]
 pub fn replay(shape: Shape, level: Level, seed: u64, more: &'static [Judge]) -> Report {
@@ -144,17 +178,7 @@ fn driven(
 #[must_use]
 pub fn run(builder: SimulationBuilder, findings: &Findings) -> Report {
     let report = builder.run().expect("the simulation is configured");
-    let cause = |seed: &u64| {
-        let cause = report.failure_causes.get(seed).cloned();
-        (*seed, cause.unwrap_or_else(|| "no cause reported".into()))
-    };
-    Report {
-        seeds: report.iterations,
-        red: report.seeds_failing.iter().map(cause).collect(),
-        measures: findings.worst().unwrap_or_default(),
-        moves: findings.moves(),
-        failed: report.is_failure(),
-    }
+    Report::new(&report, findings)
 }
 
 /// What a campaign found.
@@ -174,6 +198,36 @@ pub struct Report {
 }
 
 impl Report {
+    fn new(report: &SimulationReport, findings: &Findings) -> Self {
+        let cause = |seed: &u64| {
+            let cause = report.failure_causes.get(seed).cloned();
+            (*seed, cause.unwrap_or_else(|| "no cause reported".into()))
+        };
+        Self {
+            seeds: report.iterations,
+            red: report.seeds_failing.iter().map(cause).collect(),
+            measures: findings.worst().unwrap_or_default(),
+            moves: findings.moves(),
+            failed: report.is_failure(),
+        }
+    }
+
+    /// The report of both campaigns together.
+    #[must_use]
+    pub fn and(mut self, other: Self) -> Self {
+        for (name, runs) in other.moves {
+            *self.moves.entry(name).or_default() += runs;
+        }
+        self.red.extend(other.red);
+        Self {
+            seeds: self.seeds + other.seeds,
+            red: self.red,
+            measures: self.measures.or_worse(other.measures),
+            moves: self.moves,
+            failed: self.failed || other.failed,
+        }
+    }
+
     /// Did a seed run, and was every one green?
     #[must_use]
     pub fn is_green(&self) -> bool {

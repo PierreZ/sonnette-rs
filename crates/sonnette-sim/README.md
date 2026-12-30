@@ -104,9 +104,49 @@ are in this crate only, and no seed draws one.
 
 ## Run it
 
+The tests, with a few seeds of everything:
+
 ```sh
-cargo nextest run -p sonnette-sim
+cargo nextest run -p sonnette-sim --cargo-profile campaigns
 ```
 
-The runner draws the seeds, and no test names one. A failed test prints each
-red seed with its cause and its moves. `system::replay` runs one seed again.
+The profile `campaigns` is release code with the checks of a debug build. Without it the same
+tests take about ten times as long.
+
+Many seeds of one level (`calm`, `network`, `restarts`, `clocks`, `top`), on every core:
+
+```sh
+cargo build --profile campaigns -p sonnette-sim
+target/campaigns/sonnette-campaign run top 500
+```
+
+It spreads the seeds over one allocator, a ring, a tree, and a ring with a tree. It prints the numbers
+above, and fails on a red seed, or on a move that no seed made after three times as many seeds. `--minutes 20` at the end
+starts no new seed after that time, and a file name after the seeds gets how many seeds made each move,
+and whether the campaign must have one that does.
+
+The runner draws the seeds, and nothing names one. A red seed is printed with its judges, its first
+errors and its moves. To see its plan and every event:
+
+```sh
+target/campaigns/sonnette-campaign replay top <seed>
+```
+
+CI runs the tests on each pull request, 500 seeds of each level on `main`, and up to 10,000 of
+each level every night.
+
+## The last full campaign
+
+On 2026-12-30, with 500 seeds of each level, 125 of each shape. No seed was red, and about 60 % of
+the seeds of each level had a group.
+
+| Level | Largest held / capacity | Longest time to fair shares | Longest time with two owners | Largest shortfall below the root | One level lower | Time on 4 cores |
+|---|---|---|---|---|---|---|
+| Calm | 200.0 % | 105 s | 112 s | 90.0 % | 83.4 % | 65 s |
+| Network | 200.0 % | 239 s | 144 s | 100.0 % | 100.0 % | 90 s |
+| Restarts | 190.5 % | 178 s | 166 s | 100.0 % | 100.0 % | 88 s |
+| Clocks | 200.0 % | 227 s | 137 s | 98.9 % | 95.3 % | 80 s |
+| Top | 200.0 % | 187 s | 122 s | 100.0 % | 100.0 % | 94 s |
+
+The time to fair shares counts from the last change, with the leases that had to expire first. A
+shortfall is next to the capacity of the root. These are the worst of a campaign, and differ from one to the next.
