@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 
 /// A lease as the allocator records it.
 ///
-/// Source: Doorman store.go:20-36, without the subclients
-/// (`docs/design/deviations.md`, D13).
+/// Source: Doorman store.go:20-36.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredLease<Q, I: Timestamp> {
     /// The capacity granted. Doorman store.go:28-29.
@@ -15,7 +14,7 @@ pub struct StoredLease<Q, I: Timestamp> {
     /// The capacity asked for. Doorman store.go:31-32.
     pub wants: Q,
     /// How many clients the lease stands for: 1 for a client. Doorman
-    /// doorman.proto:75 (`num_clients`); `docs/design/tree.md`.
+    /// store.go:34-35 (`Subclients`); `docs/design/tree.md`.
     pub clients: NonZeroU64,
     /// The last point at which the lease is valid, on the clock of the
     /// allocator. Doorman store.go:21-22.
@@ -37,6 +36,8 @@ pub(crate) struct Books<K, Q, I: Timestamp> {
     leases: BTreeMap<K, Entry<Q, I>>,
     // A sum of `u64` counts: 2^64 leases would be needed to overflow it.
     sum_has: u128,
+    /// How many clients the leases stand for.
+    sum_clients: u128,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +54,7 @@ impl<K: Id, Q: Quantity, I: Timestamp> Books<K, Q, I> {
         Self {
             leases: BTreeMap::new(),
             sum_has: 0,
+            sum_clients: 0,
         }
     }
 
@@ -78,6 +80,7 @@ impl<K: Id, Q: Quantity, I: Timestamp> Books<K, Q, I> {
             .map(|old| old.saved_length)
             .filter(|saved| length <= *saved);
         self.sum_has += u128::from(lease.has.to_units());
+        self.sum_clients += u128::from(lease.clients.get());
         let saved_length = kept.unwrap_or(length);
         let entry = Entry {
             lease,
@@ -105,6 +108,7 @@ impl<K: Id, Q: Quantity, I: Timestamp> Books<K, Q, I> {
         let expired = self.leases.extract_if(.., |_, it| it.lease.expiry < now);
         for (key, old) in expired {
             self.sum_has -= u128::from(old.lease.has.to_units());
+            self.sum_clients -= u128::from(old.lease.clients.get());
             gone(key);
         }
     }
@@ -116,8 +120,14 @@ impl<K: Id, Q: Quantity, I: Timestamp> Books<K, Q, I> {
         self.sum_has
     }
 
-    /// The number of leases. Doorman store.go:92-93, which counts subclients
-    /// (`docs/design/deviations.md`, D13).
+    /// How many clients all the leases stand for. Doorman store.go:92-93
+    /// (`Count`, the sum of the subclients).
+    pub(crate) fn sum_clients(&self) -> u128 {
+        self.sum_clients
+    }
+
+    /// The number of leases.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.leases.len()
     }
@@ -131,6 +141,7 @@ impl<K: Id, Q: Quantity, I: Timestamp> Books<K, Q, I> {
     /// Takes a lease that is gone out of the sum.
     fn forget(&mut self, old: &StoredLease<Q, I>) {
         self.sum_has -= u128::from(old.has.to_units());
+        self.sum_clients -= u128::from(old.clients.get());
     }
 }
 
@@ -264,6 +275,8 @@ mod tests {
                 }
                 let has: u128 = books.iter().map(|(_, it)| u128::from(it.has)).sum();
                 prop_assert_eq!(books.sum_has(), has);
+                let clients: u128 = books.iter().map(|(_, it)| u128::from(it.clients.get())).sum();
+                prop_assert_eq!(books.sum_clients(), clients);
                 prop_assert_eq!(books.len(), books.iter().count());
                 prop_assert!(books.iter().map(|(key, _)| *key).is_sorted_by(|a, b| a < b));
             }

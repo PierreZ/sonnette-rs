@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     Duration, Expired, Grant, Nanos, NanosDuration, Optimistic, Pessimistic, ResourceRequest,
 };
+use core::num::NonZeroU64;
 
 mod machine;
 mod properties;
@@ -101,6 +102,7 @@ fn the_first_request_has_no_lease_and_the_next_one_has() {
         resource: 'r',
         wants: 100,
         has,
+        clients: NonZeroU64::MIN,
     };
     let request = |seq, has| Request {
         client: 7,

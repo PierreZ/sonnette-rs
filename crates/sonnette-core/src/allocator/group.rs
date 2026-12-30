@@ -85,8 +85,8 @@ pub(super) struct GroupClaims<'a, C, T, Q> {
     size: usize,
     /// For each tenant, the sums of the wants of its clients, in units.
     tenants: BTreeMap<T, Vec<u128>>,
-    /// The wants of each client of the requester's tenant.
-    clients: BTreeMap<C, Vec<Q>>,
+    /// The claim of each client of the requester's tenant.
+    clients: BTreeMap<C, GroupClaim<Q>>,
 }
 
 impl<'a, C: Id, T: Id, Q: Quantity> GroupClaims<'a, C, T, Q> {
@@ -100,8 +100,11 @@ impl<'a, C: Id, T: Id, Q: Quantity> GroupClaims<'a, C, T, Q> {
     }
 
     /// Adds what `key` wants of the resource at `position`. At most once for
-    /// each key and position, in any order.
-    pub(super) fn add(&mut self, position: usize, key: &(T, C), wants: Q) {
+    /// each key and position, in any order. A key counts for the largest number
+    /// of `clients` that it has on any resource.
+    ///
+    /// Source: `docs/design/open-questions.md`, OQ-S39.
+    pub(super) fn add(&mut self, position: usize, key: &(T, C), wants: Q, clients: NonZeroU64) {
         // Most leases are of a known tenant, so its identifier is cloned only
         // for the first one.
         if !self.tenants.contains_key(&key.0) {
@@ -111,8 +114,13 @@ impl<'a, C: Id, T: Id, Q: Quantity> GroupClaims<'a, C, T, Q> {
             sums[position] += u128::from(wants.to_units());
         }
         if key.0 == self.requester.0 {
-            let clients = self.clients.entry(key.1.clone());
-            clients.or_insert_with(|| vec![Q::ZERO; self.size])[position] = wants;
+            let claim = self.clients.entry(key.1.clone());
+            let claim = claim.or_insert_with(|| GroupClaim {
+                wants: vec![Q::ZERO; self.size],
+                weight: NonZeroU64::MIN,
+            });
+            claim.wants[position] = wants;
+            claim.weight = claim.weight.max(clients);
         }
     }
 
@@ -123,7 +131,7 @@ impl<'a, C: Id, T: Id, Q: Quantity> GroupClaims<'a, C, T, Q> {
     /// Source: `docs/design/dimensions.md`, "The clients of a tenant";
     /// `docs/design/deviations.md`, D18.
     pub(super) fn shares(
-        self,
+        mut self,
         algorithm: &dyn GroupAlgorithm<Q>,
         weights: &impl Weights<T>,
         capacities: &[Q],
@@ -131,24 +139,27 @@ impl<'a, C: Id, T: Id, Q: Quantity> GroupClaims<'a, C, T, Q> {
         // The position is the number of keys before: the claims are in key
         // order.
         let tenant = self.tenants.range(..&self.requester.0).count();
-        let client = self.clients.range(..&self.requester.1).count();
-        let tenants: Vec<GroupClaim<Q>> = self
-            .tenants
+        let tenants: Vec<GroupClaim<Q>> = core::mem::take(&mut self.tenants)
             .into_iter()
             .map(|(tenant, sums)| GroupClaim {
                 weight: weights.weight(&tenant),
                 wants: sums.into_iter().map(Q::from_units_saturating).collect(),
             })
             .collect();
-        let clients: Vec<GroupClaim<Q>> = self
-            .clients
-            .into_values()
-            .map(|wants| GroupClaim {
-                wants,
-                weight: NonZeroU64::MIN,
-            })
-            .collect();
         let of_tenant = algorithm.shares(capacities, &tenants, tenant);
-        algorithm.shares(&of_tenant, &clients, client)
+        self.shares_of_tenant(algorithm, &of_tenant)
+    }
+
+    /// The shares of the requester when `capacities` are those of its tenant.
+    ///
+    /// Source: `docs/design/tree.md`, "Groups (DRF)".
+    pub(super) fn shares_of_tenant(
+        self,
+        algorithm: &dyn GroupAlgorithm<Q>,
+        capacities: &[Q],
+    ) -> Vec<Q> {
+        let client = self.clients.range(..&self.requester.1).count();
+        let clients: Vec<GroupClaim<Q>> = self.clients.into_values().collect();
+        algorithm.shares(capacities, &clients, client)
     }
 }

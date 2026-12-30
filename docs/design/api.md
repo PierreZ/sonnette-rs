@@ -272,7 +272,8 @@ the default: `TokenBucket::default()` holds one second of tokens and
 
 ```rust
 pub struct Request<C, T, R, Q> { pub client: C, pub seq: u64, pub resources: Vec<ResourceRequest<T, R, Q>> }
-pub struct ResourceRequest<T, R, Q> { pub tenant: T, pub resource: R, pub wants: Q, pub has: Option<Q> }
+pub struct ResourceRequest<T, R, Q> { pub tenant: T, pub resource: R, pub wants: Q, pub has: Option<Q>,
+                                      pub clients: NonZeroU64 } // 1 for a client
 pub struct Response<T, R, Q, D> { pub seq: u64, pub grants: Vec<Grant<T, R, Q, D>> }
 pub struct Grant<T, R, Q, D> { pub tenant: T, pub resource: R, pub capacity: Q, pub lease_length: D,
                                pub refresh_interval: D, pub safe_capacity: Option<Q> }
@@ -348,7 +349,7 @@ impl ResourceConfig<Q, D> {
     pub fn new(capacity: Q, algorithm: Box<dyn Algorithm<Q>>, lease_length: D, refresh_interval: D)
         -> Result<Self, ConfigError>;
     pub fn with_learning_mode_duration(self, duration: D) -> Self; // default: the lease length
-    pub fn with_safe_capacity(self, capacity: Q) -> Self; // default: capacity / number of leases
+    pub fn with_safe_capacity(self, capacity: Q) -> Self; // default: capacity / number of clients
     // And one getter per field.
 }
 pub enum ConfigError { ZeroRefreshInterval, ZeroLeaseLength, LeaseShorterThanRefresh }
@@ -408,19 +409,44 @@ pub struct Load<R> { pub resources: Vec<R>, pub version: u64 }
 The time of a load is read after it, because the leases count from then. A load does
 not borrow the allocator between its two halves, so no response waits for one.
 
-## A node of a tree (planned: #77, #78)
+## An allocator below another one
 
-[tree.md](tree.md) has the behaviour. The shape, to be settled by the code:
+[tree.md](tree.md) has the behaviour. The capacity of a resource is then not in its
+configuration: it is one lease per tenant, from the allocator above.
 
 ```rust
-// In the messages and in the stored lease: how many clients an entry speaks for.
-// 1 for a client.
-pub struct ResourceRequest<T, R, Q> { …, pub clients: NonZeroU64 }
+impl ResourceConfig<Q, D> {
+    /// Its own capacity and safe capacity are not used.
+    pub fn with_capacity_from_parent(self) -> Self;
+    pub fn capacity_is_from_parent(&self) -> bool;
+}
 
+/// `expiry` is on the clock of this allocator, counted as a client does (D3).
+pub struct ParentLease<Q, I> { pub capacity: Q, pub expiry: I, pub safe_capacity: Option<Q> }
+
+impl Allocator { // and `StoredAllocator`, for the first one
+    /// Takes the new capacity, and the later of the two ends (D24). False if the
+    /// capacity of the resource does not come from a parent.
+    pub fn set_parent_lease(&mut self, now: I, tenant: T, resource: &R,
+                            lease: ParentLease<Q, I>) -> bool;
+    /// `None` when it has expired.
+    pub fn parent_lease(&self, now: I, tenant: &T, resource: &R) -> Option<ParentLease<Q, I>>;
+}
+```
+
+It is a mark on the configuration, and not another type of allocator, because
+everything else is the same: the books, learning mode, the groups, the stored leases.
+`for_each_lease` gives what a node sums up for its own request.
+
+### A node (planned: #78)
+
+The shape, to be settled by the code:
+
+```rust
 impl ResourceConfig<Q, D> {
     /// The configuration of a node `level` steps below the root: the same, with
-    /// the refresh interval halved `level` times. Its capacity is not used.
-    pub fn at_level(&self, level: u32) -> Self;
+    /// the refresh interval halved `level` times.
+    pub fn at_level(self, level: u32) -> Self;
 }
 
 /// An allocator for what is below, a client of what is above.

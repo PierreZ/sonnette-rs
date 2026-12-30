@@ -5,6 +5,7 @@ use proptest::prelude::*;
 
 mod groups;
 mod learning;
+mod parent;
 mod saved;
 
 const LEASE: u64 = 60;
@@ -57,6 +58,7 @@ fn request<T>(client: u8, entries: Vec<(T, char, u64)>) -> Request<u8, T, char, 
         resource,
         wants,
         has: None,
+        clients: NonZeroU64::MIN,
     };
     Request {
         client,

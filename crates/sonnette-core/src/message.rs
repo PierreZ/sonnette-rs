@@ -5,6 +5,8 @@
 //! `Deserialize`, nothing more. No message holds a point in time, because two
 //! processes may have different clocks (`docs/design/deviations.md`, D2).
 
+use core::num::NonZeroU64;
+
 /// A client asks for capacity, for everything that it uses at once.
 ///
 /// Source: Doorman doorman.proto:40-43 (`GetCapacityRequest`);
@@ -26,7 +28,8 @@ pub struct Request<C, T, R, Q> {
 ///
 /// Source: Doorman doorman.proto:30-35 (`ResourceRequest`);
 /// `docs/design/lease-protocol.md`, "Request". The tenant is added by
-/// `docs/design/deviations.md`, D7, and `has` is a capacity by D2. There is
+/// `docs/design/deviations.md`, D7, and `has` is a capacity by D2. `clients` is
+/// that of doorman.proto:73-83 (`PriorityBandAggregate`). There is
 /// no priority (`docs/design/open-questions.md`, OQ-S17).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -40,6 +43,13 @@ pub struct ResourceRequest<T, R, Q> {
     /// The capacity of the lease that the client holds now. `None` when it
     /// holds none, or when the lease expired.
     pub has: Option<Q>,
+    /// How many clients the entry stands for: 1 for a client. An allocator that
+    /// asks for the clients below it says how many of them want more than zero,
+    /// and at least 1. The entry gets the share of that many clients.
+    ///
+    /// Source: Doorman doorman.proto:75 (`num_clients`); `docs/design/tree.md`,
+    /// "What a node asks"; `docs/design/deviations.md`, D23.
+    pub clients: NonZeroU64,
 }
 
 /// The allocator answers one [`Request`].
@@ -117,6 +127,7 @@ mod serde_tests {
             resource: 7_u32,
             wants,
             has,
+            clients: NonZeroU64::MAX,
         };
         round_trip(&Request {
             client: "client".to_owned(),
@@ -139,6 +150,7 @@ mod serde_tests {
                 resource: 'r',
                 wants: 3_u32,
                 has: None,
+                clients: NonZeroU64::MIN,
             }],
         });
     }

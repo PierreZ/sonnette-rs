@@ -3,7 +3,7 @@
 use crate::harness::*;
 use sonnette::prelude::*;
 use sonnette::{
-    Drf, LeaseChange, LeaseStorage, Loaded, MemoryStorage, SavedLease, StoredAllocator,
+    Drf, LeaseChange, LeaseStorage, Loaded, MemoryStorage, ParentLease, SavedLease, StoredAllocator,
 };
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -616,4 +616,49 @@ fn the_futures_are_send() {
     let batch = std::slice::from_ref(&request);
     assert!(now(check(allocator.on_requests(at(1), batch))).is_ok());
     assert!(now(check(allocator.on_tick(at(1)))).is_ok());
+}
+
+// Claims that stand for several clients.
+
+/// `docs/design/tree.md`, "With stored leases".
+#[test]
+fn a_new_number_of_clients_is_saved_and_loaded() {
+    let storage = complete(&['r']);
+    let mut allocator = loaded(&storage, &['r'], 100);
+    for (second, count) in [(101, 2), (102, 3)] {
+        let mut request = request(1, &[('r', 80, None)]);
+        request.resources[0].clients = NonZeroU64::new(count).expect("some clients");
+        let answer = now(allocator.on_request(at(second), &request)).expect("it works");
+        assert_eq!(grants(&answer), [('r', 80)]);
+    }
+    let saves = storage.take_saves();
+    assert_eq!((saves.len(), saves[1].len()), (2, 1));
+
+    let next = loaded(&storage, &['r'], 110);
+    let mut clients = Vec::new();
+    next.allocator()
+        .for_each_lease(at(110), &'r', |_, _, lease| {
+            clients.push(lease.clients.get());
+        });
+    assert_eq!(clients, [3]);
+}
+
+/// `docs/design/tree.md`, "Restarts": the lease of the parent is not saved.
+#[test]
+fn a_loaded_node_grants_once_its_parent_has_answered() {
+    let storage = complete(&['r']);
+    let mut allocator = StoredAllocator::new(at(0), EqualWeights, Rc::clone(&storage));
+    let lease = |capacity| ParentLease {
+        capacity,
+        expiry: at(150),
+        safe_capacity: None,
+    };
+    allocator.set_resource(at(0), 'r', config(0).with_capacity_from_parent());
+    assert!(!allocator.set_parent_lease(at(0), 1, &'r', lease(50)));
+    assert_eq!(now(allocator.load(|| at(100), &'r')), Ok(true));
+    let request = request(1, &[('r', 80, None)]);
+    let answer = now(allocator.on_request(at(101), &request)).expect("it works");
+    assert_eq!(grants(&answer), []);
+    assert!(allocator.set_parent_lease(at(102), 1, &'r', lease(50)));
+    assert_eq!(ask(&mut allocator, 103, 1, 80, None), Some(50));
 }
