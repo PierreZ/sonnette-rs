@@ -185,6 +185,20 @@ c0 wants 1000  gets 40 + 960 × 30/970 = 69.69
 It needs one pass over the claims; FairShare needs a sort
 (algorithms.md:55, 69).
 
+In integers, `equal(i)` rounds down, and the units that this drops must not
+be lost. The equal shares add up to the capacity, so the two sums above are
+also
+
+```text
+sure(i)        = min(wants(i), equal(i))
+extra_capacity = capacity − sum of sure(i)
+extra_need     = total wants − sum of sure(i)
+```
+
+sonnette computes them this way: a dropped unit is then extra capacity. A
+share is less than two units below the exact value, and above it by less
+than one unit per claim. The order of the claims does not matter.
+
 One difference from the code: line 245 tests the total wants of the store
 before the store has the new `wants` of the requester. sonnette uses the
 new value (D14).
