@@ -95,6 +95,9 @@ one version (OQ-P2).
 - Several resources in one request, each one allocated independently, or
   together as a group with Dominant Resource Fairness
   ([dimensions.md](dimensions.md)).
+- A limit for the machine under the quotas, from a percentage of usage that
+  the program gives, and a report for a balancer
+  ([machine-limit.md](machine-limit.md)). Planned, not built yet.
 - Several allocators, as a ring or as a tree
   ([hierarchy.md](hierarchy.md)). Planned, not built yet.
 - The simulation with its judges and its oracle.
@@ -109,5 +112,6 @@ one version (OQ-P2).
 | Gauge resources: a number of operations in flight, not a rate (design.md:73, 849-894) | OQ-S9 |
 | Guessing `wants` from the observed load (adaptive_ratelimiter.go) | OQ-S10 |
 | Guards based on latency (Dynamo §6.5, Bouncer) | [api.md](api.md), "Later work" |
+| Measuring the usage of a machine, and moving work away from it | [machine-limit.md](machine-limit.md): the program does both |
 | Priorities (design.md:279) | No Doorman algorithm uses them. Weights cover the need |
 | Matching resource names with globs (design.md:198) | D9 |

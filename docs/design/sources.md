@@ -71,9 +71,10 @@ by paraphrase; each item was returned by two separate readings.
 | Section | What it contributes |
 |---|---|
 | §4 (introduction) | Why limits enforced per partition failed: capacity was split evenly between partitions, and the load was not even. Hot partitions and throughput dilution after a split throttled tables that were under their provisioned capacity |
-| §4.1.1 Bursting | A partition keeps unused capacity for up to 300 s. Two token buckets per partition (allocated, burst) and one per node. Best effort |
+| §4.1.1 Bursting | A partition keeps unused capacity for up to 300 s. Two token buckets per partition (allocated, burst) and one per node. Best effort. A request must pass the partition and the node: the model of [machine-limit.md](machine-limit.md) |
 | §4.1.2 Adaptive capacity | A controller raises the capacity of throttled partitions. Reactive: it acts after throttling was seen. GAC replaced it |
 | §4.2 Global admission control | The model of sonnette's client side. Each request router keeps a **local token bucket** and admits from it. Routers ask the GAC service for tokens at regular intervals of a few seconds. Tokens are **time-limited**. GAC estimates the global consumption from what clients report and gives each client its share for the next period. The state of a GAC server is ephemeral, computed from client requests, so a server can stop and restart without impact. GAC servers form an independent hash ring. The partition-level buckets stay as a second layer, for defense in depth |
+| §4.3 Balancing consumed capacity | A node whose throughput is above a threshold percentage of its maximum sends a list of replicas that could move, chosen by throughput and size. The value of the threshold is not given, and it refuses no request. The model of the signal and the report in [machine-limit.md](machine-limit.md) |
 
 Not in the paper (so sonnette takes these from Doorman): how a share is
 computed, the length of a token's life, what a router does when GAC cannot
@@ -94,9 +95,10 @@ a percentile over a trailing window with a threshold (the example is the
 99th percentile of read latency over 60 s against 50 ms), and changes the
 number of slices that background work gets.
 
-Contribution to sonnette: none to v0.1. It is the model for a later
-`LocalLimiter` or capacity source that follows measured latency
-([api.md](api.md), "Later work").
+Contribution to sonnette: the idea that a measure and a threshold set how much
+work is admitted ([machine-limit.md](machine-limit.md), D25); the function is
+not in the paper. It is also the model for a later `LocalLimiter` or capacity
+source that follows measured latency ([api.md](api.md), "Later work").
 
 ## Bouncer (Xu and Colmenares, LinkedIn, arXiv 2312.15123)
 

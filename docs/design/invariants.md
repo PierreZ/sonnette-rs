@@ -271,6 +271,42 @@ every resource: with very different sizes the rounding has no useful bound.
 A resource can have capacity left when all those who want it are stopped by
 another one, and when the clients of a tenant have different mixes (OQ-S31).
 
+## I10. A refusal charges neither side
+
+Planned: #87 to #89. After an acquire on the quotas and the machine together
+([machine-limit.md](machine-limit.md)) that is refused, for any reason, every
+token bucket of the client and of the machine is as if the call had not been
+made. After one that is admitted, each quota has lost its amount and, while the
+machine limits, the tenant's cap has lost the cost.
+
+Refused work is still counted by the machine, in the period: the next split and
+the report use it.
+
+The reason is the first one that applies in the order of the design. So
+`MachineBusy` means that every quota would have admitted the work.
+
+## I11. The machine only takes away
+
+Planned: #87 to #89.
+
+1. A machine never admits what a quota refuses. So I2, I4 and I5 hold with a
+   machine as without one, and I1, I3, I6, I7 and I9 do not see it: they are
+   about leases, which the machine does not change.
+2. Before the first report, and while it does not limit, a machine refuses
+   nothing.
+3. While it limits, over any interval between two reports, each tenant gets at
+   most one second of its cap plus its cap times the interval.
+4. The caps come from the last report that counted. With the same calls before
+   it, a higher usage in that report gives no tenant a higher cap.
+5. For a steady demand `D` on a machine that can do `M`, both in units of cost
+   per second, the rate admitted is at most `M` after `ceil(log2(D / M))`
+   reports at the limit, the first one included, but for the rounding. The
+   limitation goes on until the usage is under the limit less the margin.
+
+I7 is about what clients hold, so a tenant that its machine refuses still holds
+its share. A judge that looks at admitted work must leave out what was refused
+as `MachineBusy`.
+
 ## A tree of allocators
 
 For the nodes of [tree.md](tree.md). Not judged yet: #80. In a node, `cap(t)` is
@@ -326,5 +362,7 @@ once:
   still hold the capacity, it gets zero.
 - **No starvation under every schedule.** I7 holds when demand is stable. A
   resource whose demand never stops changing has no bound in the sources.
+- **The usage stays under the limit.** A machine that is asked for too much goes
+  over it again after each limitation ([machine-limit.md](machine-limit.md)).
 - **More capacity, or fewer tenants, never lowers a share in a group.** DRF does
   not promise it (UCB/EECS-2011-18, §6.5, and §6.2, Theorem 9).
