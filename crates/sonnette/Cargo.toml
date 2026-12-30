@@ -1,6 +1,7 @@
 [package]
 name = "sonnette"
 description = "Global admission control with capacity leases: quotas for tenants spread over many machines"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +17,9 @@ testing = ["sonnette-core/testing"]
 
 [dependencies]
 sonnette-core.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
 
 [lints]
 workspace = true

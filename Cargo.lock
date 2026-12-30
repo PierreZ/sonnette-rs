@@ -358,6 +358,7 @@ dependencies = [
 name = "sonnette"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "sonnette-core",
 ]
 
