@@ -92,6 +92,7 @@ fn check(events: &[What], expected: &[&str]) {
         script: Vec::new(),
         faults: Duration::ZERO,
         ring: None,
+        storage: None,
     };
     let start = [What::AllocatorBooted { allocator: 0 }, CONFIGURED, CLIENT];
     let events = start.iter().chain(events);

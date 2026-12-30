@@ -226,6 +226,7 @@ impl History {
                 lists: vec![list(0), list(1), list(0)],
                 off: Vec::new(),
             }),
+            storage: None,
         }
     }
 

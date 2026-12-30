@@ -3,11 +3,16 @@
 //! On a ring there are several. Each one serves what it owns by its own list
 //! (`docs/design/ring.md`), and grants nothing for the rest.
 //!
-//! It keeps nothing on a disk: each boot has a new [`Allocator`] with no
-//! lease, so each boot starts in learning mode.
+//! On most seeds it keeps nothing on a disk: each boot has a new [`Allocator`]
+//! with no lease, so each boot starts in learning mode. On the others it is a
+//! [`StoredAllocator`], and loads its leases from the storage of the run
+//! (`docs/design/failover.md`, "Stored leases").
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::SocketAddr;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,7 +21,8 @@ use moonpool_sim::{
 };
 use sonnette::core::Allocator;
 use sonnette::{
-    Drf, LeaseChange, Nanos, NanosDuration, Release, Request, ResourceConfig, Ring, SavedResource,
+    Drf, LeaseChange, LeaseStorage, Load, Loaded, Nanos, NanosDuration, Release, Request,
+    ResourceConfig, Response, Ring, SavedResource, StoredAllocator,
 };
 
 use crate::event::{
@@ -24,6 +30,7 @@ use crate::event::{
     nanos,
 };
 use crate::ring::RingPlan;
+use crate::storage::{Failed, Storage};
 use crate::wire::{LARGEST, Message, PORT};
 use crate::workload::{Plan, PlannedResource, TenantWeights};
 
@@ -83,45 +90,211 @@ async fn serve(
     let socket = ctx.network().bind_udp(at).await?;
     let now = || Nanos(nanos(ctx.time().now()));
     let _last = LastWord(registry.clone(), What::AllocatorStopped { allocator: id });
-    let mut server = Server::boot(now(), id, plan.clone(), registry.clone());
+    let storage = plan.storage.clone().map(|plan| Storage {
+        allocator: id,
+        plan,
+        registry: registry.clone(),
+        time: ctx.time().clone(),
+        random: ctx.random().clone(),
+    });
+    let mut server = Server::boot(now(), id, plan.clone(), registry.clone(), storage);
+    let mut loads = Loads::default();
     let mut tick = now().0 + TICK.0;
-    let mut datagram = vec![0; LARGEST];
+    let mut inbox = Inbox::new(ctx, socket);
     loop {
-        let wait = Duration::from_nanos(tick.saturating_sub(now().0));
-        let received = moonpool_sim::select! {
-            () = ctx.shutdown().cancelled() => return Ok(End::Shutdown),
-            received = socket.recv_from(&mut datagram) => Some(received?),
-            _ = ctx.time().sleep(wait) => None,
-        };
+        loads.start(&server);
+        let mut loaded = None;
+        if inbox.messages.is_empty() {
+            let wait = Duration::from_nanos(tick.saturating_sub(now().0));
+            let next = async {
+                moonpool_sim::select! {
+                    loaded = loads.next() => Some(loaded),
+                    _ = ctx.time().sleep(wait) => None,
+                }
+            };
+            match inbox.during(next, true).await? {
+                During::Shutdown => return Ok(End::Shutdown),
+                During::Message => {}
+                During::Done(next) => loaded = next,
+            }
+        }
         if registry.is_off(id) {
             return Ok(End::Off);
         }
         // Before any decision, so that a change counts from its instant.
         server.follow_settings(now());
         server.follow_list(now());
-        if now().0 >= tick {
-            server.on_tick(now());
-            tick = now().0 + TICK.0;
+        if let Some((load, loaded)) = loaded {
+            // It counts the leases from now, which is after the load.
+            server.finish_load(now(), &load, loaded);
         }
-        let Some((length, from)) = received else {
+        if now().0 >= tick {
+            let saved = inbox.during(server.on_tick(now()), false).await?;
+            let During::Done(()) = saved else {
+                return Ok(End::Shutdown);
+            };
+            tick = now().0 + TICK.0;
+            loads.failed.clear();
+        }
+        while let Some(release) = inbox.next_release() {
+            server.on_release(now(), &release);
+        }
+        let (requests, from) = inbox.next_requests();
+        if requests.is_empty() {
             continue;
+        }
+        // Those that arrive during the save are decided together after it.
+        let answers = server.on_requests(now(), &requests);
+        let During::Done(responses) = inbox.during(answers, false).await? else {
+            return Ok(End::Shutdown);
         };
-        match Message::decode(&datagram[..length]) {
-            Some(Message::Request(request)) => {
-                let response = server.on_request(now(), &request);
-                // The client asks again if this fails.
-                let _ = socket.send_to(&response.encode(), from).await;
-            }
-            Some(Message::Release(release)) => server.on_release(now(), &release),
-            Some(Message::Response(_)) | None => {}
+        for (response, (request, from)) in responses.into_iter().zip(requests.iter().zip(from)) {
+            server.sends(request);
+            let datagram = Message::Response(response).encode();
+            // The client asks again if this fails.
+            let _ = inbox.socket.send_to(&datagram, from).await;
         }
     }
 }
 
+type Asked = Request<ClientId, TenantId, ResourceId>;
+type Answer = Response<TenantId, ResourceId>;
+
+/// What ended a wait.
+enum During<T> {
+    /// The simulation asks to stop.
+    Shutdown,
+    /// A message arrived.
+    Message,
+    Done(T),
+}
+
+/// The messages that nobody has looked at yet.
+struct Inbox<'a, S> {
+    ctx: &'a SimContext,
+    socket: S,
+    datagram: Vec<u8>,
+    messages: VecDeque<(Message, SocketAddr)>,
+}
+
+impl<'a, S: DatagramSocket> Inbox<'a, S> {
+    fn new(ctx: &'a SimContext, socket: S) -> Self {
+        Self {
+            ctx,
+            socket,
+            datagram: vec![0; LARGEST],
+            messages: VecDeque::new(),
+        }
+    }
+
+    /// Waits for `future`, and takes in what arrives. The first message ends the
+    /// wait if `or_message`.
+    async fn during<F: Future>(
+        &mut self,
+        future: F,
+        or_message: bool,
+    ) -> SimulationResult<During<F::Output>> {
+        let mut future = pin!(future);
+        loop {
+            let (length, from) = moonpool_sim::select! {
+                () = self.ctx.shutdown().cancelled() => return Ok(During::Shutdown),
+                done = &mut future => return Ok(During::Done(done)),
+                received = self.socket.recv_from(&mut self.datagram) => received?,
+            };
+            if let Some(message) = Message::decode(&self.datagram[..length]) {
+                self.messages.push_back((message, from));
+                if or_message {
+                    return Ok(During::Message);
+                }
+            }
+        }
+    }
+
+    /// The first message, if it is a release.
+    fn next_release(&mut self) -> Option<Release<ClientId, TenantId, ResourceId>> {
+        // Nobody sends a response to an allocator.
+        let is_response = |(message, _): &mut _| matches!(message, Message::Response(_));
+        while self.messages.pop_front_if(is_response).is_some() {}
+        let is_release = |(message, _): &mut _| matches!(message, Message::Release(_));
+        match self.messages.pop_front_if(is_release)?.0 {
+            Message::Release(release) => Some(release),
+            _ => None,
+        }
+    }
+
+    /// The requests before anything else, with their senders.
+    fn next_requests(&mut self) -> (Vec<Asked>, Vec<SocketAddr>) {
+        let mut requests = (Vec::new(), Vec::new());
+        let is_request = |(message, _): &mut _| matches!(message, Message::Request(_));
+        while let Some((Message::Request(request), from)) = self.messages.pop_front_if(is_request) {
+            requests.0.push(request);
+            requests.1.push(from);
+        }
+        requests
+    }
+}
+
+type Outcome = Result<Loaded<ClientId, TenantId, ResourceId>, Failed>;
+type Loading = Pin<Box<dyn Future<Output = Outcome> + Send>>;
+
+/// The loads that run while the allocator answers for its other resources.
+#[derive(Default)]
+struct Loads {
+    /// By their first resource.
+    running: BTreeMap<ResourceId, (Load<ResourceId>, Loading)>,
+    /// Those that gave nothing, until the next tick.
+    failed: BTreeSet<ResourceId>,
+}
+
+impl Loads {
+    /// Starts each load that is due.
+    fn start(&mut self, server: &Server) {
+        let Some(stored) = &server.stored else {
+            return;
+        };
+        for load in stored.loads() {
+            let first = load.resources[0];
+            if self.running.contains_key(&first) || self.failed.contains(&first) {
+                continue;
+            }
+            let (storage, of) = (stored.storage().clone(), load.clone());
+            let loading = async move { storage.load(&of.resources, of.version).await };
+            self.running.insert(first, (load, Box::pin(loading)));
+        }
+    }
+
+    /// The next load that is over. Waits for ever if there is none.
+    async fn next(&mut self) -> (Load<ResourceId>, Outcome) {
+        std::future::poll_fn(|cx| {
+            for (first, (_, loading)) in &mut self.running {
+                if let Poll::Ready(outcome) = loading.as_mut().poll(cx) {
+                    let first = *first;
+                    if !matches!(outcome, Ok(Loaded::Leases { .. })) {
+                        self.failed.insert(first);
+                    }
+                    let (load, _) = self.running.remove(&first).expect("it was running");
+                    return Poll::Ready((load, outcome));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+type Memory = Allocator<ClientId, TenantId, ResourceId, u64, Nanos, TenantWeights>;
+type Stored = StoredAllocator<ClientId, TenantId, ResourceId, Storage, TenantWeights>;
+
 /// An allocator that writes what it does to the event stream.
+///
+/// With a storage, `stored` answers, and `allocator` is a twin that gets the same
+/// calls at the same times. A [`StoredAllocator`] shows its decisions only once
+/// they are saved, and the judges need those whose save fails or is cut off too.
+/// The two are compared after each call.
 struct Server {
     id: AllocatorId,
-    allocator: Allocator<ClientId, TenantId, ResourceId, u64, Nanos, TenantWeights>,
+    stored: Option<Stored>,
+    allocator: Memory,
     /// The leases that the changes tell of: a second copy of the books.
     leases: BTreeMap<Key, u64>,
     registry: Registry,
@@ -134,13 +307,22 @@ struct Server {
 }
 
 impl Server {
-    fn boot(now: Nanos, id: AllocatorId, plan: Arc<Plan>, registry: Registry) -> Self {
+    fn boot(
+        now: Nanos,
+        id: AllocatorId,
+        plan: Arc<Plan>,
+        registry: Registry,
+        storage: Option<Storage>,
+    ) -> Self {
         registry.record(What::AllocatorBooted { allocator: id });
         let settings = registry.settings(None).expect("the run has started");
         let mut allocator = Allocator::new(now, settings.weights.clone());
         allocator.record_changes();
+        let weights = settings.weights.clone();
+        let stored = storage.map(|storage| StoredAllocator::new(now, weights, storage));
         let mut server = Self {
             id,
+            stored,
             allocator,
             leases: BTreeMap::new(),
             registry,
@@ -151,14 +333,16 @@ impl Server {
         };
         // Also what it does not own yet: a group is always whole here.
         let group = server.plan.group();
+        if let Some(stored) = &mut server.stored {
+            stored.set_group(group.clone(), Box::new(Drf));
+        }
         server.allocator.set_group(group, Box::new(Drf));
         if server.plan.ring.is_some() {
             server.follow_list(now);
         } else {
             server.owned = server.plan.resources.keys().copied().collect();
             for resource in server.owned.clone() {
-                let config = server.configured(resource);
-                server.allocator.set_resource(now, resource, config);
+                server.configure(now, resource);
             }
             // It frees no lease.
             server.allocator.take_changes();
@@ -172,15 +356,31 @@ impl Server {
             return;
         };
         self.allocator.set_weights(new.weights.clone());
+        if let Some(stored) = &mut self.stored {
+            stored.set_weights(new.weights.clone());
+        }
         let old = std::mem::replace(&mut self.settings, new).capacities;
         for (resource, capacity) in self.settings.capacities.clone() {
             if old.get(&resource) != Some(&capacity) && self.owned.contains(&resource) {
-                let config = self.configured(resource);
-                self.allocator.set_resource(now, resource, config);
+                self.configure(now, resource);
                 // It frees no lease.
                 self.allocator.take_changes();
             }
         }
+    }
+
+    /// Gives a resource its configuration of now. One that is not loaded yet is not
+    /// served, so the stream does not have it.
+    fn configure(&mut self, now: Nanos, resource: ResourceId) {
+        let config = self.config(resource);
+        if let Some(stored) = &mut self.stored {
+            stored.set_resource(now, resource, config);
+            if !stored.is_served(&resource) {
+                return;
+            }
+        }
+        let config = self.configured(resource);
+        self.allocator.set_resource(now, resource, config);
     }
 
     /// Takes a new list of allocators, if one has reached it. As the program of
@@ -218,16 +418,22 @@ impl Server {
         let allocator = self.id;
         for placed in moves.given_up {
             let resource = placed.resource;
-            self.allocator.give_up(&resource);
+            if let Some(stored) = &mut self.stored {
+                stored.give_up(&resource);
+            }
             self.owned.remove(&resource);
-            self.leases.retain(|key, _| key.resource != resource);
-            self.registry.record(What::ResourceGivenUp {
-                allocator,
-                resource,
-            });
+            self.forget(resource);
+        }
+        if let Some(stored) = &mut self.stored {
+            stored.set_list_version(version);
         }
         for placed in moves.gained {
             let resource = placed.resource;
+            self.owned.insert(resource);
+            if self.stored.is_some() {
+                self.configure(now, resource);
+                continue;
+            }
             self.registry.record(What::ResourceGained {
                 allocator,
                 resource,
@@ -235,18 +441,111 @@ impl Server {
             let config = self.configured(resource);
             let saved = SavedResource::default();
             self.allocator.take_over(now, resource, config, saved);
-            self.owned.insert(resource);
         }
+    }
+
+    /// Does not serve a resource any more. It did not if its load was not over.
+    fn forget(&mut self, resource: ResourceId) {
+        if self.allocator.give_up(&resource).is_some() {
+            self.leases.retain(|key, _| key.resource != resource);
+            self.registry.record(What::ResourceGivenUp {
+                allocator: self.id,
+                resource,
+            });
+        }
+    }
+
+    /// Serves what a load brought, if it is still due.
+    fn finish_load(&mut self, now: Nanos, load: &Load<ResourceId>, loaded: Outcome) {
+        let allocator = self.id;
+        let Some(stored) = &mut self.stored else {
+            return;
+        };
+        let Ok(loaded) = loaded else {
+            return;
+        };
+        if !stored.finish_load(now, load, loaded.clone()) {
+            return;
+        }
+        let Loaded::Leases {
+            term,
+            leases,
+            complete,
+        } = loaded
+        else {
+            unreachable!("this storage always gives a term");
+        };
+        for &resource in &load.resources {
+            let of_this = leases.iter().filter(|(it, _)| *it == resource);
+            let leases: Vec<_> = of_this.map(|(_, lease)| lease.clone()).collect();
+            for lease in &leases {
+                let key = Key {
+                    client: lease.client,
+                    tenant: lease.tenant,
+                    resource,
+                };
+                let capacity = lease.has;
+                self.leases.insert(key, capacity);
+                self.registry.record(What::LeaseLoaded {
+                    allocator,
+                    key,
+                    capacity,
+                });
+            }
+            self.registry.record(What::ResourceLoaded {
+                allocator,
+                resource,
+                term,
+                version: load.version,
+                complete,
+            });
+            let config = self.configured(resource);
+            let saved = SavedResource { leases, complete };
+            self.allocator.take_over(now, resource, config, saved);
+        }
+        // They are in the storage, or say that it is not complete.
+        self.allocator.take_changes();
+        self.compare(now);
+    }
+
+    /// Forgets the resources that turned out at a save to have another owner, and
+    /// checks that the twins are the same.
+    fn compare(&mut self, now: Nanos) {
+        let Some(stored) = &self.stored else {
+            return;
+        };
+        let served = self.allocator.resources();
+        let lost: Vec<_> = served.filter(|it| !stored.is_served(it)).copied().collect();
+        for resource in lost {
+            self.registry.record(What::ResourceLost {
+                allocator: self.id,
+                resource,
+            });
+            self.forget(resource);
+        }
+        let Some(stored) = &self.stored else {
+            return;
+        };
+        let status = |allocator: &Memory| {
+            let resources = allocator.resources();
+            let status = resources.map(|it| (*it, allocator.status(now, it)));
+            status.collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(status(stored.allocator()), status(&self.allocator));
+    }
+
+    fn config(&self, resource: ResourceId) -> ResourceConfig {
+        let planned = PlannedResource {
+            capacity: self.settings.capacities[&resource],
+            ..self.plan.resources[&resource]
+        };
+        planned.config()
     }
 
     /// The configuration of a resource with its capacity of now. It goes to the
     /// stream too.
     fn configured(&self, resource: ResourceId) -> ResourceConfig {
-        let planned = PlannedResource {
-            capacity: self.settings.capacities[&resource],
-            ..self.plan.resources[&resource]
-        };
-        let config = planned.config();
+        let config = self.config(resource);
         self.registry.record(What::ResourceConfigured {
             allocator: self.id,
             resource,
@@ -258,11 +557,46 @@ impl Server {
         config
     }
 
-    fn on_request(
-        &mut self,
-        now: Nanos,
-        request: &Request<ClientId, TenantId, ResourceId>,
-    ) -> Message {
+    /// The responses that may leave: all of them, or none if their leases could
+    /// not be saved.
+    async fn on_requests(&mut self, now: Nanos, requests: &[Asked]) -> Vec<Answer> {
+        let decided = requests.iter().map(|request| self.decide(now, request));
+        let mut decided: Vec<_> = decided.collect();
+        let Some(stored) = &mut self.stored else {
+            return decided;
+        };
+        let saved = stored.on_requests(now, requests).await;
+        self.compare(now);
+        let Ok(responses) = saved else {
+            for request in requests {
+                self.registry.record(What::ResponseWithheld {
+                    allocator: self.id,
+                    client: request.client,
+                    seq: request.seq,
+                });
+            }
+            return Vec::new();
+        };
+        for response in &mut decided {
+            let grants = &mut response.grants;
+            grants.retain(|grant| self.allocator.has_resource(&grant.resource));
+        }
+        assert_eq!(responses, decided, "a storage changes no decision");
+        responses
+    }
+
+    /// The response to `request` leaves now.
+    fn sends(&self, request: &Asked) {
+        if self.stored.is_some() {
+            self.registry.record(What::ResponseSent {
+                allocator: self.id,
+                client: request.client,
+                seq: request.seq,
+            });
+        }
+    }
+
+    fn decide(&mut self, now: Nanos, request: &Asked) -> Answer {
         let response = self.allocator.on_request(now, request);
         // The leases that expired come first for each resource, or for all its
         // group, and then its grants, in order. One that repeats the last one is
@@ -318,19 +652,27 @@ impl Server {
             let books = self.books(grant.resource);
             assert_eq!(status.map(|status| status.sum_has), Some(books));
         }
-        Message::Response(response)
+        response
     }
 
     fn on_release(&mut self, now: Nanos, release: &Release<ClientId, TenantId, ResourceId>) {
+        if let Some(stored) = &mut self.stored {
+            stored.on_release(now, release);
+        }
         self.allocator.on_release(now, release);
         let changes = self.allocator.take_changes();
         self.record_freed(changes, true);
     }
 
-    fn on_tick(&mut self, now: Nanos) {
+    async fn on_tick(&mut self, now: Nanos) {
         self.allocator.on_tick(now);
         let changes = self.allocator.take_changes();
         self.record_freed(changes, false);
+        if let Some(stored) = &mut self.stored {
+            // What a save does not save goes out with the next one.
+            let _ = stored.on_tick(now).await;
+            self.compare(now);
+        }
     }
 
     /// The sum of the leases of a resource.

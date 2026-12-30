@@ -29,7 +29,9 @@ down, and the resource was not in learning mode.
 
 A load of stored leases ([failover.md](failover.md), "Stored leases") counts as a
 restart, unless the resource is complete. Complete leases are the books of the earlier
-owner at one moment, so a resource that was settled stays settled. All this is for a
+owner at one moment. So if the resource was settled at that moment, and the capacity is not
+lower now, it stays settled. If not, the load counts as a restart here too: the leases of
+clients that are gone count for their whole length again. All this is for a
 storage that never says "answer anyway" and always gives a term.
 
 ## I1. The books never exceed the capacity
@@ -75,7 +77,8 @@ restarts under the same identifier starts from a new `seq` (OQ-S26), and a
 client does not use a (tenant, resource) again while a release of it can
 still arrive (OQ-S27).
 
-With stored leases it holds across a load too: the new owner counts each lease from the
+With stored leases, a grant that was decided and whose response did not leave is no grant
+that a client can hold. And I2 holds across a load too: the new owner counts each lease from the
 load, which is after the grant, and an owner that was replaced answers nothing more. What
 the storage lets an allocator answer without a save is the exception: such a lease can be
 in use while the next allocator counts it as free, for one lease length at most.
@@ -177,7 +180,8 @@ algorithm.go:297-302):
    zero there is none (server.go:172-177).
 4. For a resource that is taken over, 3 counts from that moment, and the duration is
    at least the lease length and the length of each saved lease. If its leases are
-   complete, there is no learning mode.
+   complete, there is no learning mode. A load is complete only if a learning mode was over
+   before it.
 
 ## I7. Fair shares, soon
 

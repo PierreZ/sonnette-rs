@@ -252,7 +252,7 @@ impl<R: RandomProvider> Draw<'_, R> {
         // resource. The others take up to two leases.
         let safe = plan.resources.values().map(|it| {
             let (lease, refresh) = (it.lease_length.0, it.refresh_interval.0);
-            safe_spread(lease, refresh, is_late)
+            safe_spread(lease, refresh, is_late, plan.storage.is_some())
         });
         let safe = safe.min().unwrap_or(0).saturating_sub(LOOK).max(1);
         let slowest = match self.random.random_range(0..10) {

@@ -71,10 +71,10 @@ directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
 
 | Group | Count | What it runs |
 |---|---|---|
-| `allocator` | 1, or 2 to 4 on a ring | An `Allocator`, created new at each boot, so each boot starts in learning mode |
+| `allocator` | 1, or 2 to 4 on a ring | An `Allocator`, created new at each boot, so each boot starts in learning mode. On half of the seeds a `StoredAllocator`: "Stored leases", below |
 | `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier and a new first `seq` (OQ-S26) |
 
-Both hold nothing on disk, so the fault engine may take any of them at any
+The processes hold nothing on a disk of their own, so the fault engine may take any of them at any
 time (`GroupFaults::Random`, `runner/shard.rs:51-56`).
 
 Requests, responses and releases travel as datagrams on the simulated
@@ -157,11 +157,41 @@ of the mixed shape, on top of these (`ring.rs`):
 
 The list and its way to the processes are the program's part (D12): shared memory, with
 the delays of the plan. A process that starts gets the newest list. An allocator that missed
-lists jumps to the one that it gets, and starts again what it still owns (OQ-S71). There is no storage: stored leases on a ring come with
-#104.
+lists jumps to the one that it gets, and starts again what it still owns (OQ-S71). With stored leases,
+"Stored leases" below has what is different.
 
 The oracle has the owner of each resource by each list, with an MD5 that is not that of the
 core (`oracle/ring.rs`).
+
+## Stored leases
+
+On half of the seeds of every shape, the allocators save their leases
+([failover.md](failover.md), "Stored leases"). The storage (`storage.rs`) is a
+`MemoryStorage` in the state of the iteration, so it outlives every process, with the
+faults of a database around it:
+
+- Each call takes up to 20 ms, a part of it before its transaction and the rest after.
+  So a restart can cut a save off on either side of the transaction, and a new owner
+  can load while an answer of the old one is on its way.
+- At the levels with restarts, 5 to 35 % of the saves fail, and twice as many loads. Half of
+  them had been written, and the allocator cannot know it. As many calls are slow, up to 10 s:
+  longer than the request timeout of a client. Up to two times per run, every call fails for as
+  long as one and a half leases.
+- It answers with an error, and never "answer anyway" or a start without a term. Both put a
+  capacity out twice by design.
+
+The allocator goes on answering during a load, and tries one that failed again after a
+second. The requests that arrive during a save are decided together after it. It
+reads its clock after the load.
+
+`StoredAllocator` shows its decisions only when they are saved, and the judges need
+those whose save fails or is cut off too. So the process gives the same calls to a plain
+`Allocator`, records the decisions of that one, and compares the two after each
+call. This also checks that a storage changes no decision.
+
+In the event stream, `Granted` is the decision. With a storage the client can only have
+the grant after `ResponseSent`. A load gives each lease, and then `ResourceLoaded` with the
+term, the version of the list, and whether it is complete.
 
 ## Workloads
 
@@ -262,6 +292,7 @@ The others speak during the whole run.
 | `relief` | I11.5 | The budget is halved once and not again |
 | `owner` | O1, O4 | A client applies an answer of the old owner |
 | `move` | O4, the safe case | A new owner skips learning mode |
+| `books`, `lease` | I1, I2 with stored leases | A storage that says that its leases are complete, and has lost one (`tests/storage.rs`) |
 | `replay` | I8 | Covered by `check_determinism`, no planted break |
 
 The **oracle** computes, at each change of demand, the ideal share of each
@@ -290,6 +321,20 @@ On a ring, `books` and `learning` judge each allocator apart, and learning mode 
 the moment when it took the resource over. `fair` compares with the owner by the newest
 list, once every client has that list. A new list makes a resource that moves new for its
 new owner, so the client has to ask it at once.
+
+With stored leases the same judges check more:
+
+- `books`: the leases of a load are those that an owner had decided, at its last answer or later.
+  A resource that was settled stays settled.
+- `lease`: a client uses only grants whose response left, and no lease that a new owner does not
+  count.
+- `learning`: a load is complete only after a learning mode, and then there is none.
+- `owner`: an allocator does not answer for what it decided after another one took the resource
+  over, and no load is with an older list than that of the owner. The term says who took over
+  last, because a load can take over first and be over last.
+- `move`: nothing is out twice, however slow the list is. For the clients to keep their leases,
+  the list still has to be fast, and the new owner has it when its load is over.
+- `fair`: the rounds start when the owner has loaded the resource.
 
 The report then has the longest time with two owners that clients asked, the slowest list
 that did no harm and the fastest one that did, both as a part of the safe time.
@@ -321,11 +366,18 @@ stop. The rest needs the faults, and the campaign at the level Top asks for all 
 - a client crashed and came back with the same identifier
 - the network was split and healed, also after longer than a lease
 
+With stored leases, at the levels with restarts:
+
+- an allocator restarted with complete leases, and in the middle of a save
+- a save failed and had been written, and one had not; a response was withheld
+- a load failed
+
 A campaign on a ring also asks for these: an allocator joined, left and got another weight;
 a resource moved, and a group; a process skipped a list; an allocator that skipped one started a
 resource again; an allocator went on without the newest list; a client asked an allocator that does not own the resource, and one that is
 down; a client kept its lease through a move; two owners at once; and a list within the safe
-time, also with an owner that started late. A capacity that was out twice is too rare to ask
+time, also with an owner that started late. With a storage: a new owner took complete leases
+over, and an old one found out at a save that it is replaced. A capacity that was out twice is too rare to ask
 for, so the report only counts it.
 
 `must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring, and `moves::reached` finds in
