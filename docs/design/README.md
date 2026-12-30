@@ -17,7 +17,7 @@ Read in this order:
 | [api.md](api.md) | The crates, the types, the traits and their conformance suites |
 | [invariants.md](invariants.md) | The properties that the simulation checks |
 | [simulation.md](simulation.md) | The moonpool simulation: system, workloads, faults, judges |
-| [hierarchy.md](hierarchy.md) | A tree or a ring of allocators. Not in v0.1 |
+| [hierarchy.md](hierarchy.md) | A tree and a ring of allocators. Planned, not built yet |
 | [dimensions.md](dimensions.md) | Several resources per tenant, and DRF |
 | [deviations.md](deviations.md) | Where sonnette departs from a source, and why |
 | [open-questions.md](open-questions.md) | Questions that Pierre answered, decisions taken here, and where the brief and the sources differ |
