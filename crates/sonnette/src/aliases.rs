@@ -30,7 +30,15 @@ pub type Allocator<C, T, R, W = EqualWeights> = core::Allocator<C, T, R, u64, Na
 /// `docs/design/api.md`, "The client".
 pub type Client<C, T, R, F = SafeCapacity> = core::Client<C, T, R, u64, Nanos, F>;
 
-/// The policies and the parameters of a [`Client`].
+/// A [`Client`] whose resources are on the allocators of a [`Ring`](crate::Ring).
+///
+/// The parameters are the identifiers of allocators (`A`), and those of [`Client`].
+/// [`core::RingClient`] is the generic type.
+///
+/// Source: `DynamoDB` ATC'22 §4.2; `docs/design/ring.md`, "The client".
+pub type RingClient<A, C, T, R, F = SafeCapacity> = core::RingClient<A, C, T, R, u64, Nanos, F>;
+
+/// The policies and the parameters of a [`Client`] or a [`RingClient`].
 ///
 /// `ClientConfig::default()` has the safe capacity mode, and `with_fallback`
 /// picks another one:

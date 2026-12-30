@@ -179,12 +179,13 @@ impl<A: fmt::Debug> fmt::Debug for Ring<A> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moves<R> {
     /// The allocator is now the owner. It starts with empty books, in learning
-    /// mode.
+    /// mode: [`Allocator::take_over`](crate::Allocator::take_over).
     ///
     /// Source: `docs/design/ring.md`, "The new owner".
     pub gained: Vec<R>,
     /// The allocator is not the owner any more. It forgets the resource with
-    /// its leases, and grants nothing for it.
+    /// its leases, and grants nothing for it:
+    /// [`Allocator::give_up`](crate::Allocator::give_up).
     ///
     /// Source: `docs/design/ring.md`, "The old owner".
     pub given_up: Vec<R>,

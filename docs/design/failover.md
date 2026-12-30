@@ -129,7 +129,7 @@ resource, and lists that differ can break it for a while: [ring.md](ring.md),
 owner gives the resource up and says nothing about its leases, and the new one takes
 it over with no saved lease. Learning mode then counts from the call, and lasts as
 long as configured but **at least one lease length**, also when the configuration has
-a shorter one or none. The ring itself is planned: #72, #73.
+a shorter one or none.
 
 ## Stored leases
 
