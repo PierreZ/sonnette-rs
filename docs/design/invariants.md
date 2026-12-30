@@ -102,6 +102,11 @@ of sonnette therefore **checks I1 and I2 exactly, and reports** the largest
 `H(t) / C(t)` of each campaign as a number. No run fails
 above a fixed ratio (OQ-P5).
 
+Two things are not part of that number, because the allocator does nothing
+wrong in them. After the capacity went down, the old one counts until the
+resource is settled. After a client claimed what it does not hold, the resource
+does not count until it is settled: learning mode gives such a claim back.
+
 Work admitted under a fallback mode is not part of `H(t)`: the optimistic
 mode can exceed the capacity by design (design.md:288).
 
@@ -176,7 +181,12 @@ On the clock of the world each of these takes up to `1 / (1 − ρ)` times
 longer, which is a little more than `1 + ρ`. The judge counts the rounds in the
 event stream, and refuses a client that asks late. A round is over when each
 client has sent a request in it and applied the answer. While the allocator
-still counts a lease of a client that left, no round starts.
+still counts a lease of a client that left, no round starts. The rounds start
+again when a late release frees the lease of a client that is back (OQ-S27):
+the allocator has then forgotten what this client wants.
+
+The interval that a client waits is fixed when the answer arrives. A lease that
+it gives back later does not bring its next request forward.
 
 In the simulation "holds its share" is judged against the oracle, which is
 written apart from the core. For FairShare the oracle is max-min fairness

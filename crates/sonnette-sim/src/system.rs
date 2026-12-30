@@ -1,6 +1,6 @@
 //! The system under simulation, and a campaign: the run of many seeds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,9 +9,9 @@ use moonpool_sim::SimulationBuilder;
 
 use crate::allocator::AllocatorProcess;
 use crate::client::ClientProcess;
-use crate::event::Event;
+use crate::event::{Event, What};
 use crate::judge::Measures;
-use crate::workload::{Plan, SteadyWorkload};
+use crate::workload::{Driver, Plan, Shape};
 
 /// How many clients a seed may run.
 const CLIENTS: RangeInclusive<usize> = 3..=8;
@@ -33,55 +33,81 @@ pub fn processes() -> SimulationBuilder {
         .processes(CLIENTS, || Box::new(ClientProcess))
 }
 
-/// What the runs of a campaign measured. A clone is the same collection.
+/// What the runs of a campaign showed. A clone is the same collection.
 #[derive(Clone, Debug, Default)]
-pub struct Findings(Arc<Mutex<Vec<Measures>>>);
+pub struct Findings(Arc<Mutex<Vec<Seen>>>);
+
+/// What one run showed.
+#[derive(Clone, Debug)]
+struct Seen {
+    measures: Measures,
+    /// The moves that it made, each once.
+    moves: BTreeSet<&'static str>,
+}
 
 impl Findings {
-    /// Adds what one run measured.
-    pub fn add(&self, measures: Measures) {
+    /// Adds what one run measured, and the moves of its stream.
+    pub fn add(&self, measures: Measures, events: &[Event]) {
+        let moves = events.iter().filter_map(|event| match event.what {
+            What::Moved(_) | What::ClaimForged { .. } | What::Count(_) => Some(event.what.kind()),
+            _ => None,
+        });
+        let moves = moves.collect();
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.push(measures);
+        all.push(Seen { measures, moves });
     }
 
     /// The worst of all the runs, or `None` without a run.
     fn worst(&self) -> Option<Measures> {
         let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.iter().copied().reduce(Measures::or_worse)
+        all.iter()
+            .map(|seen| seen.measures)
+            .reduce(Measures::or_worse)
+    }
+
+    /// Each move, with the number of runs that made it.
+    fn moves(&self) -> BTreeMap<&'static str, usize> {
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut moves = BTreeMap::new();
+        for name in all.iter().flat_map(|seen| &seen.moves) {
+            *moves.entry(*name).or_default() += 1;
+        }
+        moves
     }
 }
 
-/// Runs the steady workload on `seeds` new seeds, each under every judge of
+/// Runs the workload of `shape` on `seeds` new seeds, each under every judge of
 /// [`judge::ALL`](crate::judge::ALL) and under `more`.
 #[must_use]
-pub fn campaign(seeds: usize, more: &'static [Judge]) -> Report {
-    steady(more, |builder| builder.set_iterations(seeds))
+pub fn campaign(shape: Shape, seeds: usize, more: &'static [Judge]) -> Report {
+    driven(shape, more, |builder| builder.set_iterations(seeds))
 }
 
 /// As [`campaign`], with each seed run twice: a seed whose two runs differ is
 /// red.
 #[must_use]
-pub fn campaign_twice(seeds: usize, more: &'static [Judge]) -> Report {
-    steady(more, |builder| {
+pub fn campaign_twice(shape: Shape, seeds: usize, more: &'static [Judge]) -> Report {
+    driven(shape, more, |builder| {
         builder.set_iterations(seeds).check_determinism()
     })
 }
 
 /// Runs only `seed`, to debug a red seed that a report named.
 #[must_use]
-pub fn replay(seed: u64, more: &'static [Judge]) -> Report {
-    steady(more, |builder| {
+pub fn replay(shape: Shape, seed: u64, more: &'static [Judge]) -> Report {
+    driven(shape, more, |builder| {
         builder.set_debug_seeds(vec![seed]).set_iterations(1)
     })
 }
 
-fn steady(
+fn driven(
+    shape: Shape,
     more: &'static [Judge],
     seeds: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
 ) -> Report {
     let findings = Findings::default();
     let each = findings.clone();
-    let workload = move || Box::new(SteadyWorkload::new(more, &each)) as _;
+    let workload = move || Box::new(Driver::new(shape, more, &each)) as _;
     run(seeds(processes().workload_factory(workload)), &findings)
 }
 
@@ -102,6 +128,7 @@ pub fn run(builder: SimulationBuilder, findings: &Findings) -> Report {
         seeds: report.iterations,
         red: report.seeds_failing.iter().map(cause).collect(),
         measures: findings.worst().unwrap_or_default(),
+        moves: findings.moves(),
         failed: report.is_failure(),
     }
 }
@@ -116,6 +143,8 @@ pub struct Report {
     pub red: BTreeMap<u64, String>,
     /// The worst that a run measured.
     pub measures: Measures,
+    /// Each move, with the number of runs that made it.
+    pub moves: BTreeMap<&'static str, usize>,
     /// Whether moonpool calls the campaign a failure, also without a red seed.
     failed: bool,
 }
@@ -125,6 +154,13 @@ impl Report {
     #[must_use]
     pub fn is_green(&self) -> bool {
         self.seeds > 0 && self.red.is_empty() && !self.failed
+    }
+
+    /// Those of `moves` that no run made.
+    #[must_use]
+    pub fn unreached(&self, moves: &[&'static str]) -> Vec<&'static str> {
+        let unreached = moves.iter().filter(|it| !self.moves.contains_key(*it));
+        unreached.copied().collect()
     }
 }
 
@@ -136,11 +172,19 @@ impl fmt::Display for Report {
             write!(f, "\nlargest held / capacity: {percent}.{tenth} %")?;
             write!(f, " ({} of {})", peak.held, peak.capacity)?;
         }
-        if let Some(to_fair) = self.measures.to_fair {
-            let millis = to_fair.div_ceil(1_000_000);
+        let times = [
+            ("last change", self.measures.to_fair),
+            ("start of the rounds", self.measures.in_rounds),
+        ];
+        for (from, time) in times {
+            let Some(time) = time else { continue };
+            let millis = time.div_ceil(1_000_000);
             let (seconds, millis) = (millis / 1_000, millis % 1_000);
-            write!(f, "\nlongest time from the last change to fair shares: ")?;
+            write!(f, "\nlongest time from the {from} to fair shares: ")?;
             write!(f, "{seconds}.{millis:03} s")?;
+        }
+        for (name, runs) in &self.moves {
+            write!(f, "\n{name}: {runs} seeds")?;
         }
         if !self.measures.judged {
             write!(f, "\na run ended before fair shares could be judged")?;
