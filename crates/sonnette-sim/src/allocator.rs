@@ -22,7 +22,7 @@ use moonpool_sim::{
 };
 use sonnette::core::Allocator;
 use sonnette::{
-    Drf, LeaseChange, LeaseStorage, Load, Loaded, Nanos, NanosDuration, Release, Request,
+    LeaseChange, LeaseStorage, Load, Loaded, Nanos, NanosDuration, Release, Request,
     ResourceConfig, Response, Ring, SavedResource, StoredAllocator,
 };
 
@@ -31,6 +31,7 @@ use crate::event::{
     nanos,
 };
 use crate::node;
+use crate::planted::{self, Break};
 use crate::ring::RingPlan;
 use crate::storage::{Failed, Storage};
 use crate::tree::TreePlan;
@@ -99,12 +100,14 @@ async fn serve(
     let socket = ctx.network().bind_udp(at).await?;
     let now = || Nanos(nanos(ctx.time().now()));
     let _last = LastWord(registry.clone(), What::AllocatorStopped { allocator: id });
-    let storage = plan.storage.clone().map(|plan| Storage {
+    let storage = plan.storage.clone().map(|storage| Storage {
         allocator: id,
-        plan,
+        plan: storage,
         registry: registry.clone(),
         time: ctx.time().clone(),
         random: ctx.random().clone(),
+        planted: plan.planted,
+        forgotten: Arc::default(),
     });
     let mut server = Server::boot(now(), id, plan.clone(), registry.clone(), storage);
     let mut loads = Loads::default();
@@ -153,16 +156,38 @@ async fn serve(
             continue;
         }
         // Those that arrive during the save are decided together after it.
-        let answers = server.on_requests(now(), &requests);
-        let During::Done(responses) = inbox.during(answers, false).await? else {
+        let at = now();
+        let mut answers = server.decide_all(at, &requests);
+        if plan.planted == Some(Break::AnswersBeforeTheSave) {
+            let early = std::mem::take(&mut answers);
+            answer(&server, &inbox.socket, &requests, &from, early.clone()).await;
+            let saved = server.save(at, &requests, early);
+            if let During::Shutdown = inbox.during(saved, false).await? {
+                return Ok(End::Shutdown);
+            }
+            continue;
+        }
+        let saved = server.save(at, &requests, answers);
+        let During::Done(answers) = inbox.during(saved, false).await? else {
             return Ok(End::Shutdown);
         };
-        for (response, (request, from)) in responses.into_iter().zip(requests.iter().zip(from)) {
-            server.sends(request);
-            let datagram = Message::Response(response).encode();
-            // The client asks again if this fails.
-            let _ = inbox.socket.send_to(&datagram, from).await;
-        }
+        answer(&server, &inbox.socket, &requests, &from, answers).await;
+    }
+}
+
+/// Sends the answers to these requests.
+async fn answer(
+    server: &Server,
+    socket: &impl DatagramSocket,
+    requests: &[Asked],
+    from: &[SocketAddr],
+    answers: Vec<Answer>,
+) {
+    for (response, (request, from)) in answers.into_iter().zip(requests.iter().zip(from)) {
+        server.sends(request);
+        let datagram = Message::Response(response).encode();
+        // The client asks again if this fails.
+        let _ = socket.send_to(&datagram, *from).await;
     }
 }
 
@@ -325,9 +350,9 @@ impl Server {
     ) -> Self {
         registry.record(What::AllocatorBooted { allocator: id });
         let settings = registry.settings(None).expect("the run has started");
-        let mut allocator = Allocator::new(now, settings.weights.clone());
+        let weights = planted::weights(&plan, settings.weights.clone());
+        let mut allocator = Allocator::new(now, weights.clone());
         allocator.record_changes();
-        let weights = settings.weights.clone();
         let stored = storage.map(|storage| StoredAllocator::new(now, weights, storage));
         let mut server = Self {
             id,
@@ -342,10 +367,13 @@ impl Server {
         };
         // Also what it does not own yet: a group is always whole here.
         let group = server.plan.group();
+        let planted = server.plan.planted;
         if let Some(stored) = &mut server.stored {
-            stored.set_group(group.clone(), Box::new(Drf));
+            stored.set_group(group.clone(), planted::group_algorithm(planted));
         }
-        server.allocator.set_group(group, Box::new(Drf));
+        server
+            .allocator
+            .set_group(group, planted::group_algorithm(planted));
         if server.plan.ring.is_some() {
             server.follow_list(now);
         } else {
@@ -364,9 +392,10 @@ impl Server {
         let Some(new) = self.registry.settings(Some(self.settings.version)) else {
             return;
         };
-        self.allocator.set_weights(new.weights.clone());
+        let weights = planted::weights(&self.plan, new.weights.clone());
+        self.allocator.set_weights(weights.clone());
         if let Some(stored) = &mut self.stored {
-            stored.set_weights(new.weights.clone());
+            stored.set_weights(weights);
         }
         let old = std::mem::replace(&mut self.settings, new).capacities;
         for (resource, capacity) in self.settings.capacities.clone() {
@@ -409,7 +438,16 @@ impl Server {
         self.registry.record(What::ListSeen { member, version });
         // One that starts owned nothing before.
         let before = self.list.replace(version);
-        let before = before.map_or_else(|| Ring::new(0, []), |it| ring.ring(it));
+        let before = before.map_or_else(
+            || Ring::new(0, []),
+            |it| {
+                if plan.planted == Some(Break::IgnoresAMissedList) {
+                    ring.ring_as(it, version - 1)
+                } else {
+                    ring.ring(it)
+                }
+            },
+        );
         self.move_to(now, ring, &before, version);
         // They say that the new books are empty.
         self.allocator.take_changes();
@@ -448,7 +486,10 @@ impl Server {
                 resource,
             });
             let config = self.configured(resource);
-            let saved = SavedResource::default();
+            let saved = SavedResource {
+                leases: Vec::new(),
+                complete: self.plan.planted == Some(Break::NewOwnerNeverLearns),
+            };
             self.allocator.take_over(now, resource, config, saved);
         }
     }
@@ -543,18 +584,21 @@ impl Server {
         assert_eq!(status(stored.allocator()), status(&self.allocator));
     }
 
-    fn config(&self, resource: ResourceId) -> ResourceConfig {
-        let planned = PlannedResource {
+    fn planned(&self, resource: ResourceId) -> PlannedResource {
+        PlannedResource {
             capacity: self.settings.capacities[&resource],
             ..self.plan.resources[&resource]
-        };
-        planned.config()
+        }
+    }
+
+    fn config(&self, resource: ResourceId) -> ResourceConfig {
+        planted::config(self.plan.planted, self.planned(resource))
     }
 
     /// The configuration of a resource with its capacity of now. It goes to the
     /// stream too.
     fn configured(&self, resource: ResourceId) -> ResourceConfig {
-        let config = self.config(resource);
+        let config = self.planned(resource).config();
         self.registry.record(What::ResourceConfigured {
             allocator: self.id,
             resource,
@@ -563,18 +607,36 @@ impl Server {
             refresh_interval: config.refresh_interval().0,
             learning_mode_duration: config.learning_mode_duration().0,
         });
-        config
+        self.config(resource)
     }
 
-    /// The responses that may leave: all of them, or none if their leases could
-    /// not be saved.
-    async fn on_requests(&mut self, now: Nanos, requests: &[Asked]) -> Vec<Answer> {
+    /// What the allocator hears of the requests: with no bug, what they say.
+    fn heard(&self, request: &Asked) -> Asked {
+        let mut request = request.clone();
+        for entry in &mut request.resources {
+            entry.has = planted::has(self.plan.planted, entry.has, entry.wants);
+        }
+        request
+    }
+
+    fn decide_all(&mut self, now: Nanos, requests: &[Asked]) -> Vec<Answer> {
         let decided = requests.iter().map(|request| self.decide(now, request));
-        let mut decided: Vec<_> = decided.collect();
+        decided.collect()
+    }
+
+    /// Of the responses that were `decided` at `now`, those that may leave: all of
+    /// them, or none if their leases could not be saved.
+    async fn save(
+        &mut self,
+        now: Nanos,
+        requests: &[Asked],
+        mut decided: Vec<Answer>,
+    ) -> Vec<Answer> {
+        let heard: Vec<_> = requests.iter().map(|it| self.heard(it)).collect();
         let Some(stored) = &mut self.stored else {
             return decided;
         };
-        let saved = stored.on_requests(now, requests).await;
+        let saved = stored.on_requests(now, &heard).await;
         self.compare(now);
         let Ok(responses) = saved else {
             for request in requests {
@@ -606,7 +668,7 @@ impl Server {
     }
 
     fn decide(&mut self, now: Nanos, request: &Asked) -> Answer {
-        let response = self.allocator.on_request(now, request);
+        let response = self.allocator.on_request(now, &self.heard(request));
         // The leases that expired come first for each resource, or for all its
         // group, and then its grants, in order. One that repeats the last one is
         // no change.

@@ -112,6 +112,9 @@ pub const GROUP_MOVED: &str = "group moved";
 pub const SKIPPED: &str = "list skipped";
 /// An allocator missed a list, and started again a resource that it still owned.
 pub const STARTED_AGAIN: &str = "resource started again after a missed list";
+/// In a list that an allocator missed, another one had a resource of this allocator
+/// and granted some of it.
+pub const AWAY_AND_BACK: &str = "resource away and back in a missed list";
 /// An allocator ran on with an old list until the end.
 pub const NEVER_TOLD: &str = "allocator without the newest list";
 /// A client asked an allocator that did not own the resource, or not yet.
@@ -133,7 +136,7 @@ pub const TAKEN_OVER: &str = "complete leases taken over from another allocator"
 /// The old owner found out at a save that it is replaced, before it had the list.
 pub const LOST: &str = "resource lost to another allocator";
 /// What a campaign on a ring must do too.
-pub const RING: [&str; 17] = [
+pub const RING: [&str; 18] = [
     STORED,
     TAKEN_OVER,
     LOST,
@@ -144,6 +147,7 @@ pub const RING: [&str; 17] = [
     GROUP_MOVED,
     SKIPPED,
     STARTED_AGAIN,
+    AWAY_AND_BACK,
     NEVER_TOLD,
     NOT_OWNER,
     NO_ANSWER,
@@ -257,6 +261,8 @@ struct Run {
     grants: BTreeSet<(AllocatorId, Key, u64)>,
     /// Who granted it, in any life.
     granters: BTreeMap<(Key, u64), AllocatorId>,
+    /// Who granted some of each resource, with which list.
+    granted_with: BTreeSet<(ResourceId, u64, AllocatorId)>,
     /// What each allocator gave up with the list that it got last.
     given_up: BTreeSet<(AllocatorId, ResourceId)>,
     /// The list of each process that runs, and the newest one.
@@ -414,6 +420,12 @@ impl Run {
                 let before = self.lists.insert(member, version);
                 if before.is_some_and(|before| before + 1 < version) {
                     self.reached.insert(SKIPPED);
+                }
+                if let Member::Allocator(allocator) = member
+                    && let Some(before) = before
+                    && self.came_back(allocator, before, version, plan)
+                {
+                    self.reached.insert(AWAY_AND_BACK);
                 }
                 self.look_for_listening(member, before, version, plan);
                 self.given_up
@@ -602,6 +614,12 @@ impl Run {
         if let Some(asked) = self.asked.get_mut(&(key.client, seq)) {
             asked.granted = true;
         }
+        if let Some(version) = self.lists.get(&Member::Allocator(allocator))
+            && capacity > 0
+        {
+            let granted = (key.resource, *version, allocator);
+            self.granted_with.insert(granted);
+        }
         self.granters.insert((key, seq), allocator);
         self.booked.insert((allocator, key), capacity);
         self.look_for_shrink(key);
@@ -613,6 +631,19 @@ impl Run {
         {
             self.reached.insert(SHRINK);
         }
+    }
+
+    /// Whether `allocator` owns a resource by its list of version `before` and by
+    /// that of `after`, and another one has granted it with a list between them.
+    fn came_back(&self, allocator: AllocatorId, before: u64, after: u64, plan: &Plan) -> bool {
+        let Some(ring) = &plan.ring else {
+            return false;
+        };
+        let owns = |version, it| ring.list(version).owners.get(it) == Some(&allocator);
+        self.granted_with.iter().any(|(resource, version, by)| {
+            let is_between = before < *version && *version < after;
+            is_between && *by != allocator && owns(before, resource) && owns(after, resource)
+        })
     }
 
     /// What the program changed with a list.

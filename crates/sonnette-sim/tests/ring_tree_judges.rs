@@ -272,6 +272,7 @@ impl History {
                 off: Vec::new(),
             }),
             storage: None,
+            planted: None,
             tree: Some(TreePlan {
                 parents: BTreeMap::from([(NODE, 0)]),
                 servers: BTreeMap::from([(LOW, NODE), (HIGH, 0)]),

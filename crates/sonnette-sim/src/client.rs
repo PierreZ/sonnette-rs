@@ -13,7 +13,7 @@ use moonpool_sim::{
     DatagramProvider, DatagramSocket, Process, RandomProvider, SimContext, SimRandomProvider,
     SimulationError, SimulationResult, TimeProvider,
 };
-use sonnette::{ClientConfig, Grant, Limit, Nanos, NanosDuration, Request, Response};
+use sonnette::{Grant, Limit, Nanos, NanosDuration, Refusal, Request, Response};
 
 use crate::allocator;
 use crate::event::{
@@ -21,6 +21,7 @@ use crate::event::{
     ResourceId, TOGETHER, TenantId, What, nanos,
 };
 use crate::machine::Server;
+use crate::planted::{self, Break};
 use crate::quotas::{Quotas, Sent};
 use crate::tree::ROOT;
 use crate::wire::{LARGEST, Message, PORT};
@@ -66,7 +67,7 @@ impl Process for ClientProcess {
         let server = plan
             .machines
             .get(&id)
-            .map(|planned| Server::boot(booted, id, *planned, plan.weights.clone()));
+            .map(|planned| Server::boot(booted, id, *planned, &plan));
         let mut member = Program::boot(booted, id, &plan, server, registry, ctx.random().clone());
         let mut datagram = vec![0; LARGEST];
         loop {
@@ -111,6 +112,11 @@ struct Program {
     uses: BTreeMap<Key, Use>,
     /// What the last request to each allocator said that the client holds.
     claimed: BTreeMap<AllocatorId, BTreeMap<Key, Option<u64>>>,
+    /// The number of the last request, and when it was sent.
+    asked: (u64, Nanos),
+    /// A new list that waits, because of [`Break::UsesAListLate`].
+    late_list: Option<u64>,
+    planted: Option<Break>,
     /// A new demand brought the next request forward.
     is_early: bool,
     /// Some work took several resources at once.
@@ -158,9 +164,7 @@ impl Program {
             registry.record(What::Clock { client: id, now });
         }
         let mode = plan.modes[&id];
-        let config = ClientConfig::default()
-            .with_fallback(mode)
-            .with_first_seq(registry.first_seq(id));
+        let config = planted::client_config(plan.planted, mode, registry.first_seq(id));
         let member = Member::Client(id);
         let asks = plan.tree.as_ref().and_then(|tree| tree.server_of(id));
         let asks = asks.unwrap_or(ROOT);
@@ -178,6 +182,9 @@ impl Program {
             server,
             uses: BTreeMap::new(),
             claimed: BTreeMap::new(),
+            asked: (0, now),
+            late_list: None,
+            planted: plan.planted,
             is_early: false,
             worked_together: false,
             next_work: now,
@@ -206,6 +213,7 @@ impl Program {
                 self.registry.record(What::Count(EARLY));
             }
             self.claim(allocator, &mut request);
+            self.asked = (request.seq, now);
             self.registry.record(What::RequestSent {
                 client: self.id,
                 seq: request.seq,
@@ -219,11 +227,15 @@ impl Program {
     /// Takes a new list of allocators, if one has reached the client.
     fn follow_list(&mut self, now: Nanos) {
         let member = Member::Client(self.id);
-        let Some(seen) = self.client.version() else {
+        let Some(seen) = self.late_list.or(self.client.version()) else {
             return;
         };
         if let Some(version) = self.registry.list(member, Some(seen)) {
-            self.client.set_list(now, version);
+            if self.planted == Some(Break::UsesAListLate) {
+                self.late_list = Some(version);
+            } else {
+                self.client.set_list(now, version);
+            }
             self.registry.record(What::ListSeen { member, version });
         }
     }
@@ -453,6 +465,10 @@ impl Program {
         });
         if result.is_ok() {
             server.take(cost);
+        } else if result == Err(Refusal::MachineBusy)
+            && self.planted == Some(Break::ChargesARefusal)
+        {
+            let _ = self.client.try_acquire_all(now, tenant, &needs);
         }
         result.is_ok()
     }
@@ -492,7 +508,14 @@ impl Program {
             let limit = self.client.limit(now, key.tenant, key.resource);
             before.push((lease(&self.client, key), limit));
         }
-        self.client.on_response(now, response);
+        let (asked, sent) = self.asked;
+        let since = if asked == response.seq {
+            now.0 - sent.0
+        } else {
+            0
+        };
+        let taken = planted::response(self.planted, response, NanosDuration(since));
+        self.client.on_response(now, &taken);
         let mut applied = false;
         for ((key, used), (before, old_limit)) in self.uses.iter_mut().zip(before) {
             // Two requests are never sent at the same instant, so a lease that
@@ -532,5 +555,8 @@ impl Program {
             self.registry.record(What::Count(IGNORED));
         }
         self.look(now);
+        if let Some(version) = self.late_list.take() {
+            self.client.set_list(now, version);
+        }
     }
 }

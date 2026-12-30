@@ -96,6 +96,12 @@ no code of `sonnette`. The report of a campaign prints numbers that no judge
 refuses: the largest part of a capacity that was held, and the longest time from
 the last change to fair shares. It also counts the seeds that made each move.
 
+## Planted bugs
+
+Each judge has a bug that it must catch (`src/planted.rs`): `tests/campaigns.rs` runs seeds with
+the bug until the judge turns red, and that seed again without it, which must be green. The bugs
+are in this crate only, and no seed draws one.
+
 ## Run it
 
 ```sh

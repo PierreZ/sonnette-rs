@@ -11,13 +11,16 @@ use std::time::Duration;
 
 use moonpool_sim::{DatagramProvider, DatagramSocket, SimContext, SimulationResult, TimeProvider};
 use sonnette::core::{Allocator, Node, RingNode};
-use sonnette::{Drf, Nanos, NodeConfig, Release, Request, ResourceRequest, Response};
+use sonnette::{
+    Drf, Nanos, NanosDuration, NodeConfig, Release, Request, ResourceRequest, Response,
+};
 
 use crate::allocator::{End, TICK};
 use crate::client::{SHORTEST, addresses_of_allocators};
 use crate::event::{
     AllocatorId, ClientId, Key, LastWord, Member, Registry, ResourceId, TenantId, What, nanos,
 };
+use crate::planted::Break;
 use crate::quotas::{Placed, placed_in, placed_response, plain_request};
 use crate::ring::RingPlan;
 use crate::tree::{ROOT, as_client};
@@ -139,12 +142,18 @@ struct Server {
     plan: Arc<Plan>,
     /// The version of its list, if it has one.
     list: Option<u64>,
+    /// A new list that waits, because of [`Break::UsesAListLate`].
+    late_list: Option<u64>,
     /// What the books have for each child, and the end of it: a second copy.
     leases: BTreeMap<Key, (u64, Nanos)>,
+    /// How long a lease lasts, as configured.
+    lengths: BTreeMap<ResourceId, NanosDuration>,
     /// The end of each lease from the parent.
     own: BTreeMap<Key, Nanos>,
     /// By the one that was asked.
     waiting: BTreeMap<AllocatorId, Waiting>,
+    /// Who gave each lease from a root.
+    granted_by: BTreeMap<Key, AllocatorId>,
     registry: Registry,
 }
 
@@ -180,14 +189,21 @@ impl Server {
             let placed = placed_in(ring, resource);
             both!(&mut node, node => node.set_resource(now, placed, config));
         }
+        let lengths = plan.resources.iter();
+        let lengths = lengths
+            .map(|(it, planned)| (*it, planned.lease_length))
+            .collect();
         let mut server = Self {
             id,
             node,
             plan,
             list,
+            late_list: None,
             leases: BTreeMap::new(),
             own: BTreeMap::new(),
+            lengths,
             waiting: BTreeMap::new(),
+            granted_by: BTreeMap::new(),
             registry,
         };
         server.start(now);
@@ -233,22 +249,33 @@ impl Server {
     /// Takes a new list of roots, if one has reached the node.
     fn follow_list(&mut self, now: Nanos) {
         let member = Member::Client(as_client(self.id));
-        let Tier::Ring(node) = &mut self.node else {
+        if self.list.is_none() {
+            return;
+        }
+        let Some(version) = self.registry.list(member, self.list) else {
             return;
         };
-        let Some(version) = self.registry.list(member, self.list) else {
+        self.list = Some(version);
+        if self.plan.planted == Some(Break::UsesAListLate) {
+            self.late_list = Some(version);
+        } else {
+            self.use_list(now, version);
+        }
+        self.start(now);
+        self.registry.record(What::ListSeen { member, version });
+    }
+
+    fn use_list(&mut self, now: Nanos, version: u64) {
+        let Tier::Ring(node) = &mut self.node else {
             return;
         };
         let plan = self.plan.ring.as_ref().expect("a ring");
         assert!(node.set_ring(now, plan.ring(version)), "a newer list");
-        self.list = Some(version);
         // What moves is new for its new root, and what the old one says does not count.
         for (parent, waiting) in &mut self.waiting {
             let is_owned = |it: ResourceId| node.ring().owner(&plan.placed(it)) == Some(parent);
             waiting.asked.retain(|(_, resource)| is_owned(*resource));
         }
-        self.start(now);
-        self.registry.record(What::ListSeen { member, version });
     }
 
     fn poll(
@@ -256,8 +283,21 @@ impl Server {
         now: Nanos,
     ) -> Option<(AllocatorId, Request<ClientId, TenantId, ResourceId>)> {
         let (parent, request) = self.node.poll(now)?;
-        let request = plain_request(request);
+        let mut request = plain_request(request);
         self.start(now);
+        if self.plan.planted == Some(Break::ForgetsWhatItHolds) {
+            for entry in &mut request.resources {
+                let key = Key {
+                    client: request.client,
+                    tenant: entry.tenant,
+                    resource: entry.resource,
+                };
+                // What another root gave.
+                if self.granted_by.get(&key) != Some(&parent) {
+                    entry.has = None;
+                }
+            }
+        }
         let asked = request.resources.iter();
         let waiting = Waiting {
             seq: request.seq,
@@ -303,7 +343,12 @@ impl Server {
                 .collect(),
         };
         let response = both!(&mut self.node, node => node.on_request(now, &placed));
-        let response = plain_response(response);
+        let mut response = plain_response(response);
+        if self.plan.planted == Some(Break::OutlivesItsLease) {
+            for grant in &mut response.grants {
+                grant.lease_length = self.lengths[&grant.resource];
+            }
+        }
         let allocator = self.id;
         let mut grants = response.grants.iter().peekable();
         for entry in &request.resources {
@@ -387,10 +432,19 @@ impl Server {
         self.start(now);
         let (client, seq) = (as_client(self.id), response.seq);
         self.registry.record(What::ResponseArrived { client, seq });
+        let keeps = self.plan.planted == Some(Break::KeepsItsCapacity);
+        let mut taken = response.clone();
+        for grant in taken.grants.iter_mut().filter(|_| keeps) {
+            let books = self.node.allocator();
+            let placed = self.placed(grant.resource);
+            let before = books.parent_lease(now, &grant.tenant, &placed);
+            grant.capacity = before.map_or(0, |it| it.capacity).max(grant.capacity);
+        }
         // The same rule as in the node: the answer to the last request to this parent, in
         // time, and only for what is still its own.
         let counts = |_: &AllocatorId, it: &mut Waiting| it.seq == seq && now.0 < it.until;
         let waiting = self.waiting.extract_if(.., counts).next();
+        let parent = waiting.as_ref().map(|(parent, _)| *parent);
         let asked = waiting.map_or_default(|(_, it)| it.asked);
         let lease = |server: &Self, (tenant, resource): (TenantId, ResourceId)| {
             let placed = server.placed(resource);
@@ -399,7 +453,7 @@ impl Server {
         let granted = response.grants.iter().map(|it| (it.tenant, it.resource));
         let ignored: Vec<_> = granted.filter(|it| !asked.contains(it)).collect();
         let before: Vec<_> = ignored.iter().map(|it| lease(self, *it)).collect();
-        let placed = placed_response(self.ring(), response);
+        let placed = placed_response(self.ring(), &taken);
         both!(&mut self.node, node => node.on_response(now, &placed));
         let after: Vec<_> = ignored.iter().map(|it| lease(self, *it)).collect();
         assert_eq!(
@@ -421,12 +475,21 @@ impl Server {
                 continue;
             };
             self.own.insert(key, lease.expiry);
+            self.granted_by.extend(parent.map(|it| (key, it)));
             self.registry.record(What::ResponseApplied {
                 key,
                 seq,
-                capacity: lease.capacity,
+                // What the parent gave, also if the node keeps more.
+                capacity: if keeps {
+                    grant.capacity
+                } else {
+                    lease.capacity
+                },
                 expires_in: lease.expiry.0 - now.0,
             });
+        }
+        if let Some(version) = self.late_list.take() {
+            self.use_list(now, version);
         }
     }
 }

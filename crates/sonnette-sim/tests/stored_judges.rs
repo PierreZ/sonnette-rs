@@ -241,6 +241,7 @@ impl History {
             faults: Duration::ZERO,
             ring: self.has_ring.then_some(ring),
             storage: Some(StoragePlan::sound()),
+            planted: None,
             tree: None,
         }
     }

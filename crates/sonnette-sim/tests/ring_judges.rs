@@ -229,6 +229,7 @@ impl History {
                 off: Vec::new(),
             }),
             storage: None,
+            planted: None,
             tree: None,
         }
     }
@@ -474,4 +475,41 @@ fn a_run_on_a_ring_has_its_moves() {
     };
     history.at(END, given_up).gain(END, 0);
     assert!(history.reaches(moves::STARTED_AGAIN));
+}
+
+/// The resource was away with the second list, which allocator 0 missed, and comes
+/// back with the third one.
+#[test]
+fn an_allocator_that_missed_a_list_starts_again() {
+    let missed = || {
+        let mut history = History::new(Reach { new: 1, ..SOON });
+        let is_old = |event: &Event| event.at <= (MOVE + 1) * SECOND;
+        history.events.retain(is_old);
+        // Learning mode gives the second client what it has.
+        history.see(92, Member::Client(1), 2).refresh(92, 1, 1, 50);
+        history.at(95, What::ListPublished { version: 3 });
+        history.see(95, OLD, 3).see(95, Member::Client(0), 3);
+        history
+    };
+    let mut history = missed();
+    assert!(history.reaches(moves::AWAY_AND_BACK));
+    history.ask(96, 0, 0).grant(96, 0, 0, 50, false);
+    history.refused_by("owner", "from the books of before a missed list");
+
+    let mut history = missed();
+    let given_up = What::ResourceGivenUp {
+        allocator: 0,
+        resource: 0,
+    };
+    history.at(95, given_up).gain(95, 0);
+    history.ask(96, 0, 0).grant(96, 0, 0, 50, true);
+    assert_eq!(history.ask_judge("owner"), Ok(()));
+    assert_eq!(history.ask_judge("learning"), Ok(()));
+
+    // An allocator that was told of every list goes on.
+    let mut history = History::new(SOON);
+    history.events.retain(|event| event.at < MOVE * SECOND);
+    history.refresh(MOVE, 0, 0, 50);
+    assert_eq!(history.ask_judge("owner"), Ok(()));
+    assert!(!history.reaches(moves::AWAY_AND_BACK));
 }

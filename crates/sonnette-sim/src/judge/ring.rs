@@ -145,6 +145,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
     // Who granted each lease, and the latest time at which it is in use.
     let mut held: BTreeMap<Key, (AllocatorId, u64)> = BTreeMap::new();
     let mut replaced = Replaced::default();
+    let mut out_of_date = OutOfDate::default();
     for event in events {
         if let What::ListSeen { member, version } = event.what {
             let is_first = !lists.seen.contains_key(&member);
@@ -153,6 +154,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
                 return red(event, format!("a list after that of version {before}"));
             }
         }
+        out_of_date.follow(event, &lists, plan)?;
         lists.follow(event);
         replaced.follow(event)?;
         match event.what {
@@ -216,6 +218,46 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What each allocator has to start again, because it missed a list
+/// (`docs/design/open-questions.md`, OQ-S71).
+#[derive(Default)]
+struct OutOfDate(BTreeSet<(AllocatorId, ResourceId)>);
+
+impl OutOfDate {
+    /// `lists` are those of before the event.
+    fn follow(&mut self, event: &Event, lists: &Lists, plan: &Plan) -> Result<(), String> {
+        match event.what {
+            What::ListSeen {
+                member: member @ Member::Allocator(allocator),
+                version,
+            } => {
+                let seen = lists.seen.get(&member).copied();
+                if seen.is_some_and(|seen| version > seen + 1) {
+                    let owns = |version, it| lists.owner(version, it) == Some(allocator);
+                    let all = plan.resources.keys().copied();
+                    let kept = all.filter(|it| owns(seen, *it) && owns(Some(version), *it));
+                    self.0.extend(kept.map(|it| (allocator, it)));
+                }
+            }
+            What::AllocatorBooted { allocator } => self.0.retain(|it| it.0 != allocator),
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            }
+            | What::ResourceLoaded {
+                allocator,
+                resource,
+                ..
+            } => _ = self.0.remove(&(allocator, resource)),
+            What::Granted { allocator, key, .. } if self.0.contains(&(allocator, key.resource)) => {
+                return red(event, "a grant from the books of before a missed list");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// With stored leases: a load takes over, and only with a list that is not older than

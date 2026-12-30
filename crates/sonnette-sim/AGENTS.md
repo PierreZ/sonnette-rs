@@ -47,7 +47,9 @@ it, and never make a judge less strict to pass.
   `tests/ring_judges.rs` has those of a ring, and its moves. `tests/tree_judges.rs`
   has those of a tree, with its oracle, and `tests/stored_judges.rs` those of stored leases.
   `tests/ring_tree_judges.rs` has those that need a ring and a tree.
-- `tests/storage.rs`: a storage that is broken on purpose.
+- `src/planted.rs`: the bugs that are put in on purpose, one or more for each judge.
+  `tests/campaigns.rs` has the bound of seeds within which each is caught. A new judge
+  needs a new bug. The hooks are in the processes, and never in `sonnette-core` or `sonnette`.
 - `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and
   against the algorithms of the core. `tests/groups.rs` does it for a group, and

@@ -12,7 +12,8 @@ use moonpool_sim::{RandomProvider, SimRandomProvider};
 use sonnette::{Machine, MachineConfig, Nanos, Percent};
 
 use crate::event::{ClientId, REPORTS_STOP, Registry, TenantId, USAGE_FROZEN, USAGE_LOST, What};
-use crate::workload::{PlannedMachine, TenantWeights};
+use crate::planted::{self, Break};
+use crate::workload::{Plan, PlannedMachine, TenantWeights};
 
 /// The cost of one unit of a resource. The rates of a machine are in whole
 /// units of cost per second, so the cost of a piece of work must be large.
@@ -25,6 +26,7 @@ pub(crate) struct Server {
     client: ClientId,
     planned: PlannedMachine,
     pub(crate) machine: Machine<TenantId, TenantWeights>,
+    planted: Option<Break>,
     /// What is admitted and not done, in cost × nanoseconds per second.
     queue: u128,
     /// What was done since the last measure, in the same unit.
@@ -42,19 +44,15 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn boot(
-        now: Nanos,
-        client: ClientId,
-        planned: PlannedMachine,
-        weights: TenantWeights,
-    ) -> Self {
+    pub(crate) fn boot(now: Nanos, client: ClientId, planned: PlannedMachine, plan: &Plan) -> Self {
         let config = MachineConfig::new(Percent(planned.signal), Percent(planned.limit))
             .and_then(|config| config.with_margin(Percent(planned.margin)))
             .expect("the thresholds of a plan are in order");
         Self {
             client,
             planned,
-            machine: Machine::new(now, config, weights),
+            machine: Machine::new(now, config, plan.weights.clone()),
+            planted: plan.planted,
             queue: 0,
             done: 0,
             at: now,
@@ -137,7 +135,10 @@ impl Server {
 
     /// Gives a usage to sonnette, and records what it says about itself.
     fn report(&mut self, now: Nanos, usage: Percent, registry: &Registry) {
-        self.machine.set_usage(now, usage);
+        let is_limiting = self.machine.report(now).limiting;
+        if planted::hears(self.planted, usage, self.planned.limit, is_limiting) {
+            self.machine.set_usage(now, usage);
+        }
         let report = self.machine.report(now);
         registry.record(What::UsageGiven {
             client: self.client,

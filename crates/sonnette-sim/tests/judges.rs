@@ -220,6 +220,7 @@ impl History {
             faults: self.faults,
             ring: None,
             storage: None,
+            planted: None,
             tree: None,
         }
     }

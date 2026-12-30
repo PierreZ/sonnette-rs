@@ -3,12 +3,11 @@
 
 use std::sync::Arc;
 
-use sonnette::{
-    Client, ClientConfig, Lease, Limit, Machine, Nanos, Refusal, Release, Request, Response,
-    RingClient, RingKey,
-};
+use sonnette::core::{Client, RingClient};
+use sonnette::{Lease, Limit, Machine, Nanos, Refusal, Release, Request, Response, RingKey};
 
-use crate::event::{AllocatorId, ClientId, Mode, ResourceId, TenantId};
+use crate::event::{AllocatorId, ClientId, ResourceId, TenantId};
+use crate::planted::{Config, Fallback, Limiter, Refresh};
 use crate::ring::RingPlan;
 use crate::workload::TenantWeights;
 
@@ -72,26 +71,22 @@ pub(crate) fn placed_response(
 /// What a client sends to whom.
 pub(crate) type Sent<M> = (AllocatorId, M);
 
+type OfOne = Client<ClientId, TenantId, ResourceId, u64, Nanos, Fallback, Refresh, Limiter>;
+type OfRing =
+    RingClient<AllocatorId, ClientId, TenantId, Placed, u64, Nanos, Fallback, Refresh, Limiter>;
+
 pub(crate) enum Quotas {
     /// The client of one allocator, and that one.
-    One(AllocatorId, Client<ClientId, TenantId, ResourceId, Mode>),
-    Ring(
-        Arc<RingPlan>,
-        RingClient<AllocatorId, ClientId, TenantId, Placed, Mode>,
-    ),
+    One(AllocatorId, OfOne),
+    Ring(Arc<RingPlan>, OfRing),
 }
 
 impl Quotas {
-    pub(crate) fn one(id: ClientId, config: ClientConfig<Mode>, allocator: AllocatorId) -> Self {
+    pub(crate) fn one(id: ClientId, config: Config, allocator: AllocatorId) -> Self {
         Self::One(allocator, Client::new(id, config))
     }
 
-    pub(crate) fn ring(
-        id: ClientId,
-        config: ClientConfig<Mode>,
-        plan: Arc<RingPlan>,
-        version: u64,
-    ) -> Self {
+    pub(crate) fn ring(id: ClientId, config: Config, plan: Arc<RingPlan>, version: u64) -> Self {
         let client = RingClient::new(id, config, plan.ring(version));
         Self::Ring(plan, client)
     }
