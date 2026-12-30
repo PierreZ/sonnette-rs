@@ -21,11 +21,30 @@ crates/
 | `serde` | `Serialize` and `Deserialize` on the messages, not on the configuration: it holds a trait object |
 | `testing` | The conformance suites of the traits, as public functions |
 
-`sonnette` (OQ-P1) depends on `sonnette-core` only. It re-exports it,
-offers type aliases with the default types filled in (`u64` nanoseconds,
-`u64` quantity), passes the `serde` and `testing` features through, and
+`sonnette` (OQ-P1) depends on `sonnette-core` only. It re-exports all of
+it, passes the `serde` and `testing` features through, has a `prelude`, and
 holds the examples that a new user reads first. Later it is the place for
 anything that needs more than the core.
+
+In `sonnette`, the types that a program holds and sends are aliases with the
+default types filled in (`u64` nanoseconds, `u64` quantity, `MemoryStore`,
+`TokenBucket`, `DoormanRefresh`):
+
+```rust
+pub type Allocator<C, T, R, W = EqualWeights> = …;
+pub type Client<C, T, R, F = SafeCapacity> = …;
+pub type ClientConfig<F = SafeCapacity> = …;
+pub type ResourceConfig = …;
+// Also ResourceStatus, Lease, Request, ResourceRequest, Response, Grant.
+```
+
+The fallback mode is a parameter, not one alias per mode:
+`ClientConfig::default().with_fallback(Pessimistic)` picks it. The store, the
+limiter and the refresh policy are not parameters, because Rust does not use
+the default of a parameter to infer a type: `Allocator::new` would need an
+annotation. A program that replaces one of them, the quantity or the time
+takes the generic type of the same name in `sonnette::core`. The traits, and
+the types that only an implementation of a trait meets, stay generic.
 
 Each published crate has at least one runnable example in `examples/`
 (asked by Pierre in the project chat).

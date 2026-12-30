@@ -1,6 +1,7 @@
 [package]
 name = "sonnette-core"
 description = "Global admission control with capacity leases: the sans-IO, deterministic core"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

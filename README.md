@@ -14,12 +14,21 @@ the time and the messages in, and you get values back.
 
 | Crate | Content |
 |---|---|
-| `sonnette` | The library that a program depends on |
-| `sonnette-core` | The sans-IO core: state machines, traits, default implementations |
+| [`sonnette`](crates/sonnette/README.md) | The library that a program depends on. Start with its README |
+| [`sonnette-core`](crates/sonnette-core/README.md) | The sans-IO core: state machines, traits, default implementations |
 | `sonnette-sim` | The simulation under moonpool. Never published |
 
 The design, and the source of each mechanism, is in
 [docs/design](docs/design/README.md).
+
+## Try it
+
+```sh
+cargo run -p sonnette --example quick_start
+```
+
+One allocator shares 100 writes per second between two tenants, then stops
+answering. The example shows what each fallback mode does.
 
 ## Build and test
 
