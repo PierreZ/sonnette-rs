@@ -24,6 +24,7 @@ adds an entry in the same pull request.
 | D13 | Rust idiom | Weights instead of subclients |
 | D14 | behaviour | ProportionalShare tests the overload with the new `wants` |
 | D15 | Rust idiom | Time is not in whole seconds |
+| D16 | determinism | Leases are visited in key order |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -220,3 +221,15 @@ The store is cleaned at each request.
 
 **Why.** Generic time. DynamoDB refreshes every few seconds (ATC'22 §4.2),
 and tests and simulations want shorter leases than one second allows.
+
+## D16. Leases are visited in key order
+
+**Source.** The store is a Go map, and `Map` visits it in a random order
+(store.go:105-107, 203-207).
+
+**sonnette.** `LeaseStore::for_each` visits the leases in key order, for
+every store. The default is a `BTreeMap`.
+
+**Why.** The same inputs must give the same outputs. The position of a claim
+breaks ties in the algorithms ([algorithms.md](algorithms.md)), so a random
+order would change the grants.
