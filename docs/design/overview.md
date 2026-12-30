@@ -92,7 +92,9 @@ one version (OQ-P2).
 - The lease protocol: request, grant, refresh, expiry, release.
 - Learning mode after a restart.
 - The client: refresh timing, the three fallback modes, a token bucket.
-- Several resources in one request, each one allocated independently.
+- Several resources in one request, each one allocated independently, or
+  together as a group with Dominant Resource Fairness
+  ([dimensions.md](dimensions.md)).
 - The simulation with its judges and its oracle.
 
 ## Out of scope for v0.1
@@ -100,7 +102,6 @@ one version (OQ-P2).
 | Not in v0.1 | Where it is described |
 |---|---|
 | A tree of allocators, or a ring of them | [hierarchy.md](hierarchy.md) |
-| Fairness across several resources (DRF), planned as v0.2 | [dimensions.md](dimensions.md) |
 | Electing the active allocator, and telling clients where it is (design.md:293-330, 426-437) | [failover.md](failover.md): the program that embeds sonnette does this |
 | A wire format and a transport | The requests and grants are plain Rust types. `serde` is an optional feature |
 | A persistent lease store | The `LeaseStore` trait leaves room for one ([api.md](api.md)) |

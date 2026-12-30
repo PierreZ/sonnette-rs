@@ -1,10 +1,13 @@
 # Several resources per tenant
 
 A tenant often uses several limited things at once: writes per second,
-bytes per second, open streams. This file says what v0.1 does about it and
-how fairness across resources (DRF) fits later without breaking the API.
+bytes per second, open streams. This file describes the two ways to share
+them: each resource on its own, or a group of resources together with
+Dominant Resource Fairness (DRF). Both are in v0.1.
 
-## v0.1: independent resources
+The groups are designed here and not built yet: issues #29 to #34.
+
+## Independent resources
 
 Each dimension is a **resource** with its own capacity, algorithm and
 leases. Doorman already works this way: one request carries a list of
@@ -33,10 +36,9 @@ A client lowers the damage by itself when its `wants` follows what it
 really uses, since the unused part then goes to the others. DRF solves it
 properly.
 
-## v0.2: Dominant Resource Fairness
+## Dominant Resource Fairness
 
-Pierre asked for this work once v0.1 is ready. It is the last phase of the
-plan, in the milestone `v0.2`.
+Pierre asked for it in the first version on 2026-12-30.
 
 Source: Ghodsi et al., technical report UCB/EECS-2011-18, §4, §4.2, §4.3, §6.1, §6.2.
 
@@ -81,20 +83,20 @@ not taken as proved.
 
 ### What the paper does not say
 
-These need a decision in the design pull request of v0.2:
+These need a decision in the detailed design (#29):
 
 - A tenant has several clients. The proposal is DRF between tenants, then
   inside a tenant with the tenant's shares as the capacities.
-- Leases: the grant is bounded on each resource by what is available, as in
-  v0.1. So while shares move, a tenant can hold a vector that is out of
+- Leases: the grant is bounded on each resource by what is available, as for
+  independent resources. So while shares move, a tenant can hold a vector that is out of
   proportion. The convergence argument of [algorithms.md](algorithms.md)
   applies to each resource, because the DRF shares depend on the wants only.
 - A zero demand for one resource is allowed (§4.2). The tenant is then not
   stopped when that resource is full.
 
-## Why the v0.1 API already fits
+## Why the API already fits
 
-| DRF needs | v0.1 has |
+| DRF needs | The API has |
 |---|---|
 | The demand of a tenant on every resource, at one moment | A request is a list of (tenant, resource, wants), and the allocator gets the whole list in one call |
 | The notion of a user to be fair to | The tenant identifier, and the two-level split of [algorithms.md](algorithms.md) |
@@ -103,16 +105,16 @@ These need a decision in the design pull request of v0.2:
 | One capacity per resource | Yes |
 | A grant per resource | The response is a list of grants, one per resource |
 
-What v0.2 adds, without changing a v0.1 signature:
+What a group adds, without changing an existing signature:
 
 - A second kind of policy, which sees all resources of a group at once. The
   per-resource `Algorithm` trait stays for the independent case.
 - A way to say which resources are decided together (a resource group in
-  the configuration). Resources outside a group keep the v0.1 behaviour.
+  the configuration). Resources outside a group stay independent.
 - The store keeps, per tenant, the wants on each resource of the group. It
   already keeps them per resource.
 
-What must not be done in v0.1, so that this stays true:
+What must stay true for this to work:
 
 - No API that takes a single resource per request.
 - No `f64` in the algorithms or in the public types.

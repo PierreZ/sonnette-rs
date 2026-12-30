@@ -412,6 +412,4 @@ The traits leave room for these, and none is in v0.1:
   "done" call beside `try_acquire`.
 - An estimator of `wants` from observed demand
   (adaptive_ratelimiter.go:129-156).
-- Policies across several resources (DRF): planned as v0.2, right after
-  v0.1 ([dimensions.md](dimensions.md)).
 - Allocators in a tree: [hierarchy.md](hierarchy.md).
