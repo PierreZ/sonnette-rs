@@ -452,7 +452,8 @@ response.
 
 ## The machine
 
-Planned: #87 and #88. [machine-limit.md](machine-limit.md) has the rules.
+`Refusal` and the methods of `Client` below are planned: #88.
+[machine-limit.md](machine-limit.md) has the rules.
 
 ```rust
 /// Whole percent. Can be above 100.
@@ -474,6 +475,7 @@ impl Machine {
 impl MachineConfig {
     pub fn new(signal: Percent, limit: Percent) -> Result<Self, MachineConfigError>;
     pub fn with_margin(self, margin: Percent) -> Result<Self, MachineConfigError>; // default: 5
+    // and signal(), limit(), margin()
 }
 pub enum MachineConfigError { SignalAboveLimit, MarginNotBelowSignal }
 
@@ -499,8 +501,8 @@ impl Client {
 ```
 
 There is no trait for the rule that turns a usage into a budget: there is one
-rule, and the sources have no other to choose from. The split is `FairShare`
-and the bucket of a cap is `TokenBucket`; neither is a parameter.
+rule, and the sources have no other to choose from. The split is that of
+`FairShare`, and the bucket of a cap is `TokenBucket`; neither is a parameter.
 
 ## Conformance suites (`testing` feature)
 
