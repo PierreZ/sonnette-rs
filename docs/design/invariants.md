@@ -4,7 +4,8 @@ The properties that the simulation checks. Each has a judge in
 `sonnette-sim` ([simulation.md](simulation.md)) and, where it concerns one
 state machine alone, unit and property tests in `sonnette-core`. The tests in
 `crates/sonnette-core/tests/end_to_end` check I1, I2 and I4 to I7 on an
-allocator and its clients together, without moonpool.
+allocator and its clients together, without moonpool, and I9 with a group of
+two resources.
 
 ## Words
 
@@ -219,8 +220,8 @@ gives the same event stream.
 
 ## I9. Groups: fair dominant shares
 
-For a resource group with DRF ([dimensions.md](dimensions.md)). Not judged
-yet: #33.
+For a resource group with DRF ([dimensions.md](dimensions.md)). Tested in the
+core; not judged in the simulation yet: #33.
 
 **Each resource alone.** I1 to I6 hold on each resource of the group as they
  are written, with its own capacity, lease length and learning mode. A new

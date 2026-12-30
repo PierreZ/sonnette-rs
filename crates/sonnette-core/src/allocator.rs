@@ -1,11 +1,12 @@
 //! The state machine that hands out the leases.
 
 use crate::{
-    Claim, Duration, EqualWeights, Grant, Id, LeaseStore, MemoryStore, Quantity, Release, Request,
-    ResourceConfig, ResourceRequest, Response, StoredLease, Timestamp, Weights,
+    Claim, Duration, EqualWeights, Grant, GroupAlgorithm, Id, LeaseStore, MemoryStore, Quantity,
+    Release, Request, ResourceConfig, ResourceRequest, Response, StoredLease, Timestamp, Weights,
 };
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
+use group::{Group, GroupClaims, Groups};
 use std::collections::BTreeMap;
 
 /// Splits the capacity of each resource between the clients that ask for it.
@@ -25,6 +26,10 @@ use std::collections::BTreeMap;
 /// otherwise, a client only gets back what it says it has, and a new client
 /// gets zero (`docs/design/failover.md`).
 ///
+/// Each resource is shared on its own, by the algorithm of its configuration,
+/// unless [`set_group`](Self::set_group) says that several are decided
+/// together.
+///
 /// Source: Doorman server.go:726-811 and resource.go:27-113; design.md:536-542;
 /// `docs/design/lease-protocol.md`, "What the allocator does with a request";
 /// `docs/design/deviations.md`, D1, D7 and D9.
@@ -40,6 +45,7 @@ where
     /// The latest time seen.
     now: I,
     resources: BTreeMap<R, Resource<Q, I, S>>,
+    groups: Groups<R, Q>,
     keys: PhantomData<fn() -> (T, C)>,
 }
 
@@ -98,6 +104,7 @@ where
             started: now,
             now,
             resources: BTreeMap::new(),
+            groups: Groups::new(),
             keys: PhantomData,
         }
     }
@@ -148,15 +155,68 @@ where
         }
     }
 
-    /// Forgets a resource and its leases. Requests for it get no grant.
+    /// Forgets a resource and its leases. Requests for it get no grant. If it
+    /// was in a group, it leaves it, and is on its own if it is added again.
     ///
     /// The clients still use their leases until these expire: a resource that
     /// is added again before that can be granted twice, because its learning
     /// mode still counts from the creation of the allocator.
     ///
-    /// Source: `docs/design/deviations.md`, D9.
+    /// Source: `docs/design/deviations.md`, D9;
+    /// `docs/design/open-questions.md`, OQ-S33.
     pub fn remove_resource(&mut self, resource: &R) {
         self.resources.remove(resource);
+        self.groups.leave(resource);
+    }
+
+    /// Decides these resources together, with `algorithm`, for example
+    /// [`Drf`](crate::Drf). It is right for resources that the same work
+    /// uses, such as writes and bytes.
+    ///
+    /// The leases are kept, and the group applies from the next decision. A
+    /// group shares its algorithm only: each resource keeps its capacity, its
+    /// lease length and its learning mode, but the
+    /// [`Algorithm`](crate::Algorithm) of its configuration is not used while
+    /// it is in the group.
+    ///
+    /// A resource that is in another group leaves that one. One that is not
+    /// configured does not count until it is.
+    ///
+    /// ```
+    /// use sonnette_core::{
+    ///     Allocator, Drf, EqualWeights, FairShare, Nanos, NanosDuration, ResourceConfig,
+    /// };
+    ///
+    /// let now = Nanos(0);
+    /// let mut allocator: Allocator<u32, &str, &str, u64, Nanos> =
+    ///     Allocator::new(now, EqualWeights);
+    /// for (resource, capacity) in [("writes", 1_000), ("bytes", 10_000_000)] {
+    ///     let (lease, refresh) = (NanosDuration::from_secs(60), NanosDuration::from_secs(16));
+    ///     let config = ResourceConfig::new(capacity, Box::new(FairShare), lease, refresh)?;
+    ///     allocator.set_resource(now, resource, config);
+    /// }
+    /// allocator.set_group(["writes", "bytes"], Box::new(Drf));
+    /// # Ok::<(), sonnette_core::ConfigError>(())
+    /// ```
+    ///
+    /// Source: UCB/EECS-2011-18, §4 and §6.1; `docs/design/dimensions.md`, "In
+    /// the allocator"; `docs/design/open-questions.md`, OQ-S33.
+    pub fn set_group(
+        &mut self,
+        resources: impl IntoIterator<Item = R>,
+        algorithm: Box<dyn GroupAlgorithm<Q>>,
+    ) {
+        self.groups.set(resources.into_iter().collect(), algorithm);
+    }
+
+    /// Ends the group that `resource` is in: from the next decision, each of
+    /// its resources is on its own again, with the algorithm of its
+    /// configuration. Does nothing if there is no such group.
+    ///
+    /// Source: `docs/design/dimensions.md`, "In the allocator";
+    /// `docs/design/open-questions.md`, OQ-S33.
+    pub fn remove_group(&mut self, resource: &R) {
+        self.groups.dissolve(resource);
     }
 
     /// Replaces the weights of the tenants. The leases are kept, and the new
@@ -180,11 +240,17 @@ where
     /// asks again. In learning mode a client gets exactly its `has`, or zero
     /// without one, whatever the capacity and the algorithm.
     ///
-    /// The cost of an entry grows with the number of leases of its resource.
+    /// For a resource in a group, the entries that the request has for the same
+    /// tenant count from the first one on. For a resource of the group that
+    /// the request does not name, the last known wants count.
+    ///
+    /// The cost of an entry grows with the number of leases of its resource, or
+    /// of all the resources of its group.
     ///
     /// Source: Doorman server.go:726-811 (`GetCapacity`) and
     /// resource.go:81-113; `docs/design/lease-protocol.md`, "What the
-    /// allocator does with a request".
+    /// allocator does with a request"; `docs/design/dimensions.md`, "In the
+    /// allocator".
     pub fn on_request(
         &mut self,
         now: I,
@@ -193,11 +259,18 @@ where
         let now = self.advance(now);
         let mut grants = Vec::with_capacity(request.resources.len());
         for entry in &request.resources {
+            let key = (entry.tenant.clone(), request.client.clone());
+            let group = self.groups.of(&entry.resource);
+            for member in group.iter().flat_map(|group| &group.members) {
+                if let Some(member) = self.resources.get_mut(member) {
+                    member.store.clean(now);
+                }
+            }
+            let share = group.map(|group| self.group_share(group, &key, request, entry));
             let Some(resource) = self.resources.get_mut(&entry.resource) else {
                 continue;
             };
-            let key = (entry.tenant.clone(), request.client.clone());
-            let capacity = resource.decide(now, &self.weights, key, entry);
+            let capacity = resource.decide(now, &self.weights, key, entry, share);
             grants.push(Grant {
                 tenant: entry.tenant.clone(),
                 resource: entry.resource.clone(),
@@ -300,6 +373,56 @@ where
         });
     }
 
+    /// The share of `key` for `entry`, when the resources of `group` are
+    /// decided together.
+    ///
+    /// Source: `docs/design/dimensions.md`, "In the allocator".
+    fn group_share(
+        &self,
+        group: &Group<R, Q>,
+        key: &(T, C),
+        request: &Request<C, T, R, Q>,
+        entry: &ResourceRequest<T, R, Q>,
+    ) -> Q {
+        let members: Vec<(&R, &Resource<Q, I, S>)> = group
+            .members
+            .iter()
+            .filter_map(|name| Some((name, self.resources.get(name)?)))
+            .collect();
+        let mut claims = GroupClaims::new(key, members.len());
+        for (position, &(name, resource)) in members.iter().enumerate() {
+            resource.store.for_each(&mut |other, lease| {
+                if other != key {
+                    claims.add(position, other, lease.wants);
+                }
+            });
+            let wants = if *name == entry.resource {
+                entry.wants
+            } else {
+                // The last entry is the one that stays in the store.
+                let named = |other: &&ResourceRequest<T, R, Q>| {
+                    other.tenant == key.0 && other.resource == *name
+                };
+                let named = request.resources.iter().rev().find(named);
+                let known = || resource.store.get(key).map(|lease| lease.wants);
+                named
+                    .map(|other| other.wants)
+                    .or_else(known)
+                    .unwrap_or(Q::ZERO)
+            };
+            claims.add(position, key, wants);
+        }
+        let capacities: Vec<Q> = members
+            .iter()
+            .map(|(_, resource)| resource.config.capacity())
+            .collect();
+        let shares = claims.shares(&*group.algorithm, &self.weights, &capacities);
+        let position = members
+            .iter()
+            .position(|(name, _)| **name == entry.resource);
+        position.map_or(Q::ZERO, |position| shares[position])
+    }
+
     /// The latest time seen, `now` included (OQ-S12).
     fn advance(&mut self, now: I) -> I {
         self.now = self.now.max(now);
@@ -316,7 +439,8 @@ impl<Q: Quantity, I: Timestamp, S> Resource<Q, I, S> {
         self.learning_until.is_some_and(|until| now <= until)
     }
 
-    /// Computes the grant of one client and records it.
+    /// Computes the grant of one client and records it. `group_share` is its
+    /// share when the resource is in a group.
     ///
     /// Source: Doorman resource.go:100-113 (`Decide`) and algorithm.go:295-302
     /// (`Learn`).
@@ -326,6 +450,7 @@ impl<Q: Quantity, I: Timestamp, S> Resource<Q, I, S> {
         weights: &impl Weights<T>,
         key: (T, C),
         entry: &ResourceRequest<T, R, Q>,
+        group_share: Option<Q>,
     ) -> Q
     where
         S: LeaseStore<(T, C), Q, I>,
@@ -334,6 +459,8 @@ impl<Q: Quantity, I: Timestamp, S> Resource<Q, I, S> {
         let wants = entry.wants;
         let has = if self.is_learning(now) {
             entry.has.unwrap_or(Q::ZERO)
+        } else if let Some(share) = group_share {
+            share.min(self.available(&key))
         } else if self.config.algorithm().respects_capacity() {
             let share = self.share(weights, &key, wants);
             share.min(self.available(&key))
@@ -466,5 +593,6 @@ impl<'a, C: Id, T: Id, Q: Quantity> Claims<'a, C, T, Q> {
     }
 }
 
+mod group;
 #[cfg(test)]
 mod tests;

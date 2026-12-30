@@ -19,6 +19,7 @@
 <p>A central <b>allocator</b> splits a fixed capacity, for example 100 writes per second, between tenants. It hands out <b>leases</b>: a rate that one machine may use for a limited time. Each machine runs a <b>client</b> that enforces its lease locally, so admitting work costs no network call.</p>
 <ul>
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
+<li><b>Several resources at once.</b> Writes and bytes used by the same work can be shared together, with Dominant Resource Fairness.</li>
 <li><b>Built for failures.</b> A lease that is not renewed ends by itself. A client without a lease falls back to what you chose.</li>
 <li><b>No IO.</b> No network, thread, clock or async runtime. You pass the time and the messages in, and you get values back.</li>
 </ul>
@@ -26,7 +27,6 @@
 <h2>Install</h2>
 <pre><code>cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre>
 <p class="soft">Work in progress: sonnette is not on crates.io yet. It needs Rust 1.101 or later.</p>
-<p class="soft">Planned for the first version, and not built yet: fairness across several resources at once, such as writes and bytes (Dominant Resource Fairness).</p>
 
 <h2 id="start">Quick start</h2>
 <pre><code id="code">use sonnette::prelude::*;
