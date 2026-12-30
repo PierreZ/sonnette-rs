@@ -1,8 +1,9 @@
 # Several allocators
 
-Planned for v0.1, not built yet: the ring in issues #71 to #75, the tree in
-#76 to #80, both together in #81. This file compares them. The designs are in
-[ring.md](ring.md) and [tree.md](tree.md).
+Planned for v0.1: the ring in issues #71 to #75, of which the choice of the owner
+is built (#72); the tree in #76 to #80; both together in #81.
+This file compares them. The designs are in [ring.md](ring.md) and
+[tree.md](tree.md).
 
 One allocator handles every client of its resources. Doorman plans for
 about 8,000 clients per server at one request per client every 8 s
