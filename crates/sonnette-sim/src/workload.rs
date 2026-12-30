@@ -243,8 +243,9 @@ pub struct Driver {
 }
 
 impl Driver {
-    /// A workload of this shape, for processes with the faults of `level`, that asks each of `judges` too at the end, and
-    /// adds what it saw to `findings`.
+    /// A workload of this shape, for processes with the faults of `level`. It
+    /// asks each of `judges` too at the end, and adds what it saw to
+    /// `findings`.
     #[must_use]
     pub fn new(shape: Shape, level: Level, judges: &'static [Judge], findings: &Findings) -> Self {
         let findings = findings.clone();
