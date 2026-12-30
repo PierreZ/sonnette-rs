@@ -1,17 +1,12 @@
-//! A root, an allocator that has its capacity from it, and the machines below, on
-//! clocks that drift and a network that loses and delays messages:
-//! `docs/design/invariants.md`, T1 and T3.
-//!
-//! The harness does by hand what a node of a tree does: a [`Client`] asks the root
-//! for the sums of what the machines want.
+//! A root, a node and the machines below, on clocks that drift and a network that loses
+//! and delays messages: `docs/design/invariants.md`, T1 and T3.
 
 use proptest::prelude::*;
 use sonnette_core::{
-    Allocator, Client, ClientConfig, EqualWeights, FairShare, Nanos, NanosDuration, ParentLease,
-    Request, ResourceConfig, Response, Timestamp,
+    Allocator, Client, ClientConfig, EqualWeights, FairShare, Nanos, NanosDuration, Node,
+    NodeConfig, Request, ResourceConfig, Response, Timestamp,
 };
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 
 const RESOURCE: char = 'r';
 const TENANTS: u8 = 2;
@@ -64,8 +59,7 @@ struct World {
     clocks: BTreeMap<u8, Clock>,
     root_clock: Clock,
     root: Tree,
-    node: Tree,
-    above: Client<u8, u8, char, u64, Nanos>,
+    node: Node<u8, u8, char, u64, Nanos>,
     machines: BTreeMap<u8, Client<u8, u8, char, u64, Nanos>>,
     network: BTreeMap<(u64, u64), Message>,
     fates: Vec<Fate>,
@@ -93,9 +87,9 @@ impl World {
         let (root_clock, node_clock) = (clocks[0], clocks[1]);
         let mut root = Allocator::new(root_clock.read(0), EqualWeights);
         root.set_resource(root_clock.read(0), RESOURCE, config(20));
-        let mut node = Allocator::new(node_clock.read(0), EqualWeights);
-        let below = config(10).with_capacity_from_parent();
-        node.set_resource(node_clock.read(0), RESOURCE, below);
+        let above = NodeConfig::default().with_max_clock_drift(DRIFT);
+        let mut node = Node::new(node_clock.read(0), NODE, above);
+        node.set_resource(node_clock.read(0), RESOURCE, config(20).at_level(1));
         let ids = [NODE].into_iter().chain(0..MACHINES);
         Self {
             step: 0,
@@ -103,7 +97,6 @@ impl World {
             root_clock,
             root,
             node,
-            above: client(NODE),
             machines: (0..MACHINES).map(|id| (id, client(id))).collect(),
             network: BTreeMap::new(),
             fates,
@@ -132,34 +125,6 @@ impl World {
         }
     }
 
-    /// The node asks for the sums of what is below it.
-    fn ask_the_root(&mut self) {
-        let now = self.at(NODE);
-        let mut below: BTreeMap<u8, (u64, u64)> = (0..TENANTS).map(|it| (it, (0, 0))).collect();
-        self.node
-            .for_each_lease(now, &RESOURCE, |tenant, _, lease| {
-                let (wants, clients) = below.get_mut(tenant).expect("a known tenant");
-                *wants += lease.wants;
-                *clients += if lease.wants > 0 {
-                    lease.clients.get()
-                } else {
-                    0
-                };
-            });
-        for (tenant, (wants, _)) in &below {
-            if !self.above.add(now, *tenant, RESOURCE, *wants) {
-                self.above.set_wants(now, tenant, &RESOURCE, *wants);
-            }
-        }
-        if let Some(mut request) = self.above.poll(now) {
-            for entry in &mut request.resources {
-                let clients = below[&entry.tenant].1;
-                entry.clients = NonZeroU64::new(clients).unwrap_or(NonZeroU64::MIN);
-            }
-            self.send(Message::Ask(request));
-        }
-    }
-
     fn deliver(&mut self, message: Message) {
         match message {
             Message::Ask(request) if request.client == NODE => {
@@ -174,18 +139,7 @@ impl World {
             Message::Tell(NODE, _) if self.cut => {}
             Message::Tell(NODE, answer) => {
                 let now = self.at(NODE);
-                self.above.on_response(now, &answer);
-                for grant in &answer.grants {
-                    if let Some(lease) = self.above.lease(now, &grant.tenant, &RESOURCE) {
-                        let lease = ParentLease {
-                            capacity: lease.capacity,
-                            expiry: lease.expiry,
-                            safe_capacity: grant.safe_capacity,
-                        };
-                        self.node
-                            .set_parent_lease(now, grant.tenant, &RESOURCE, lease);
-                    }
-                }
+                self.node.on_response(now, &answer);
             }
             Message::Tell(machine, answer) => {
                 let now = self.at(machine);
@@ -205,7 +159,9 @@ impl World {
             let message = entry.remove();
             self.deliver(message);
         }
-        self.ask_the_root();
+        if let Some(request) = self.node.poll(self.at(NODE)) {
+            self.send(Message::Ask(request));
+        }
         for machine in 0..MACHINES {
             let now = self.at(machine);
             let client = self.machines.get_mut(&machine).expect("it runs");
@@ -236,8 +192,11 @@ impl World {
                 }
                 held += 1;
                 let node_now = self.at(NODE);
-                prop_assert!(counted(&self.node, node_now, tenant, *id).is_some());
-                let own = self.node.parent_lease(node_now, &tenant, &RESOURCE);
+                prop_assert!(counted(self.node.allocator(), node_now, tenant, *id).is_some());
+                let own = self
+                    .node
+                    .allocator()
+                    .parent_lease(node_now, &tenant, &RESOURCE);
                 prop_assert!(own.is_some(), "a lease outlives the one above");
                 let root_now = self.root_clock.read(self.step * STEP);
                 prop_assert!(counted(&self.root, root_now, tenant, NODE).is_some());

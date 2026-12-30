@@ -336,7 +336,8 @@ as `MachineBusy`.
 ## A tree of allocators
 
 For the nodes of [tree.md](tree.md). T1, T2.1 to T2.3 and T3 are tested in the core, on one node
-and on a tree of two levels with clocks that drift. Not judged yet: #80. In a node, `cap(t)` is
+and on a tree of two levels with clocks that drift. T2.4, T4 and the shares are tested there on
+trees of two and three levels with clocks that agree. Not judged by the simulation yet: #80. In a node, `cap(t)` is
 the capacity of its lease for one tenant and resource, and zero without a valid
 lease. The books `B(t)` are those of this tenant and resource. The root is an
 allocator with a capacity from its configuration, and I1 to I9 hold for it as they

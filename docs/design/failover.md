@@ -303,8 +303,7 @@ The storage says it, for each resource or group (OQ-S65, decided by Pierre):
 
 An allocator that gets its capacity from a parent listens for one refresh
 interval before it asks its parent, and gives no grant until it has a lease of its
-own: [tree.md](tree.md), "Restarts". The second half is built (#77), the listening is
-planned (#78).
+own: [tree.md](tree.md), "Restarts".
 
 ## Clients that restart
 

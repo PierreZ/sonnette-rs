@@ -187,7 +187,7 @@ where
     /// Source: Doorman client.go:351-395; `docs/design/ring.md`, "The client";
     /// `docs/design/open-questions.md`, OQ-S57.
     pub fn on_response(&mut self, now: I, response: &Response<T, R, Q, I::Duration>) {
-        self.inner.on_response(now, response);
+        self.inner.on_response(now, response, |_, _| {});
     }
 
     /// As [`Client::on_send_failed`](crate::Client::on_send_failed). Only the

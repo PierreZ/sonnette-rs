@@ -1,8 +1,8 @@
 # A tree of allocators
 
 Built: an allocator whose capacity is a lease, and claims that stand for several
-clients (#77). Planned for v0.1: the node that asks its parent (#78), an example
-(#79), the simulation (#80). This file is the design.
+clients (#77); the node that asks its parent (#78), `Node` in [api.md](api.md).
+Planned for v0.1: an example (#79), the simulation (#80). This file is the design.
 
 A tree spreads **one resource** over many allocators. It is for a resource
 whose clients are too many for one allocator, or live in several regions. When
@@ -319,6 +319,9 @@ choose `L` with the table above.
 **When nothing is left below** for an entry, the node asks for zero. Once that is
 answered it leaves the entry out, and the parent forgets it when it expires. It
 sends no release: a late one could free a lease that is in use again (OQ-S27).
+A resource that the program removes from the node is left out at once, without
+asking for zero: leases below may still be in use, and the parent counts them until
+the lease of the node ends.
 
 ## How fast the shares converge
 
@@ -459,7 +462,8 @@ rest away. So (D21):
 4. Then the algorithm runs.
 
 A learning mode of zero turns all of this off, also the listening. If the
-duration is shorter than `R`, the node listens for that long.
+duration is shorter than `R`, the node listens for that long. Each resource has its own
+`R`, so the node can ask for one while it still listens for another (OQ-S70).
 
 In the prototype, with three full leaves of four clients and one leaf that
 restarts, 100 runs: with the listening, never more than 100 % of the capacity was
@@ -487,7 +491,9 @@ a new `Client` for the new leaf (OQ-S38).
 listening nor learning mode. Its own lease is not in those books: it asks its
 parent at once, with the loaded wants, and grants again when the answer is there.
 A stored lease needs its `clients` as well, and a change of that number alone is a
-change to save.
+change to save. `Node` keeps its leases in memory only. The parts for a node with stored
+leases are there (`StoredAllocator::set_parent_lease`), and the program puts them
+together with a client of its own.
 
 ## Invariants of a tree
 
