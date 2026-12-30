@@ -475,3 +475,83 @@ fn acquiring_several_resources_stops_at_the_expiry() {
     let mut client = with_two_resources();
     assert!(!client.try_acquire_all(at(155), &'t', &[('r', 1), ('s', 1)]));
 }
+
+#[test]
+fn the_next_time_is_that_of_the_limit_in_force() {
+    let mut client = granted(Pessimistic);
+    // The bucket is empty at 101 s and gets 50 per second.
+    assert_eq!(
+        client.next_available(at(101), &'t', &'r', 25),
+        Some(Nanos::from_millis(101_500))
+    );
+    assert_eq!(client.next_available(at(101), &'t', &'r', 51), None);
+    assert_eq!(client.next_available(at(101), &'t', &'x', 0), None);
+    assert_eq!(client.next_available(at(101), &'x', &'r', 0), None);
+    // It took nothing.
+    assert_eq!(
+        client.next_available(at(102), &'t', &'r', 50),
+        Some(at(102))
+    );
+    assert!(client.try_acquire(at(102), &'t', &'r', 50));
+    // The lease ends 54.3 s after 100 s, and the fallback admits nothing.
+    assert_eq!(client.next_available(at(155), &'t', &'r', 1), None);
+}
+
+/// What is available now is so for a caller with an older time (OQ-S12).
+#[test]
+fn a_time_that_goes_back_is_available_as_it_is() {
+    let mut client = granted(Pessimistic);
+    assert!(!client.try_acquire(at(103), &'t', &'r', 51));
+    assert_eq!(
+        client.next_available(at(102), &'t', &'r', 50),
+        Some(at(102))
+    );
+    let needs = [('r', 50)];
+    assert_eq!(
+        client.next_available_all(at(102), &'t', &needs),
+        Some(at(102))
+    );
+    assert!(client.try_acquire(at(102), &'t', &'r', 50));
+    assert_eq!(
+        client.next_available(at(102), &'t', &'r', 50),
+        Some(at(104))
+    );
+}
+
+/// The answer does not look past the expiry (OQ-S28).
+#[test]
+fn a_lease_that_ends_first_changes_the_next_time() {
+    // The fallback gives 100 per second, where the lease gives 50.
+    let mut client = granted(Optimistic);
+    let end = Nanos(at(100).0 + USABLE);
+    assert!(client.try_acquire(end, &'t', &'r', 50));
+    let said = client.next_available(end, &'t', &'r', 50);
+    assert_eq!(said, Some(end.saturating_add(secs(1))));
+    let earlier = end.saturating_add(NanosDuration::from_millis(501));
+    assert!(client.try_acquire(earlier, &'t', &'r', 50));
+}
+
+#[test]
+fn several_resources_are_available_with_the_last_one() {
+    let mut client = with_two_resources();
+    let now = at(101);
+    let one = |client: &mut Tested, resource, n| client.next_available(now, &'t', &resource, n);
+    let slowest = one(&mut client, 'r', 5).max(one(&mut client, 's', 5));
+    let needs = [('r', 5), ('s', 5)];
+    assert_eq!(client.next_available_all(now, &'t', &needs), slowest);
+    let twice = [('r', 2), ('s', 5), ('r', 3)];
+    assert_eq!(client.next_available_all(now, &'t', &twice), slowest);
+    let slowest = slowest.unwrap();
+    assert!(!client.try_acquire_all(Nanos(slowest.0 - 1), &'t', &needs));
+    assert!(client.try_acquire_all(slowest, &'t', &needs));
+
+    for never in [
+        [('r', 1), ('x', 1)],
+        [('r', 1), ('s', u64::MAX)],
+        [('r', u64::MAX), ('r', 1)],
+    ] {
+        assert_eq!(client.next_available_all(now, &'t', &never), None);
+    }
+    let none = client.next_available_all(now, &'t', &[]);
+    assert_eq!(none, Some(now), "as try_acquire_all, which admits nothing");
+}

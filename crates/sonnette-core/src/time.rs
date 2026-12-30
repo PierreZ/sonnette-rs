@@ -104,6 +104,34 @@ impl NanosDuration {
     }
 }
 
+/// The point `since_origin` after the origin, for example what
+/// `Instant::elapsed` returns. Saturates.
+///
+/// Source: `docs/design/deviations.md`, D1 and D15.
+impl From<core::time::Duration> for Nanos {
+    fn from(since_origin: core::time::Duration) -> Self {
+        Self(NanosDuration::from(since_origin).0)
+    }
+}
+
+/// The same length. Saturates.
+///
+/// Source: `docs/design/deviations.md`, D15.
+impl From<core::time::Duration> for NanosDuration {
+    fn from(length: core::time::Duration) -> Self {
+        Self::from_nanos(length.as_nanos())
+    }
+}
+
+/// The same length, exactly: for a program that sleeps.
+///
+/// Source: `docs/design/deviations.md`, D15.
+impl From<NanosDuration> for core::time::Duration {
+    fn from(length: NanosDuration) -> Self {
+        Self::from_nanos(length.0)
+    }
+}
+
 impl Duration for NanosDuration {
     const ZERO: Self = Self(0);
 
@@ -193,7 +221,25 @@ mod tests {
         assert_eq!(lease.mul_ratio(95, 105).0, 54_285_714_285);
     }
 
+    #[test]
+    fn the_time_of_the_standard_library_saturates() {
+        let last = core::time::Duration::from_nanos(u64::MAX);
+        let after = last + core::time::Duration::from_nanos(1);
+        for long in [last, after, core::time::Duration::MAX] {
+            assert_eq!(Nanos::from(long), Nanos(u64::MAX));
+            assert_eq!(NanosDuration::from(long), NanosDuration(u64::MAX));
+        }
+    }
+
     proptest! {
+        #[test]
+        fn the_time_of_the_standard_library_is_exact(nanos: u64) {
+            let length = core::time::Duration::from(NanosDuration(nanos));
+            prop_assert_eq!(length.as_nanos(), u128::from(nanos));
+            prop_assert_eq!(NanosDuration::from(length), NanosDuration(nanos));
+            prop_assert_eq!(Nanos::from(length), Nanos(nanos));
+        }
+
         #[test]
         fn mul_ratio_is_the_floor(n: u64, num in 0..=u64::MAX, den in 1..=u64::MAX) {
             let exact = u128::from(n) * u128::from(num) / u128::from(den);

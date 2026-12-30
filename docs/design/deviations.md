@@ -164,7 +164,8 @@ callers at even steps, with no burst (ratelimiter.go:80-115, 214-228).
 
 **sonnette.** The default `LocalLimiter` is a token bucket that holds one
 second of capacity, with `try_acquire` that answers at once and
-`next_available` for a caller that wants to wait.
+`next_available` for a caller that wants to wait. `Client` has both, for one
+resource and for several.
 
 **Why.** The brief names the token bucket as the default, and DynamoDB's
 request routers use one (ATC'22 §4.2). The core cannot block (D1). One

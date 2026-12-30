@@ -139,6 +139,18 @@ fn the_limiter_can_be_replaced() {
     assert!(client.try_acquire(Nanos::from_secs(2), &1, &7, 180));
 }
 
+/// A program can move them to a thread, and share them behind a lock.
+#[test]
+fn the_state_machines_are_send() {
+    fn check<S: Send>() {}
+    check::<Allocator<u64, u64, u64>>();
+    check::<Client<u64, u64, u64>>();
+    check::<Client<u64, u64, u64, Optimistic>>();
+    check::<Client<u64, u64, u64, Pessimistic>>();
+    check::<sonnette::core::Allocator<String, String, String, u32, std::time::Duration>>();
+    check::<sonnette::core::Client<String, String, String, u32, std::time::Duration>>();
+}
+
 #[cfg(feature = "testing")]
 #[test]
 fn the_conformance_suites_are_reachable() {
