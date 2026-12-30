@@ -89,6 +89,17 @@ pub fn replay(shape: Shape, level: Level, seed: u64, more: &'static [Judge]) -> 
     })
 }
 
+/// As [`campaign`], with a storage that loses a lease: a judge must turn it red.
+#[must_use]
+pub fn campaign_with_broken_storage(shape: Shape, level: Level, seeds: usize) -> Report {
+    let findings = Findings::default();
+    let each = findings.clone();
+    let driver = move || Driver::new(shape, level, &[], &each).with_broken_storage();
+    let builder = level.processes(shape);
+    let builder = builder.workload_factory(move || Box::new(driver()) as _);
+    run(builder.set_iterations(seeds), &findings)
+}
+
 fn driven(
     shape: Shape,
     level: Level,

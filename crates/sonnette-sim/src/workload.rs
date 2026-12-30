@@ -22,7 +22,7 @@ use sonnette::{
 
 use crate::event::{
     AllocatorId, BESIDE_GROUP, ClientId, DOMINANT_DIFFERS, Event, GROUP, HEALED, HEAVIEST_DIFFERS,
-    Key, Mode, RESOURCES, Registry, ResourceId, SPLIT, TenantId, What, nanos,
+    Key, Mode, RESOURCES, Registry, ResourceId, SPLIT, SaveOutcome, TenantId, What, nanos,
 };
 use crate::judge::{self, Measures, RETRY, slowest};
 use crate::level::{AFTERMATH, Level};
@@ -30,6 +30,7 @@ use crate::machine;
 use crate::oracle::Rule;
 use crate::ring::{self, RingPlan};
 use crate::script::{self, Step};
+use crate::storage::StoragePlan;
 use crate::system::{CLIENTS, Findings, Judge};
 use crate::tree::{self, TreePlan, long_enough};
 use crate::{allocator, client};
@@ -37,6 +38,9 @@ use crate::{allocator, client};
 /// How many refresh intervals a run lasts once its resources are settled: the
 /// three rounds of I7, and one in which the shares stay.
 const ROUNDS: u64 = 4;
+
+/// The part of the seeds whose allocators save their leases.
+const STORED: f64 = 0.5;
 
 /// For the messages of those refreshes, and for the start.
 const SLACK: NanosDuration = NanosDuration::from_secs(30);
@@ -228,6 +232,9 @@ pub struct Plan {
     /// The lists of allocators, or `None` for a run with one allocator and no
     /// ring.
     pub ring: Option<RingPlan>,
+    /// The storage of the leases, or `None` for a run whose allocators keep them in
+    /// memory only.
+    pub storage: Option<StoragePlan>,
     /// The tree of allocators, if there is one. Then allocator 0 is its root, or with a
     /// ring every allocator that is not a node.
     pub tree: Option<TreePlan>,
@@ -384,8 +391,17 @@ impl Plan {
             script: Vec::new(),
             faults: level.window(),
             ring: None,
+            storage: None,
             tree,
         };
+        if plan.tree.is_none() && random.random_bool(STORED) {
+            let leases = plan.resources.values().map(|it| it.lease_length.0);
+            let lease = leases.max().unwrap_or(0);
+            // It fails with the processes.
+            let is_safe = !level.has(Level::Restarts);
+            let faults = if is_safe { Duration::ZERO } else { plan.faults };
+            plan.storage = Some(StoragePlan::draw(faults, lease, random));
+        }
         if shape != Shape::Steady {
             plan.script = script::draw(&mut plan, random);
         }
@@ -483,6 +499,7 @@ pub struct Driver {
     level: Level,
     judges: &'static [Judge],
     findings: Findings,
+    is_broken: bool,
 }
 
 impl Driver {
@@ -497,7 +514,16 @@ impl Driver {
             level,
             judges,
             findings,
+            is_broken: false,
         }
+    }
+
+    /// Every seed has a storage, with a bug that a judge must catch
+    /// ([`StoragePlan::loses_a_lease`]).
+    #[must_use]
+    pub fn with_broken_storage(mut self) -> Self {
+        self.is_broken = true;
+        self
     }
 }
 
@@ -510,13 +536,17 @@ impl Workload for Driver {
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
         let allocators = ctx.topology().ips_in_group(allocator::GROUP).len();
-        let plan = Plan::draw(
+        let mut plan = Plan::draw(
             self.shape,
             self.level,
             allocators as AllocatorId,
             clients as ClientId,
             ctx.random(),
         );
+        if self.is_broken {
+            let storage = plan.storage.get_or_insert_with(StoragePlan::sound);
+            storage.loses_a_lease = true;
+        }
         let kind = RESOURCES[plan.resources.len() - 1];
         let all = plan.resources.keys().copied().collect();
         let group = plan.group();
@@ -606,6 +636,14 @@ fn log(events: &[Event]) -> String {
         | What::ListSeen { .. }
         | What::ResourceGained { .. }
         | What::ResourceGivenUp { .. }
+        | What::ResourceLoaded { .. }
+        | What::ResourceLost { .. }
+        | What::LoadFailed { .. }
+        | What::LoadRefused { .. }
+        | What::SaveEnded {
+            outcome: SaveOutcome::Failed { .. },
+            ..
+        }
         | What::ClientBooted { .. }
         | What::ClientStopped { .. }
         | What::FaultsEnded
@@ -617,6 +655,9 @@ fn log(events: &[Event]) -> String {
                 What::AllocatorBooted { allocator } | What::AllocatorStopped { allocator } => {
                     format!(" {allocator}")
                 }
+                What::LoadFailed { allocator }
+                | What::LoadRefused { allocator, .. }
+                | What::SaveEnded { allocator, .. } => format!(" by {allocator}"),
                 What::ListPublished { version } => format!(" {version}"),
                 What::ListSeen { member, version } => format!(" {version} by {member:?}"),
                 What::ResourceGained {
@@ -624,6 +665,15 @@ fn log(events: &[Event]) -> String {
                     resource,
                 }
                 | What::ResourceGivenUp {
+                    allocator,
+                    resource,
+                }
+                | What::ResourceLoaded {
+                    allocator,
+                    resource,
+                    ..
+                }
+                | What::ResourceLost {
                     allocator,
                     resource,
                 } => format!(" {resource} by {allocator}"),

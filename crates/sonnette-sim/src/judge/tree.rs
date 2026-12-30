@@ -24,7 +24,7 @@ pub(super) fn above(events: &[Event], plan: &Plan) -> Result<(), String> {
         return Ok(());
     };
     let mut resources = Resources::default();
-    let mut grants = Grants::default();
+    let mut grants = Grants::new(plan);
     let mut above = Above {
         tree,
         clocks: BTreeMap::new(),

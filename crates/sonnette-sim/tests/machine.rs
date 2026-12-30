@@ -151,6 +151,7 @@ impl History {
             script: Vec::new(),
             faults: Duration::ZERO,
             ring: None,
+            storage: None,
             tree: None,
         };
         let judge = judge::ALL.iter().find(|judge| judge.name == name);

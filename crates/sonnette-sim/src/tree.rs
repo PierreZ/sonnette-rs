@@ -282,6 +282,7 @@ pub(crate) fn scenario(mishaps: bool, random: &impl RandomProvider) -> Plan {
         script,
         faults: std::time::Duration::ZERO,
         ring: None,
+        storage: None,
         tree: Some(tree),
     }
 }

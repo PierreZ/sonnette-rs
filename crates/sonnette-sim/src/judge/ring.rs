@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::fair::{FLOOR, LATE, RETRY};
+use super::stored::Stored;
 use super::{FAST, ONE, SECOND, SLOW, red, slowest};
 use crate::event::{AllocatorId, ClientId, Event, Key, Member, ResourceId, What};
 use crate::ring::RingPlan;
@@ -143,6 +144,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
     let mut granted: BTreeMap<(Key, u64), AllocatorId> = BTreeMap::new();
     // Who granted each lease, and the latest time at which it is in use.
     let mut held: BTreeMap<Key, (AllocatorId, u64)> = BTreeMap::new();
+    let mut replaced = Replaced::default();
     for event in events {
         if let What::ListSeen { member, version } = event.what {
             let is_first = !lists.seen.contains_key(&member);
@@ -152,6 +154,7 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
             }
         }
         lists.follow(event);
+        replaced.follow(event)?;
         match event.what {
             What::ClientBooted { client } | What::ClientStopped { client } => {
                 held.retain(|key, _| key.client != client);
@@ -215,6 +218,73 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
+/// With stored leases: a load takes over, and only with a list that is not older than
+/// that of the last load (`docs/design/ring.md`, "With stored leases").
+#[derive(Default)]
+struct Replaced {
+    stored: Stored,
+    /// The version of the list of each owner.
+    versions: BTreeMap<ResourceId, u64>,
+    /// What each allocator decided after another one had loaded the resource, and
+    /// has not answered.
+    late: BTreeSet<(AllocatorId, ClientId, u64, ResourceId)>,
+}
+
+impl Replaced {
+    fn follow(&mut self, event: &Event) -> Result<(), String> {
+        self.stored.follow(event);
+        match event.what {
+            What::ResourceLoaded {
+                allocator,
+                resource,
+                version,
+                ..
+            } if self.stored.holds(allocator, resource) => {
+                let before = self.versions.insert(resource, version).unwrap_or(0);
+                if version < before {
+                    let why = format!("a load with an older list than that of version {before}");
+                    return red(event, why);
+                }
+            }
+            What::Granted {
+                allocator,
+                key,
+                seq,
+                ..
+            } if self.stored.is_replaced(allocator, key.resource) => {
+                self.late.insert((allocator, key.client, seq, key.resource));
+            }
+            What::ResponseSent {
+                allocator,
+                client,
+                seq,
+            } => {
+                let first = (allocator, client, seq, 0);
+                let last = (allocator, client, seq, ResourceId::MAX);
+                if let Some((.., resource)) = self.late.range(first..=last).next() {
+                    let why = format!("an answer for {resource}, which another one has loaded");
+                    return red(event, why);
+                }
+            }
+            What::ResponseWithheld {
+                allocator,
+                client,
+                seq,
+            } => {
+                self.late
+                    .retain(|it| (it.0, it.1, it.2) != (allocator, client, seq));
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => self.late.retain(|it| (it.0, it.3) != (allocator, resource)),
+            What::AllocatorStopped { allocator } => self.late.retain(|it| it.0 != allocator),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// How long a list may take to all who need it, on the clock of the world, so
 /// that moving a resource with this lease length and refresh interval does no
 /// harm (`docs/design/ring.md`, "The safe case"). `is_late` is for a new owner
@@ -222,7 +292,25 @@ pub(super) fn owner(events: &[Event], plan: &Plan) -> Result<(), String> {
 ///
 /// With `nodes` of a tree between a client and the roots, it is the time after which
 /// that one can lose its lease (the same file, "With a tree").
-pub(crate) fn safe_spread(lease: u64, refresh: u64, is_late: bool, nodes: u32) -> u64 {
+///
+/// With stored leases the new owner has the resource when it has loaded it. Until
+/// then it answers with no grant, also if it started late.
+pub(crate) fn safe_spread(
+    lease: u64,
+    refresh: u64,
+    is_late: bool,
+    is_stored: bool,
+    nodes: u32,
+) -> u64 {
+    let one = spread(lease, refresh, is_late, nodes);
+    if is_late && is_stored {
+        one.min(spread(lease, refresh, false, nodes))
+    } else {
+        one
+    }
+}
+
+fn spread(lease: u64, refresh: u64, is_late: bool, nodes: u32) -> u64 {
     // What a client uses of a lease, less the age of the last one.
     let usable = u128::from(lease) * SLOW / FAST;
     let usable = u64::try_from(usable).expect("shorter than the lease");
@@ -313,7 +401,10 @@ pub(super) fn safe(events: &[Event], plan: &Plan) -> Result<(), String> {
             (2, one.lost[2], "was lost by a client below two nodes"),
         ];
         for (nodes, place, why) in why {
-            let Some(place) = place.filter(|_| one.is_safe_below(nodes)) else {
+            // The storage has one owner at a time, whatever the lists say.
+            let is_promised =
+                one.is_safe_below(nodes) || (plan.storage.is_some() && why == "is out twice");
+            let Some(place) = place.filter(|_| is_promised) else {
                 continue;
             };
             let (resource, spread) = (one.resource, one.spread);
@@ -407,7 +498,16 @@ fn one_move(
                 allocator,
                 resource,
             };
-            it == resource && (place == 0 || events[place - 1].what != gained)
+            let is_first = place > 0
+                && match events[place - 1].what {
+                    What::ResourceLoaded {
+                        allocator: by,
+                        resource: of,
+                        ..
+                    } => (by, of) == (allocator, resource),
+                    before => before == gained,
+                };
+            it == resource && !is_first
         }
         _ => false,
     };
@@ -421,12 +521,10 @@ fn one_move(
     events[..first]
         .iter()
         .for_each(|event| _ = lists.follow(event));
-    let clients = plan.ring_clients();
-    let mut waiting: BTreeSet<_> = clients.into_iter().map(Member::Client).collect();
+    let mut clients = plan.ring_clients().into_iter().map(Member::Client);
     let is_ready = |member| lists.seen.get(&member) == Some(&(version - 1));
     let is_new_ready = is_late || is_ready(Member::Allocator(new));
-    if !waiting.iter().all(|it| is_ready(*it)) || !is_ready(Member::Allocator(old)) || !is_new_ready
-    {
+    if !clients.all(is_ready) || !is_ready(Member::Allocator(old)) || !is_new_ready {
         return None;
     }
     // Messages can be lost, and processes frozen.
@@ -440,25 +538,14 @@ fn one_move(
     let end = (first..events.len()).find(|place| disturbs(*place));
     let end = end.unwrap_or(events.len());
 
-    // Everybody but the old owner needs it: without a client that asks, what it
-    // thinks does not matter.
-    waiting.insert(Member::Allocator(new));
-    let mut spread = None;
-    for event in &events[first..end] {
-        if let What::ListSeen { member, .. } = event.what {
-            waiting.remove(&member);
-            if waiting.is_empty() {
-                spread = Some(event.at - start);
-                break;
-            }
-        }
-    }
+    let is_stored = plan.storage.is_some();
+    let spread = spread_of(&events[first..end], plan, resource, new);
     let (lease, refresh) = (planned.lease_length.0, planned.refresh_interval.0);
     let (twice, lost) = harm(&events[..end], plan, first, resource);
     let allowed = |nodes: u32| {
         // For the messages of each level.
         let margin = 2 * LATE * u64::from(nodes + 1);
-        safe_spread(lease, refresh, is_late, nodes).saturating_sub(margin)
+        safe_spread(lease, refresh, is_late, is_stored, nodes).saturating_sub(margin)
     };
     Some(Moved {
         resource,
@@ -469,6 +556,39 @@ fn one_move(
         twice,
         lost,
     })
+}
+
+/// How long a list took from the first of `events` to the last process that needed
+/// it, or `None` if they end before.
+///
+/// Everybody but the old owner needs it: without a client that asks, what it thinks
+/// does not matter.
+fn spread_of(events: &[Event], plan: &Plan, resource: ResourceId, new: AllocatorId) -> Option<u64> {
+    let clients = plan.ring_clients().into_iter();
+    let mut waiting: BTreeSet<_> = clients.map(Member::Client).collect();
+    waiting.insert(Member::Allocator(new));
+    for event in events {
+        let ready = match event.what {
+            // With a storage it owns the resource only once it has loaded it.
+            What::ListSeen { member, .. }
+                if plan.storage.is_some() && member == Member::Allocator(new) =>
+            {
+                continue;
+            }
+            What::ListSeen { member, .. } => member,
+            What::ResourceLoaded {
+                allocator,
+                resource: of,
+                ..
+            } if of == resource => Member::Allocator(allocator),
+            _ => continue,
+        };
+        waiting.remove(&ready);
+        if waiting.is_empty() {
+            return Some(event.at - events[0].at);
+        }
+    }
+    None
 }
 
 /// Where the capacity was out twice, and where a client lost its lease, from
@@ -536,6 +656,9 @@ struct Out<'a> {
     /// not decide: a client that did not hear that it was lowered gets the old
     /// capacity back, and its shrink window goes on.
     decided: BTreeMap<Key, u64>,
+    /// The leases of a load that is not over.
+    loading: BTreeMap<Key, u64>,
+    stored: Stored,
 }
 
 impl<'a> Out<'a> {
@@ -546,11 +669,28 @@ impl<'a> Out<'a> {
             capacity: None,
             held: BTreeMap::new(),
             decided: BTreeMap::new(),
+            loading: BTreeMap::new(),
+            stored: Stored::default(),
         }
     }
 
     fn follow(&mut self, event: &Event) {
+        self.stored.follow(event);
         match event.what {
+            // What the earlier owner decided and did not save is forgotten.
+            What::ResourceLoaded {
+                allocator,
+                resource,
+                ..
+            } if resource == self.resource => {
+                let loaded = std::mem::take(&mut self.loading);
+                if self.stored.holds(allocator, resource) {
+                    self.decided = loaded;
+                }
+            }
+            What::LeaseLoaded { key, capacity, .. } if key.resource == self.resource => {
+                self.loading.insert(key, capacity);
+            }
             What::ResourceConfigured {
                 allocator,
                 resource,
@@ -566,7 +706,10 @@ impl<'a> Out<'a> {
                 capacity,
                 learning,
                 ..
-            } if key.resource == self.resource && !self.plan.is_node(allocator) => {
+            } if key.resource == self.resource
+                && !self.plan.is_node(allocator)
+                && !self.stored.is_replaced(allocator, self.resource) =>
+            {
                 let before = self.decided.get(&key).copied();
                 let decided = match before {
                     Some(before) if learning => before.min(capacity),

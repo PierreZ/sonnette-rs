@@ -168,6 +168,7 @@ impl History {
             script: Vec::new(),
             faults: Duration::ZERO,
             ring: None,
+            storage: None,
             tree: None,
         }
     }

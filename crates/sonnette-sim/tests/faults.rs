@@ -31,11 +31,18 @@ fn clocks_drift() {
 
 #[test]
 fn everything_goes_wrong() {
-    let report = campaign(Shape::Mixed, Level::Top, 30, JUDGES);
-    println!("{report}");
-    assert!(report.is_green(), "{report}");
-    let unreached = report.unreached(&must_reach(Level::Top));
-    assert!(unreached.is_empty(), "no seed did: {unreached:?}\n{report}");
+    let mut unreached = must_reach(Level::Top);
+    // The rarest moves happen on one seed of five, so 30 seeds can miss one.
+    for _ in 0..3 {
+        let report = campaign(Shape::Mixed, Level::Top, 30, JUDGES);
+        println!("{report}");
+        assert!(report.is_green(), "{report}");
+        unreached = report.unreached(&unreached);
+        if unreached.is_empty() {
+            return;
+        }
+    }
+    panic!("no seed did: {unreached:?}");
 }
 
 #[test]
