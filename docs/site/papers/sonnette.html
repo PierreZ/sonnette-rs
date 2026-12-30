@@ -24,7 +24,7 @@
 <tr><td>Server unreachable</td><td>Not described</td><td>Pessimistic, optimistic, safe</td><td><b>All three</b>, safe capacity by default</td></tr>
 <tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b></td></tr>
 <tr><td>Fair between</td><td>Routers of one table</td><td>Clients</td><td><b>Tenants</b>, then the machines of each</td></tr>
-<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>One allocator</b> in v0.1</td></tr>
+<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>One allocator</b> today. Both are planned for v0.1</td></tr>
 </tbody></table></div>
 <p class="note">Dynamo's feedback loop is not in the table: it answers another question, how much one node can take. It can be added later as a local guard.</p>
 <p class="src">Source: docs/design/sources.md, deviations.md</p>
@@ -79,9 +79,13 @@ let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1);</pre>
 <section id="later">
 <h2>What comes later</h2>
 <h3>Planned for v0.1, not built yet</h3>
-<p>Fairness across several resources at once, such as writes and bytes: Dominant Resource Fairness.</p>
+<ul>
+<li>Fairness across several resources at once, such as writes and bytes: Dominant Resource Fairness.</li>
+<li>A hash ring of allocators, as in <a href="dynamodb.html#why">DynamoDB</a>, to spread many resources over several servers.</li>
+<li>A tree of allocators, as in <a href="doorman.html#tree">Doorman</a>, for one resource with more clients than one server can handle.</li>
+</ul>
 <h3>Not in v0.1</h3>
-<p>Trees of allocators. Guards based on latency, as in Dynamo or Bouncer.</p>
+<p>Guards based on latency, as in Dynamo or Bouncer.</p>
 
 </section>
 </main>
