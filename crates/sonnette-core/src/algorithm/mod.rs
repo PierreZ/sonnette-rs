@@ -1,8 +1,10 @@
 //! How the capacity of one resource is split.
 
 mod fair_share;
+mod proportional_share;
 
 pub use fair_share::FairShare;
+pub use proportional_share::ProportionalShare;
 
 use crate::Quantity;
 use core::fmt::Debug;
