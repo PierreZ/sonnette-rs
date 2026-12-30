@@ -16,6 +16,7 @@
 <main>
 <h1>sonnette</h1>
 <p>A Rust library for quotas, when the work of each tenant is spread over many machines.</p>
+<p>sonnette is an open-source implementation, in Rust, of two designs: <a href="papers/doorman.html">Doorman</a>, the rate limiter that Google published with its Go code, and the <a href="papers/dynamodb.html">global admission control of DynamoDB</a>, which Amazon described in a paper.</p>
 <p>A central <b>allocator</b> splits a fixed capacity, for example 100 writes per second, between tenants. It hands out <b>leases</b>: a rate that one machine may use for a limited time. Each machine runs a <b>client</b> that enforces its lease locally, so admitting work costs no network call.</p>
 <ul>
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
@@ -75,7 +76,7 @@ assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre>
 <li>It answers with a rate, how long it is valid, and when to ask again.</li>
 <li>The client admits work up to that rate, and asks again well before the lease ends.</li>
 </ol>
-<p>This is the design of Google's <a href="papers/doorman.html">Doorman</a> and of the global admission control of <a href="papers/dynamodb.html">DynamoDB</a>.</p>
+<p>The <a href="papers/index.html">pages on the papers</a> explain where each step comes from.</p>
 
 <h2>Traits</h2>
 <p>You can replace each of these parts with your own type.</p>
