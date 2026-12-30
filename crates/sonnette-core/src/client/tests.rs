@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Duration, Expired, Grant, Nanos, NanosDuration, Optimistic, Pessimistic};
 
+mod machine;
 mod properties;
 
 type Tested<F = Pessimistic> = Client<u8, char, char, u64, Nanos, F>;
@@ -63,7 +64,7 @@ impl<F: FallbackPolicy<u64>> Tested<F> {
     /// Takes one unit at a time until refused.
     fn drain(&mut self, now: Nanos) -> u64 {
         let mut admitted = 0;
-        while self.try_acquire(now, &'t', &'r', 1) {
+        while self.try_acquire(now, &'t', &'r', 1).is_ok() {
             admitted += 1;
         }
         admitted
@@ -217,8 +218,8 @@ fn a_fallback_can_lift_the_limit() {
         }
     }
     let mut client = granted(Off);
-    assert!(!client.try_acquire(at(102), &'t', &'r', 1_000));
-    assert!(client.try_acquire(at(160), &'t', &'r', 1_000));
+    assert!(client.try_acquire(at(102), &'t', &'r', 1_000).is_err());
+    assert!(client.try_acquire(at(160), &'t', &'r', 1_000).is_ok());
     assert_eq!(client.limit(at(160), &'t', &'r'), Some(Limit::Unlimited));
 }
 
@@ -317,7 +318,7 @@ fn remove_returns_the_release_and_stops_listing() {
     assert_eq!(client.remove(at(102), &'t', &'r'), Some(release));
     assert_eq!(client.remove(at(102), &'t', &'r'), None);
     assert_eq!(client.limit(at(102), &'t', &'r'), None);
-    assert!(!client.try_acquire(at(102), &'t', &'r', 0));
+    assert!(client.try_acquire(at(102), &'t', &'r', 0).is_err());
     let request = client.poll(at(102)).unwrap();
     assert_eq!(request.resources.len(), 1);
     assert_eq!(request.resources[0].tenant, 'u');
@@ -410,7 +411,7 @@ fn a_time_that_goes_back_is_the_latest_one_seen() {
     let mut client = granted(Pessimistic);
     assert_eq!(client.rate(at(160)), 0);
     assert_eq!(client.rate(at(102)), 0);
-    assert!(!client.try_acquire(at(102), &'t', &'r', 1));
+    assert!(client.try_acquire(at(102), &'t', &'r', 1).is_err());
     assert_eq!(client.lease(at(102), &'t', &'r'), None);
     assert_eq!(client.next_poll(at(102)), Some(at(160)));
     // The new request counts from 160 s.
@@ -447,14 +448,26 @@ fn with_two_resources() -> Tested {
 fn acquiring_several_resources_is_all_or_nothing() {
     let now = at(110);
     let mut client = with_two_resources();
-    assert!(!client.try_acquire_all(now, &'t', &[('r', 50), ('s', 11)]));
-    assert!(!client.try_acquire_all(now, &'t', &[('r', 50), ('x', 0)]));
-    assert!(!client.try_acquire_all(now, &'u', &[('r', 1)]));
+    assert!(
+        client
+            .try_acquire_all(now, &'t', &[('r', 50), ('s', 11)])
+            .is_err()
+    );
+    assert!(
+        client
+            .try_acquire_all(now, &'t', &[('r', 50), ('x', 0)])
+            .is_err()
+    );
+    assert!(client.try_acquire_all(now, &'u', &[('r', 1)]).is_err());
     // Nothing was taken so far.
-    assert!(client.try_acquire_all(now, &'t', &[('r', 50), ('s', 10)]));
-    assert!(!client.try_acquire(now, &'t', &'r', 1));
-    assert!(!client.try_acquire(now, &'t', &'s', 1));
-    assert!(client.try_acquire_all(now, &'t', &[]));
+    assert!(
+        client
+            .try_acquire_all(now, &'t', &[('r', 50), ('s', 10)])
+            .is_ok()
+    );
+    assert!(client.try_acquire(now, &'t', &'r', 1).is_err());
+    assert!(client.try_acquire(now, &'t', &'s', 1).is_err());
+    assert!(client.try_acquire_all(now, &'t', &[]).is_ok());
 }
 
 #[test]
@@ -462,18 +475,26 @@ fn the_amounts_of_a_resource_listed_twice_add_up() {
     let now = at(110);
     let mut client = with_two_resources();
     let twice = [('r', 25), ('s', 1), ('r', 26)];
-    assert!(!client.try_acquire_all(now, &'t', &twice));
-    assert!(!client.try_acquire_all(now, &'t', &[('r', u64::MAX), ('r', u64::MAX)]));
+    assert!(client.try_acquire_all(now, &'t', &twice).is_err());
+    assert!(
+        client
+            .try_acquire_all(now, &'t', &[('r', u64::MAX), ('r', u64::MAX)])
+            .is_err()
+    );
     let twice = [('r', 25), ('s', 1), ('r', 25)];
-    assert!(client.try_acquire_all(now, &'t', &twice));
-    assert!(!client.try_acquire(now, &'t', &'r', 1));
-    assert!(client.try_acquire(now, &'t', &'s', 9));
+    assert!(client.try_acquire_all(now, &'t', &twice).is_ok());
+    assert!(client.try_acquire(now, &'t', &'r', 1).is_err());
+    assert!(client.try_acquire(now, &'t', &'s', 9).is_ok());
 }
 
 #[test]
 fn acquiring_several_resources_stops_at_the_expiry() {
     let mut client = with_two_resources();
-    assert!(!client.try_acquire_all(at(155), &'t', &[('r', 1), ('s', 1)]));
+    assert!(
+        client
+            .try_acquire_all(at(155), &'t', &[('r', 1), ('s', 1)])
+            .is_err()
+    );
 }
 
 #[test]
@@ -492,7 +513,7 @@ fn the_next_time_is_that_of_the_limit_in_force() {
         client.next_available(at(102), &'t', &'r', 50),
         Some(at(102))
     );
-    assert!(client.try_acquire(at(102), &'t', &'r', 50));
+    assert!(client.try_acquire(at(102), &'t', &'r', 50).is_ok());
     // The lease ends 54.3 s after 100 s, and the fallback admits nothing.
     assert_eq!(client.next_available(at(155), &'t', &'r', 1), None);
 }
@@ -501,7 +522,7 @@ fn the_next_time_is_that_of_the_limit_in_force() {
 #[test]
 fn a_time_that_goes_back_is_available_as_it_is() {
     let mut client = granted(Pessimistic);
-    assert!(!client.try_acquire(at(103), &'t', &'r', 51));
+    assert!(client.try_acquire(at(103), &'t', &'r', 51).is_err());
     assert_eq!(
         client.next_available(at(102), &'t', &'r', 50),
         Some(at(102))
@@ -511,7 +532,7 @@ fn a_time_that_goes_back_is_available_as_it_is() {
         client.next_available_all(at(102), &'t', &needs),
         Some(at(102))
     );
-    assert!(client.try_acquire(at(102), &'t', &'r', 50));
+    assert!(client.try_acquire(at(102), &'t', &'r', 50).is_ok());
     assert_eq!(
         client.next_available(at(102), &'t', &'r', 50),
         Some(at(104))
@@ -524,11 +545,11 @@ fn a_lease_that_ends_first_changes_the_next_time() {
     // The fallback gives 100 per second, where the lease gives 50.
     let mut client = granted(Optimistic);
     let end = Nanos(at(100).0 + USABLE);
-    assert!(client.try_acquire(end, &'t', &'r', 50));
+    assert!(client.try_acquire(end, &'t', &'r', 50).is_ok());
     let said = client.next_available(end, &'t', &'r', 50);
     assert_eq!(said, Some(end.saturating_add(secs(1))));
     let earlier = end.saturating_add(NanosDuration::from_millis(501));
-    assert!(client.try_acquire(earlier, &'t', &'r', 50));
+    assert!(client.try_acquire(earlier, &'t', &'r', 50).is_ok());
 }
 
 #[test]
@@ -542,8 +563,12 @@ fn several_resources_are_available_with_the_last_one() {
     let twice = [('r', 2), ('s', 5), ('r', 3)];
     assert_eq!(client.next_available_all(now, &'t', &twice), slowest);
     let slowest = slowest.unwrap();
-    assert!(!client.try_acquire_all(Nanos(slowest.0 - 1), &'t', &needs));
-    assert!(client.try_acquire_all(slowest, &'t', &needs));
+    assert!(
+        client
+            .try_acquire_all(Nanos(slowest.0 - 1), &'t', &needs)
+            .is_err()
+    );
+    assert!(client.try_acquire_all(slowest, &'t', &needs).is_ok());
 
     for never in [
         [('r', 1), ('x', 1)],

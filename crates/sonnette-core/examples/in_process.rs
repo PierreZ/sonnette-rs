@@ -61,7 +61,7 @@ fn main() -> Result<(), ConfigError> {
 
         // Do as much work as the lease allows. This asks nobody.
         for ((_, tenant, client), admitted) in clients.iter_mut().zip(&mut admitted) {
-            while client.try_acquire(now, tenant, &RESOURCE, 1) {
+            while client.try_acquire(now, tenant, &RESOURCE, 1).is_ok() {
                 *admitted += 1;
             }
         }

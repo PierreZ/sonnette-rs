@@ -333,8 +333,11 @@ impl Member {
             let used = needs.iter().filter(|(_, units)| *units > 0).count();
             let is_admitted = match needs[..] {
                 _ if used == 0 => continue,
-                [(resource, units)] => self.client.try_acquire(now, &tenant, &resource, units),
-                _ => self.client.try_acquire_all(now, &tenant, &needs),
+                [(resource, units)] => self
+                    .client
+                    .try_acquire(now, &tenant, &resource, units)
+                    .is_ok(),
+                _ => self.client.try_acquire_all(now, &tenant, &needs).is_ok(),
             };
             if !is_admitted {
                 continue;

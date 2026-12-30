@@ -80,7 +80,7 @@ fn run<F: FallbackPolicy<u64> + Copy>(
 
         // Do as much work as the limit allows. This asks nobody.
         for (tenant, client) in &mut clients {
-            while client.try_acquire(now, tenant, &RESOURCE, 1) {}
+            while client.try_acquire(now, tenant, &RESOURCE, 1).is_ok() {}
         }
 
         let limits = clients

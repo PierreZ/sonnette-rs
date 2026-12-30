@@ -219,7 +219,7 @@ fn work(clock: Clock, client: &Mutex<Machine>, tenant: &'static str, end: Nanos)
         let next = {
             let mut client = lock(client);
             let now = clock.now();
-            if client.try_acquire(now, &tenant, &RESOURCE, 1) {
+            if client.try_acquire(now, &tenant, &RESOURCE, 1).is_ok() {
                 None
             } else {
                 // Never under this limit: look again after the next refresh.

@@ -450,14 +450,21 @@ impl Client {
     pub fn on_response(&mut self, now: I, response: &Response);
     pub fn on_send_failed(&mut self, now: I, seq: u64);
 
-    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> bool;
+    /// Never `Refusal::MachineBusy`, as `try_acquire_all`.
+    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Result<(), Refusal>;
     /// All or nothing over several resources.
-    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool;
+    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
+    /// The quotas and the machine together: from all of them or from none.
+    pub fn try_acquire_on(&mut self, now: I, machine: &mut Machine<T, Q, I, W>, cost: Q,
+                          tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
     /// The earliest time at which `try_acquire` admits `n` under the limit in
     /// force: `now` exactly when it would now, `None` when it never does.
     pub fn next_available(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Option<I>;
     /// The same for `try_acquire_all`.
     pub fn next_available_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Option<I>;
+    /// The same for `try_acquire_on`.
+    pub fn next_available_on(&mut self, now: I, machine: &Machine<T, Q, I, W>, cost: Q,
+                             tenant: &T, needs: &[(R, Q)]) -> Option<I>;
     /// The limit in force: that of the lease, or of the fallback.
     pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Option<Limit<Q>>;
     /// The lease alone, if there is one that has not expired.
@@ -465,6 +472,9 @@ impl Client {
 }
 
 pub struct Lease<Q, I> { pub capacity: Q, pub expiry: I, pub refresh_interval: D }
+
+/// Why work was refused, in the order of the checks. It implements `Error`.
+pub enum Refusal { NotInUse, TooLarge, TenantOverQuota, MachineBusy }
 
 impl Default for ClientConfig { … } // SafeCapacity, DoormanRefresh, TokenBucket
 impl ClientConfig {
@@ -482,12 +492,17 @@ gets a clone of it. So a limiter needs `Clone`, and the type of a client can
 be written down, which a closure would prevent. The drift is in parts per
 million because there is no `f64` (D5). For something that the
 client does not use, `limit` and `lease` answer `None` and `try_acquire`
-refuses. `next_poll` and `lease` take `&self` and do not record
+refuses with `NotInUse`. `next_poll` and `lease` take `&self` and do not record
 the time that they are given.
 
 `next_available` is for a program that waits, or that answers "retry after"
 (Doorman's `Wait`, ratelimiter.go:214-228). It reserves nothing, and it does
 not look past the end of the lease (OQ-S28).
+
+`Refusal` can be matched without a wildcard: a program must react to each reason
+in its own way. [machine-limit.md](machine-limit.md), "The answer to an acquire",
+has the order. The client does not hold the `Machine`, because several clients
+can work on one machine; the program passes it to each call.
 
 `with_first_seq` is for a client that restarts under the same identifier
 (OQ-S26).
@@ -501,8 +516,8 @@ response.
 
 ## The machine
 
-`Refusal` and the methods of `Client` below are planned: #88.
-[machine-limit.md](machine-limit.md) has the rules.
+[machine-limit.md](machine-limit.md) has the rules. `Client::try_acquire_on` asks
+the quotas and the machine together.
 
 ```rust
 /// Whole percent. Can be above 100.
@@ -514,7 +529,7 @@ impl Machine {
     pub fn new(now: I, config: MachineConfig, weights: W) -> Self;
     /// Ends the period that started at the last call.
     pub fn set_usage(&mut self, now: I, usage: Percent);
-    /// For work without a quota. `Client` uses the same check.
+    /// For work without a quota. `Client::try_acquire_on` uses the same check.
     pub fn try_acquire(&mut self, now: I, tenant: &T, cost: Q) -> bool;
     pub fn next_available(&self, now: I, tenant: &T, cost: Q) -> Option<I>;
     pub fn should_rebalance(&self) -> bool;
@@ -534,19 +549,6 @@ pub struct MachineReport<T, D> {
     pub period: Option<D>, pub tenants: Vec<TenantLoad<T>>, // the heaviest first
 }
 pub struct TenantLoad<T> { pub tenant: T, pub admitted: u128, pub refused: u128 } // units
-
-pub enum Refusal { NotInUse, TooLarge, TenantOverQuota, MachineBusy }
-
-impl Client {
-    // The return type changes. Without a machine, never `MachineBusy`.
-    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Result<(), Refusal>;
-    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
-    /// The quotas and the machine together: from all of them or from none.
-    pub fn try_acquire_on(&mut self, now: I, machine: &mut Machine<T, Q, I, W>, cost: Q,
-                          tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
-    pub fn next_available_on(&mut self, now: I, machine: &Machine<T, Q, I, W>, cost: Q,
-                             tenant: &T, needs: &[(R, Q)]) -> Option<I>;
-}
 ```
 
 There is no trait for the rule that turns a usage into a budget: there is one
