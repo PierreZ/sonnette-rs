@@ -1,8 +1,9 @@
 # A tree of allocators
 
 Built: an allocator whose capacity is a lease, and claims that stand for several
-clients (#77); the node that asks its parent (#78), `Node` in [api.md](api.md).
-Planned for v0.1: an example (#79), the simulation (#80). This file is the design.
+clients (#77); the node that asks its parent (#78), `Node` in [api.md](api.md);
+an example (#79), `crates/sonnette/examples/tree.rs`.
+Planned for v0.1: the simulation (#80). This file is the design.
 
 A tree spreads **one resource** over many allocators. It is for a resource
 whose clients are too many for one allocator, or live in several regions. When
@@ -221,7 +222,8 @@ m0 = L        mk = mk−1 × (1 − ρ)/(1 + ρ) − Rk        for k = 1 to d
 
 `md` must be above zero, and it is the time that a lost message or a restart may
 take before clients fall back. The library cannot check it, because a node does
-not see the levels above. The documentation of #79 has the rule.
+not see the levels above. The documentation of the `sonnette` crate has the
+rule, under "One resource, many allocators".
 
 ### Near the end of a lease
 
