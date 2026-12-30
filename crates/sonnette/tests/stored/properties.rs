@@ -162,7 +162,12 @@ impl World {
                 old.give_up(&resource);
             }
         }
-        self.allocators[next].set_list_version(self.version);
+        let next_one = &mut self.allocators[next];
+        next_one.set_list_version(self.version);
+        for resource in RESOURCES {
+            // It may have given them up earlier.
+            next_one.set_resource(at(self.now), resource, config(CAPACITY));
+        }
         next
     }
 

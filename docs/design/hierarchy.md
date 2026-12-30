@@ -1,7 +1,7 @@
 # Several allocators
 
-Planned for v0.1: the ring in issues #71 to #75, of which the choice of the owner
-is built (#72); the tree in #76 to #80; both together in #81.
+The ring is built (#72, #73), but for its example (#74) and its simulation (#75).
+Planned for v0.1: the tree in #76 to #80, and both together in #81.
 This file compares them. The designs are in [ring.md](ring.md) and
 [tree.md](tree.md).
 

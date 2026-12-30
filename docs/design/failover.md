@@ -129,7 +129,7 @@ resource, and lists that differ can break it for a while: [ring.md](ring.md),
 owner gives the resource up and says nothing about its leases, and the new one takes
 it over with no saved lease. Learning mode then counts from the call, and lasts as
 long as configured but **at least one lease length**, also when the configuration has
-a shorter one or none. The ring itself is planned: #72, #73.
+a shorter one or none.
 
 ## Stored leases
 
@@ -303,7 +303,8 @@ The storage says it, for each resource or group (OQ-S65, decided by Pierre):
 
 An allocator that gets its capacity from a parent listens for one refresh
 interval before it asks its parent, and gives no grant until it has a lease of its
-own: [tree.md](tree.md), "Restarts". Planned, not built yet.
+own: [tree.md](tree.md), "Restarts". The second half is built (#77), the listening is
+planned (#78).
 
 ## Clients that restart
 

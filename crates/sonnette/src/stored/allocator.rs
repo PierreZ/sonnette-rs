@@ -219,6 +219,10 @@ where
     /// Sets the version of the list of allocators, for a program that has several of
     /// them ([`Load::version`]). It is zero at the start, and a lower one is ignored.
     ///
+    /// With a new list, call this first. Then [`give_up`](Self::give_up) what the list
+    /// takes away, add what it gives with [`set_resource`](Self::set_resource), and do
+    /// the [`loads`](Self::loads). [`Ring::moves`](crate::Ring::moves) tells both.
+    ///
     /// A resource that this allocator has lost or given up can be loaded again only
     /// with a higher version.
     ///
@@ -229,7 +233,7 @@ where
     }
 
     /// Adds a resource, or replaces its configuration. A new one is not served before
-    /// its load.
+    /// its load. With several allocators, add only what this one owns.
     ///
     /// Its learning mode lasts as long as a lease at least, whatever the
     /// configuration says. See [`core::Allocator::take_over`](Allocator::take_over).
@@ -276,18 +280,27 @@ where
     }
 
     /// Stops serving a resource that another allocator serves from now on, with all
-    /// its group. The saved leases stay.
+    /// its group, and returns their configurations. The saved leases stay.
     ///
-    /// Call it when a new list says so. It is not needed for safety: the other one
-    /// takes the resource over with its load. The configuration is kept, for a list
-    /// with a higher version that gives the resource back.
+    /// Call it when a new list says so, also for a resource that is not loaded: it
+    /// must not be among the next [`loads`](Self::loads), because a load would take it
+    /// from its owner. For the allocator in memory it is not needed for safety: the
+    /// other one takes the resource over with its load.
     ///
-    /// Source: `docs/design/ring.md`, "The old owner".
-    pub fn give_up(&mut self, resource: &R) {
+    /// If a list with a higher version gives the resource back, add it with
+    /// [`set_resource`](Self::set_resource), and load it. The group stays.
+    ///
+    /// Source: `docs/design/ring.md`, "The old owner" and "With stored leases".
+    pub fn give_up(&mut self, resource: &R) -> Vec<(R, ResourceConfig<Q, I::Duration>)> {
+        let mut given_up = Vec::new();
         for member in self.allocator.group(resource) {
             self.stop(&member);
-            self.lost.insert(member, self.version);
+            self.lost.insert(member.clone(), self.version);
+            if let Some(config) = self.waiting.remove(&member) {
+                given_up.push((member, config));
+            }
         }
+        given_up
     }
 
     /// Decides these resources together. See

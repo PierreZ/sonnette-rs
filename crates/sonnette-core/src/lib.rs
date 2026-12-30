@@ -32,7 +32,7 @@ mod weights;
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
 pub use allocator::{Allocator, ParentLease, ResourceStatus};
 pub use books::StoredLease;
-pub use client::{Client, ClientConfig, Lease};
+pub use client::{Client, ClientConfig, Lease, RingClient};
 pub use config::{ConfigError, ResourceConfig};
 pub use fallback::{Expired, FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
 pub use group_algorithm::{Drf, GroupAlgorithm, GroupClaim};

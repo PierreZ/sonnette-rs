@@ -272,7 +272,8 @@ the default: `TokenBucket::default()` holds one second of tokens and
 
 ```rust
 pub struct Request<C, T, R, Q> { pub client: C, pub seq: u64, pub resources: Vec<ResourceRequest<T, R, Q>> }
-pub struct ResourceRequest<T, R, Q> { pub tenant: T, pub resource: R, pub wants: Q, pub has: Option<Q> }
+pub struct ResourceRequest<T, R, Q> { pub tenant: T, pub resource: R, pub wants: Q, pub has: Option<Q>,
+                                      pub clients: NonZeroU64 } // 1 for a client
 pub struct Response<T, R, Q, D> { pub seq: u64, pub grants: Vec<Grant<T, R, Q, D>> }
 pub struct Grant<T, R, Q, D> { pub tenant: T, pub resource: R, pub capacity: Q, pub lease_length: D,
                                pub refresh_interval: D, pub safe_capacity: Option<Q> }
@@ -348,7 +349,7 @@ impl ResourceConfig<Q, D> {
     pub fn new(capacity: Q, algorithm: Box<dyn Algorithm<Q>>, lease_length: D, refresh_interval: D)
         -> Result<Self, ConfigError>;
     pub fn with_learning_mode_duration(self, duration: D) -> Self; // default: the lease length
-    pub fn with_safe_capacity(self, capacity: Q) -> Self; // default: capacity / number of leases
+    pub fn with_safe_capacity(self, capacity: Q) -> Self; // default: capacity / number of clients
     // And one getter per field.
 }
 pub enum ConfigError { ZeroRefreshInterval, ZeroLeaseLength, LeaseShorterThanRefresh }
@@ -382,7 +383,8 @@ impl StoredAllocator {
     pub fn set_list_version(&mut self, version: u64);
     // As `Allocator`: set_resource, remove_resource, set_group, remove_group,
     // set_weights, on_release. A resource is not served before its load.
-    pub fn give_up(&mut self, resource: &R);
+    /// With all its group. Returns the configurations, and forgets them.
+    pub fn give_up(&mut self, resource: &R) -> Vec<(R, ResourceConfig<Q, D>)>;
 
     pub async fn load(&mut self, clock: impl Fn() -> I, resource: &R) -> Result<bool, S::Error>;
     /// The same in three steps, to answer for other resources during the load.
@@ -407,19 +409,44 @@ pub struct Load<R> { pub resources: Vec<R>, pub version: u64 }
 The time of a load is read after it, because the leases count from then. A load does
 not borrow the allocator between its two halves, so no response waits for one.
 
-## A node of a tree (planned: #77, #78)
+## An allocator below another one
 
-[tree.md](tree.md) has the behaviour. The shape, to be settled by the code:
+[tree.md](tree.md) has the behaviour. The capacity of a resource is then not in its
+configuration: it is one lease per tenant, from the allocator above.
 
 ```rust
-// In the messages and in the stored lease: how many clients an entry speaks for.
-// 1 for a client.
-pub struct ResourceRequest<T, R, Q> { …, pub clients: NonZeroU64 }
+impl ResourceConfig<Q, D> {
+    /// Its own capacity and safe capacity are not used.
+    pub fn with_capacity_from_parent(self) -> Self;
+    pub fn capacity_is_from_parent(&self) -> bool;
+}
 
+/// `expiry` is on the clock of this allocator, counted as a client does (D3).
+pub struct ParentLease<Q, I> { pub capacity: Q, pub expiry: I, pub safe_capacity: Option<Q> }
+
+impl Allocator { // and `StoredAllocator`, for the first one
+    /// Takes the new capacity, and the later of the two ends (D24). False if the
+    /// capacity of the resource does not come from a parent.
+    pub fn set_parent_lease(&mut self, now: I, tenant: T, resource: &R,
+                            lease: ParentLease<Q, I>) -> bool;
+    /// `None` when it has expired.
+    pub fn parent_lease(&self, now: I, tenant: &T, resource: &R) -> Option<ParentLease<Q, I>>;
+}
+```
+
+It is a mark on the configuration, and not another type of allocator, because
+everything else is the same: the books, learning mode, the groups, the stored leases.
+`for_each_lease` gives what a node sums up for its own request.
+
+### A node (planned: #78)
+
+The shape, to be settled by the code:
+
+```rust
 impl ResourceConfig<Q, D> {
     /// The configuration of a node `level` steps below the root: the same, with
-    /// the refresh interval halved `level` times. Its capacity is not used.
-    pub fn at_level(&self, level: u32) -> Self;
+    /// the refresh interval halved `level` times.
+    pub fn at_level(self, level: u32) -> Self;
 }
 
 /// An allocator for what is below, a client of what is above.
@@ -465,8 +492,6 @@ impl<A: Id + RingKey> Ring<A> {
 pub struct Moves<R> { pub gained: Vec<R>, pub given_up: Vec<R> }
 ```
 
-The client is planned (#73), and its shape is to be settled by the code:
-
 ```rust
 /// A `Client` of several allocators.
 pub struct RingClient<A, C, T, R, Q, I, F, P, L> { … }
@@ -475,8 +500,10 @@ impl RingClient {
     pub fn new(id: C, config: ClientConfig<D, F, P, L>, ring: Ring<A>) -> Self;
     /// False, with no change, if the version is not above the current one.
     pub fn set_ring(&mut self, now: I, ring: Ring<A>) -> bool;
+    pub fn ring(&self) -> &Ring<A>;
     /// A request that is due, and where to send it. Call it until it gives `None`.
     pub fn poll(&mut self, now: I) -> Option<(A, Request)>;
+    /// The release goes to the owner by the current list.
     pub fn remove(&mut self, now: I, tenant: &T, resource: &R) -> Option<(A, Release)>;
     // All the rest as `Client`: a response is matched by its `seq`.
 }
@@ -488,9 +515,9 @@ have the same one. An allocator needs no type of its own for a ring: the program
 `moves` when it has a new list, and adds and gives up resources with `take_over` and
 `give_up`.
 
-`Client` does not change. One way to build `RingClient` is a `Client` per allocator, which
-gives up an entry with its lease and its limiter to another one, where it counts as
-added.
+`Client` and `RingClient` are two types around the same state, which has an owner for
+each entry and a timer for each owner. A `Client` has one owner without a name, so it
+needs no ring and its identifiers no `RingKey`.
 
 ## The client
 

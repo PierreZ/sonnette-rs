@@ -1,7 +1,8 @@
 # A tree of allocators
 
-Planned for v0.1: the core in #77 and #78, an example in #79, the simulation
-in #80. This file is the design.
+Built: an allocator whose capacity is a lease, and claims that stand for several
+clients (#77). Planned for v0.1: the node that asks its parent (#78), an example
+(#79), the simulation (#80). This file is the design.
 
 A tree spreads **one resource** over many allocators. It is for a resource
 whose clients are too many for one allocator, or live in several regions. When
@@ -166,7 +167,8 @@ the tenant as the capacities. No tenant level is needed in a node.
 A child has one weight for the whole group: the number of its clients that want
 something of **any** resource of the group. The node sends this number in every
 entry of the group, and the parent uses the largest one that it has for this
-tenant and child (OQ-S39). All nodes must have the same groups.
+tenant and child (OQ-S39). All nodes must have the same groups. A resource for which
+the node has no lease for the tenant does not count in the split (OQ-S68).
 
 The parent sees one mix per child. Clients with different mixes leave some
 capacity unused, as OQ-S31 says for the clients of a tenant.
@@ -252,7 +254,8 @@ parent. Without a grant:
   (design.md:393-395);
 - the other entries of the request are answered as usual;
 - the node keeps the wants of the entry for its own request, for one lease length
-  `L`, with nothing granted;
+  `L`, with nothing granted. If its books still have a capacity for the client, that
+  stays, and the entry ends when that ends (OQ-S69);
 - the client asks again after its refresh interval or its floor of 5 s.
 
 A tenant that is new in a leaf goes through this: its first answer has no grant,

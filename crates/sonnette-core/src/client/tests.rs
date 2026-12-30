@@ -1,8 +1,12 @@
 use super::*;
-use crate::{Duration, Expired, Grant, Nanos, NanosDuration, Optimistic, Pessimistic};
+use crate::{
+    Duration, Expired, Grant, Nanos, NanosDuration, Optimistic, Pessimistic, ResourceRequest,
+};
+use core::num::NonZeroU64;
 
 mod machine;
 mod properties;
+mod ring;
 
 type Tested<F = Pessimistic> = Client<u8, char, char, u64, Nanos, F>;
 type Answer = Response<char, char, u64, NanosDuration>;
