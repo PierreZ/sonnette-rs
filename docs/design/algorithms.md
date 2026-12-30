@@ -243,9 +243,15 @@ Doorman says that "after one refresh cycle things should have converged"
 ([invariants.md](invariants.md), I7):
 
 > If the wants, the set of clients, the weights and the capacity do not
-> change, and no message is lost, then after every client has refreshed
-> **three times**, every client holds exactly its share. If the allocator
-> already knows the current wants of every client, two times are enough.
+> change, and no message is lost, then after **three rounds** every client
+> holds exactly its share. A round is a time in which every client refreshes
+> at least once. If the allocator already knows the current wants of every
+> client, two rounds are enough.
+
+Three refreshes of each client are three rounds when the clients take turns,
+as they do with one refresh interval. They are not when one client refreshes
+three times before the others ask at all: the others then get nothing until
+it asks again.
 
 Why. The share of a client depends on the wants only, not on who holds
 what. In detail:

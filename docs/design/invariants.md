@@ -2,7 +2,9 @@
 
 The properties that the simulation checks. Each has a judge in
 `sonnette-sim` ([simulation.md](simulation.md)) and, where it concerns one
-state machine alone, unit and property tests in `sonnette-core`.
+state machine alone, unit and property tests in `sonnette-core`. The tests in
+`crates/sonnette-core/tests/end_to_end` check I1, I2 and I4 to I7 on an
+allocator and its clients together, without moonpool.
 
 ## Words
 
@@ -146,9 +148,9 @@ algorithm.go:297-302):
 
 If, for a resource, the wants, the set of live clients, the capacity and
 the weights do not change, no message is lost, and the resource is
-settled, then once **every client has refreshed three times** (twice
-if the allocator already knew the wants), each client holds
-its share ([algorithms.md](algorithms.md), "How fast the shares
+settled, then after **three rounds**, in each of which every client
+refreshes at least once (two rounds if the allocator already knew the wants),
+each client holds its share ([algorithms.md](algorithms.md), "How fast the shares
 converge").
 
 In the simulation "holds its share" is judged against the oracle, which is
