@@ -1,0 +1,174 @@
+# The simulation
+
+`crates/sonnette-sim` runs the whole library under moonpool: one allocator
+and many clients, on a simulated network and simulated clocks, from one
+seed. It is never published. It is the only crate that knows moonpool.
+
+## moonpool, as Paros uses it
+
+Paros names moonpool crates by their crates.io version and patches them to
+one git commit in the root `Cargo.toml`:
+
+```toml
+[patch.crates-io]
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+```
+
+with one such line per moonpool crate of the build (Paros `Cargo.toml`,
+lines 28-38), and `moonpool-sim = "0.9.0"` in the simulation crate
+(`crates/sim/election-sim/Cargo.toml`). sonnette does the same, with the
+same commit. Only `sonnette-sim` depends on moonpool, so the patch never
+reaches a published crate.
+
+The features below were each checked in the source of that commit
+(`crates/moonpool-sim/src`).
+
+| Need | moonpool feature | Where |
+|---|---|---|
+| A process that loses its memory on restart | `Process`: a new instance on every boot | `runner/process.rs:52-71` |
+| A driver that survives restarts | `Workload` | `lib.rs:24-31` |
+| Allocator crash and restart | `Chaos::Attrition` with `prob_crash`; `FaultContext::reboot(ip, RebootKind::Crash)` | `runner/config.rs:201-216`; `runner/fault_injector.rs:613` |
+| Network splits | `Chaos::Network` (partitions, clogs); `FaultContext::partition(a, b)` and `heal_partition` | `runner/config.rs:172-189`; `runner/fault_injector.rs:240, 391` |
+| Lost, doubled, reordered and late messages | Datagram sockets (`bind_udp`) with datagram chaos: loss, duplication, reordering, lateness | `moonpool-core/src/datagram.rs:46-50`; `network/config.rs:47-57` |
+| Clocks at different speeds | `Chaos::Clocks`: each process boot has its own `now()`, with a random origin and a rate error of up to 5 % (`ClockModel::MAX_RATE_ERROR_PPM = 50_000`) | `runner/config.rs:243-250`; `sim/clock.rs:1-37, 71-74` |
+| Frozen processes | `Chaos::Pause` | `runner/config.rs:259-271` |
+| A stream of events that survives crashes | `StateHandle` (`ctx.state()`) | `runner/context.rs:400`; `chaos/state_handle.rs` |
+| The same seed gives the same run | `SimulationBuilder::check_determinism` | `runner/builder.rs:1580` |
+| A window of faults, then a quiet tail | `chaos_duration` | `runner/builder.rs:1020` |
+
+Two facts of the clock model shape the design:
+
+- **Clocks cannot be compared.** A process reads
+  `origin + (world time since boot) × rate` (`sim/clock.rs:11-20`). This is
+  why a grant carries durations and not an expiry time (D2).
+- **Workloads read world time; processes do not** (`sim/clock.rs:21`). So
+  clients are processes, and the judges use world time.
+
+## The conventions of a Paros simulation crate
+
+Read `crates/sim/election-sim` of Paros (README.md, AGENTS.md, `src/`). It
+is the smallest one and it judges leases and clocks. sonnette-sim follows
+the same parts:
+
+| Part | Paros file | In sonnette-sim |
+|---|---|---|
+| Processes, each in a group | `src/register.rs`, `src/candidate.rs` | `allocator.rs`, `client.rs` |
+| One event stream, in the state of the iteration, stamped with world time | `src/event.rs` (`Registry`) | `event.rs` |
+| The rules written a second time, with no crate under test | `src/truth.rs` | `oracle.rs` |
+| Judges: pure functions of the event stream | `src/judge.rs`, `tests/judges.rs` (each judge on histories written by hand) | `judge.rs`, `tests/judges.rs` |
+| Planted breaks: a bug put in on purpose that a judge must catch | `src/planted.rs`, `tests/campaigns.rs` | `planted.rs`, `tests/campaigns.rs` |
+| Moves that some seed must reach, or the campaign fails | `src/lib.rs` (`MOVES`, `must_reach`) | `lib.rs` |
+| Phases: faults on, faults off, quiet tail | `src/workload.rs`, README "A run" | `workload.rs` |
+| The runner draws the seeds; no test names one | `tests/campaigns.rs` | the same |
+| A binary to run and replay seeds by hand | `src/bin/election-campaign.rs` | `src/bin/sonnette-campaign.rs` |
+
+election-sim builds on Paros's `journal-sim` for its campaign and fault
+levels. sonnette-sim has no such base: it uses `SimulationBuilder`
+directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
+
+## The system
+
+| Group | Count | What it runs |
+|---|---|---|
+| `allocator` | 1 | An `Allocator`, created new at each boot, so each boot starts in learning mode |
+| `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier |
+
+Both hold nothing on disk, so the fault engine may take any of them at any
+time (`GroupFaults::Random`, `runner/shard.rs:51-56`).
+
+Requests, responses and releases travel as datagrams on the simulated
+network, so that moonpool's own loss, duplication, reordering and delay
+apply to them. The encoding of a message is private to sonnette-sim. If
+datagrams turn out not to fit, the fallback is moonpool-rpc with a lossy
+line, as `election-sim/src/line/beats.rs` does; the issue that builds the
+system records the choice in open-questions.md.
+
+Each process drives its state machine with its own clock (`ctx.time()`):
+the client loop calls `poll`, sleeps until `next_poll`, applies responses,
+and calls `try_acquire` for the work that the workload asks.
+
+Resources per seed: one or two, each with a drawn capacity, algorithm
+(FairShare on most seeds, ProportionalShare and Static on some), `L` and
+`R`. Two to four tenants with drawn weights. Each client works for one or
+more tenants.
+
+## Workloads
+
+The demand of each (client, tenant, resource) over time is drawn from the
+seed and published in the state of the iteration; the client processes
+read it. The shapes:
+
+| Shape | What it does |
+|---|---|
+| Steady | Constant wants, below or above the capacity |
+| Spike | One tenant multiplies its wants for a while |
+| Arrive and leave | A tenant starts in the middle of the run; another stops, with a release on some seeds and silently on others |
+| Idle, then awake | A tenant wants zero for a long time, then a lot |
+| Capacity change | The configuration of a resource goes up or down |
+
+## Faults
+
+| Fault | How |
+|---|---|
+| Allocator crash and restart | Attrition on the `allocator` group |
+| Client crash and restart | Attrition on the `client` group |
+| Network split between clients and the allocator | Network chaos, and partitions aimed at the allocator |
+| Lost, late, doubled, reordered messages | Datagram chaos |
+| Clocks at different speeds | `Chaos::Clocks` |
+| A frozen client or allocator | `Chaos::Pause` |
+
+A run has three phases, as in Paros: faults on; faults off while demand
+still changes; a quiet tail with stable demand, where convergence is
+judged.
+
+## Judges
+
+One per invariant of [invariants.md](invariants.md). Each is a pure
+function of the event stream.
+
+| Judge | Invariant | A planted break that must turn it red |
+|---|---|---|
+| `books` | I1 | The allocator skips the bound by what is available |
+| `lease` | I2 | The client does not shorten the lease for clock drift; the client anchors the lease at the arrival of the response |
+| `expiry` | I4 | The client keeps admitting on an expired lease; a pessimistic client admits at the safe capacity |
+| `limit` | I5 | The token bucket never drops tokens above its size |
+| `learning` | I6 | Learning mode grants a share to a client with no `has`; learning mode ends at once |
+| `fair` | I7 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
+| `replay` | I8 | Covered by `check_determinism`, no planted break |
+
+The **oracle** computes, at each change of demand, the ideal share of each
+client: max-min fairness with weights over tenants, then over the clients
+of a tenant (and the matching rule for ProportionalShare and Static). It
+is written in sonnette-sim with no code of sonnette-core.
+
+The report of a campaign prints the largest `held / capacity` seen
+(invariants.md, I3) and the longest time from the end of the faults to
+fair shares.
+
+## Moves that a campaign must reach
+
+A judge that never sees a situation proves nothing about it. A campaign
+fails if no seed did one of these:
+
+- the allocator restarted; a grant was given back in learning mode; a new
+  client got zero in learning mode; learning mode ended with the books
+  above the capacity
+- a lease expired on a client; a client ran in each fallback mode
+- a response was lost; a request arrived twice; a response arrived after
+  the next request
+- a shrink window: a client held more than its booked capacity
+- a client refreshed early because its wants changed
+- an idle tenant woke up; a tenant left with a release; a tenant left
+  without one
+- the capacity went down while leases were out
+- a client crashed and came back with the same identifier
+- the network was split and healed
+
+## Running it
+
+- `cargo nextest run -p sonnette-sim` runs a small number of seeds per
+  campaign, in CI on every pull request.
+- A `campaigns` Cargo profile (release code with debug assertions and
+  overflow checks, as in Paros's root `Cargo.toml`) runs many seeds.
+- `sonnette-campaign run <seeds>` and `sonnette-campaign replay <seed>`
+  run by hand.

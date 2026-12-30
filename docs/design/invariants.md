@@ -1,0 +1,177 @@
+# Invariants
+
+The properties that the simulation checks. Each has a judge in
+`sonnette-sim` ([simulation.md](simulation.md)) and, where it concerns one
+state machine alone, unit and property tests in `sonnette-core`.
+
+## Words
+
+For one resource:
+
+| Symbol | Meaning |
+|---|---|
+| `C(t)` | The configured capacity at time `t` |
+| `L`, `R` | The lease length and the refresh interval |
+| `ρ` | The bound on the rate error of any clock (`max_clock_drift`) |
+| books, `B(t)` | The sum, over the leases in the allocator's store, of the capacity granted. What the allocator believes is out |
+| held, `H(t)` | The sum, over all clients, of the capacity of the lease that each client holds and has not dropped. What is really out |
+| share | What the algorithm gives a client for the current wants ([algorithms.md](algorithms.md)) |
+
+Times in this file are times of the world, which only the simulation can
+see. Each process has its own clock.
+
+A resource is **settled** at time `t` if, for the whole time since
+`t − 2L / (1 − ρ)`: the allocator did not restart, the capacity did not go
+down, and the resource was not in learning mode.
+
+## I1. The books never exceed the capacity
+
+For a resource whose algorithm respects the capacity:
+
+1. Each grant made outside learning mode is at most
+   `max(0, C − (books of the other clients))`.
+2. So outside learning mode the books never grow while they are above the
+   capacity.
+3. On a settled resource, `B(t) ≤ C(t)` at all times.
+
+Source: algorithms.md:3 ("Algorithms guarantee that they will not have more
+outstanding leases than there is available capacity"); algorithm.go:120,
+239.
+
+When the resource is not settled the books can be above the capacity, and
+only for these reasons:
+
+| Window | Why | Bound on the books | Ends |
+|---|---|---|---|
+| Learning mode | The allocator gives back what clients claim, without a check (algorithm.go:297-302; server_test.go:361-365) | The sum of the claims | At most `L` after learning mode ends: every lease was refreshed under the algorithm or has expired |
+| After the capacity went down | Leases granted under the old capacity are still out | The old capacity | At most `L` after the change, and two refresh rounds if every client refreshes |
+
+## I2. A client never uses a lease that the allocator has freed
+
+Every lease that a client holds was granted by an allocator to this client,
+for this tenant and resource, with this capacity, in answer to the request
+with this `seq`.
+
+The client drops the lease no later than the allocator can count it as
+free. With `g` the time when the allocator made the grant, no work is
+admitted on that lease after `g + L / (1 + ρ)`.
+
+Source: design.md:230, 281; D2, D3. This holds for any loss, delay,
+duplication or reordering of messages, and for any restart, as long as
+every clock stays within `ρ`.
+
+## I3. What is really out, and the 106 % of the brief
+
+`H(t)` can be above `B(t)`, and so above the capacity, on a settled
+resource too. This is a **shrink window**:
+
+1. The allocator lowers the grant of a client from `x` to `y` and frees
+   `x − y` at once (store.go:153-167; algorithm.go:120).
+2. Until the client applies the response, it still holds `x`.
+3. If the response is lost, the client holds `x` until its next successful
+   refresh or until the lease expires.
+
+Meanwhile the allocator may grant the freed `x − y` to another client.
+Doorman accepts this: "after one refresh cycle things should have
+converged" (algorithms.md:3).
+
+So the exact statement is:
+
+```text
+H(t) ≤ B(t) + sum over clients of max(0, held(c) − booked(c))
+```
+
+where each term of the sum is a client in a shrink window, and by I2 each
+such window ends at most `L / (1 + ρ)` after the grant that the client
+still holds.
+
+There is no fixed percentage. Doorman's 106.05 % is the worst value seen in
+one simulated run of a three-level tree with random failures
+(design.md:783-799). It measures shortfall between levels of the tree
+(design.md:793; algorithms.md:5), which v0.1 does not have. The simulation
+of sonnette therefore **checks I1 and I2 exactly, and reports** the largest
+`H(t) / C(t)` of each campaign as a number. Whether to also fail a run
+above a fixed ratio is OQ-P5.
+
+Work admitted under a fallback mode is not part of `H(t)`: the optimistic
+mode can exceed the capacity by design (design.md:288).
+
+## I4. After expiry, only the fallback
+
+On its own clock, once a lease has expired and until a new grant is
+applied, a client admits only what its fallback policy allows
+(design.md:281, 283-291, 393-395):
+
+| Mode | Admitted after expiry |
+|---|---|
+| Pessimistic | Nothing |
+| Optimistic | At most the rate `wants` |
+| Safe capacity | At most the safe capacity of the last response, or nothing if there was none |
+
+The brief states this as "a client never admits work after its lease
+expires on its own clock" and also asks that each fallback mode behaves as
+configured. The two fit together as written here: the lease is never used
+after its expiry; what is admitted afterwards comes from the fallback
+(OQ-S4).
+
+## I5. A client admits no more than its limit
+
+For each client and each (tenant, resource), over any interval of its own
+clock, the admitted amount is at most one burst plus the integral of the
+limit over the interval. The limit is the capacity of the lease, or the
+fallback limit. The burst is one second of the current limit by default.
+
+Seen from the world, a clock that runs fast adds at most the factor
+`1 + ρ`.
+
+Source: ATC'22 §4.2 (local token bucket); design.md:15 (the client is
+responsible for upholding its limit), 846.
+
+## I6. Learning mode
+
+While a resource is in learning mode (design.md:536-542;
+algorithm.go:297-302):
+
+1. Each grant equals the `has` of the request.
+2. A request with no `has` gets zero.
+3. Learning mode ends when the allocator's clock passes its start time
+   plus the learning mode duration, and not before. With a duration of
+   zero there is none (server.go:172-177).
+
+## I7. Fair shares, soon
+
+If, for a resource, the wants, the set of live clients, the capacity and
+the weights do not change, no message is lost, and the resource is
+settled, then once **every client has refreshed twice**, each client holds
+its share ([algorithms.md](algorithms.md), "How fast the shares
+converge").
+
+In the simulation "holds its share" is judged against the oracle, which is
+written apart from the core. For FairShare the oracle is max-min fairness
+over tenants and then over the clients of each tenant. The difference
+allowed is the rounding: one unit per claim.
+
+Consequences that the simulation also names, because the brief does:
+
+- **Idle capacity moves.** When a tenant wants less than its share, the
+  rest is held by the others: the total held is `min(C, total wants)`, less
+  the rounding (design.md:17, "No capacity is left unused").
+- **A tenant that wakes up** gets its share within the same bound, counted
+  from its first request.
+- **A tenant that leaves** without a release frees its capacity when its
+  leases expire, at most `L / (1 − ρ)` later; with a release, at once.
+
+## I8. Determinism
+
+The same sequence of calls with the same arguments gives the same results
+from `sonnette-core`, on any machine. In the simulation, the same seed
+gives the same event stream.
+
+## What is not an invariant
+
+- **The books match what clients say.** A client may report a `has` that
+  differs from the store. The store wins (algorithm.go:104-110).
+- **A client always gets a grant.** In learning mode, and while others
+  still hold the capacity, it gets zero.
+- **No starvation under every schedule.** I7 holds when demand is stable. A
+  resource whose demand never stops changing has no bound in the sources.

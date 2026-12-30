@@ -1,0 +1,292 @@
+# The crates and their API
+
+This file gives the shape of the public API: the types, the traits and why
+each trait exists. Names and signatures are a proposal that an
+implementation issue may adjust; the content of each type and the list of
+traits are the design.
+
+## Crates
+
+```text
+crates/
+  sonnette-core/   published. The sans-IO core.
+  sonnette/        published. Re-exports the core, defaults, examples.
+  sonnette-sim/    never published. The moonpool simulation.
+```
+
+`sonnette-core` depends on nothing at run time by default. Its features:
+
+| Feature | Adds |
+|---|---|
+| `serde` | `Serialize` and `Deserialize` on the messages and the configuration |
+| `testing` | The conformance suites of the traits, as public functions |
+
+`sonnette` (OQ-P1) depends on `sonnette-core` only. It re-exports it,
+offers type aliases with the default types filled in (`u64` nanoseconds,
+`u64` quantity), passes the `serde` and `testing` features through, and
+holds the examples that a new user reads first. Later it is the place for
+anything that needs more than the core.
+
+Each published crate has at least one runnable example in `examples/`
+(asked by Pierre in the project chat).
+
+## Type parameters
+
+The core never names a concrete identifier, time or quantity.
+
+| Parameter | Bound | Default |
+|---|---|---|
+| Client, tenant, resource identifiers | `Ord + Clone + Debug` | none: the caller's types. `()` as tenant turns the tenant level off |
+| `Timestamp` and its `Duration` | the trait below | `u64` nanoseconds since an origin that the caller chooses |
+| `Quantity` | the trait below | `u64` |
+
+To keep signatures short, the implementation may gather the five types in
+one trait with associated types (`trait Types { type Client; … }`).
+
+## Traits
+
+Each trait stands where the sources show a choice, or where projects
+differ. Each has a default implementation and a conformance suite behind
+the `testing` feature.
+
+| Trait | What varies | Default | Source of the variation | Dispatch |
+|---|---|---|---|---|
+| `Timestamp`, `Duration` | What time is for the caller | `u64` nanoseconds | D1: Doorman calls `time.Now()` | generic |
+| `Quantity` | What a capacity is measured in | `u64` | design.md:116: the unit is the caller's | generic |
+| `Algorithm` | How a capacity is split | None, Static, FairShare, ProportionalShare | doorman.proto:138-146 | trait object: the configuration of a resource picks one at run time |
+| `Weights` | How much each tenant counts | 1 for all | D13 | generic |
+| `LeaseStore` | Where the allocator keeps leases | in memory, a `BTreeMap` | store.go:68-103, and resource.go:138 asks for other stores | generic |
+| `FallbackPolicy` | What a client does when a lease expires | pessimistic, optimistic, safe capacity | design.md:283-291 | generic |
+| `RefreshPolicy` | When a client asks again | Doorman's timing | client.go:380-395; design.md:386-391 | generic |
+| `LocalLimiter` | How a client enforces a grant | token bucket | ATC'22 §4.2; ratelimiter.go is another one | generic (hot path) |
+
+### `Timestamp` and `Duration`
+
+```rust
+pub trait Duration: Copy + Ord + Debug {
+    const ZERO: Self;
+    fn as_nanos(self) -> u128;
+    fn from_nanos(nanos: u128) -> Self; // saturates
+}
+pub trait Timestamp: Copy + Ord + Debug {
+    type Duration: Duration;
+    fn saturating_add(self, d: Self::Duration) -> Self;
+    fn saturating_duration_since(self, earlier: Self) -> Self::Duration;
+}
+```
+
+The core never asks for the current time. Every method that needs it takes
+`now`. If a caller passes a `now` that is earlier than one it passed
+before, the core uses the later of the two (OQ-S12).
+
+### `Quantity`
+
+```rust
+pub trait Quantity: Copy + Ord + Debug {
+    const ZERO: Self;
+    fn saturating_add(self, other: Self) -> Self;
+    fn saturating_sub(self, other: Self) -> Self;
+    /// self × num / den, rounded down. `den` is not zero.
+    fn mul_ratio(self, num: u128, den: u128) -> Self;
+    /// self × num / den, rounded down, for a ratio of two quantities.
+    fn mul_div(self, num: Self, den: Self) -> Self;
+}
+```
+
+This is all that the algorithms and the token bucket use. No algorithm
+names `f64` (D5). A fixed-point type, or later a vector of quantities, can
+implement it.
+
+### `Algorithm`
+
+```rust
+pub struct Claim<Q> { pub wants: Q, pub weight: u64 }
+
+pub trait Algorithm<Q: Quantity> {
+    /// The share of `requester` when `capacity` is split between it and
+    /// `others`. Pure: no state, no time.
+    fn share(&self, capacity: Q, requester: Claim<Q>,
+             others: &mut dyn Iterator<Item = Claim<Q>>) -> Q;
+    /// False for None and Static: the allocator then grants the share as
+    /// it is, per client, without the tenant level.
+    fn respects_capacity(&self) -> bool { true }
+}
+```
+
+[algorithms.md](algorithms.md) has the contract and each algorithm. The
+trait is object-safe.
+
+### `Weights`
+
+```rust
+pub trait Weights<T> { fn weight(&self, tenant: &T) -> NonZeroU64; }
+```
+
+### `LeaseStore`
+
+One store per resource. The key is (tenant, client).
+
+```rust
+pub struct StoredLease<Q, I: Timestamp> {
+    pub has: Q, pub wants: Q, pub expiry: I, pub refresh_interval: I::Duration,
+}
+pub trait LeaseStore<K, Q, I: Timestamp> {
+    fn get(&self, key: &K) -> Option<&StoredLease<Q, I>>;
+    fn assign(&mut self, key: K, lease: StoredLease<Q, I>);
+    fn release(&mut self, key: &K);
+    /// Removes the leases that expired before `now`. Returns how many.
+    fn clean(&mut self, now: I) -> usize;
+    fn sum_has(&self) -> Q;
+    fn sum_wants(&self) -> Q;
+    fn len(&self) -> usize;
+    /// In key order.
+    fn for_each(&self, f: &mut dyn FnMut(&K, &StoredLease<Q, I>));
+}
+```
+
+Source: store.go:68-103. `Subclients` and `Count` become `len` and the
+weights (D13). The trait is synchronous: a store that persists must do it
+inside these calls or outside the library. The allocator's state "lives in
+memory only" stays true for the default.
+
+### `FallbackPolicy`
+
+```rust
+pub enum Limit<Q> { Rate(Q), Unlimited }
+pub struct Expired<Q> { pub wants: Q, pub last_capacity: Option<Q>, pub safe_capacity: Option<Q> }
+pub trait FallbackPolicy<Q> { fn limit(&self, expired: &Expired<Q>) -> Limit<Q>; }
+```
+
+`Pessimistic`, `Optimistic`, `SafeCapacity`
+([lease-protocol.md](lease-protocol.md)). `Unlimited` exists for a custom
+policy that turns the limit off when the allocator is away
+(configuration.md, "safe_capacity": the value −1).
+
+### `RefreshPolicy`
+
+```rust
+pub trait RefreshPolicy<I: Timestamp> {
+    /// When to send the next request, given what the client knows.
+    fn next_request(&self, state: &RefreshState<I>) -> I;
+}
+```
+
+`RefreshState` holds: the time of the last request and of the last
+response, the smallest refresh interval granted, the number of failures in
+a row, whether a resource was added since the last request, and by how
+much `wants` changed since the last request. The default is the table of
+[lease-protocol.md](lease-protocol.md), "When the client asks".
+
+### `LocalLimiter`
+
+```rust
+pub trait LocalLimiter<Q, I: Timestamp> {
+    fn set_limit(&mut self, now: I, limit: Limit<Q>);
+    fn try_acquire(&mut self, now: I, n: Q) -> bool;
+    /// The earliest time at which `n` could be acquired, if ever. For a
+    /// caller that wants to wait (Doorman's `Wait`, ratelimiter.go:214-228).
+    fn next_available(&self, now: I, n: Q) -> Option<I>;
+}
+```
+
+## The allocator
+
+```rust
+impl Allocator {
+    /// A new allocator. Every resource is in learning mode, counted from `now`.
+    pub fn new(now: I, weights: W) -> Self;
+    /// Adds or replaces the configuration of a resource.
+    pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig)
+        -> Result<(), ConfigError>;
+    pub fn remove_resource(&mut self, resource: &R);
+    pub fn on_request(&mut self, now: I, request: &Request) -> Response;
+    pub fn on_release(&mut self, now: I, release: &Release);
+    /// Removes expired leases of every resource. Optional: `on_request`
+    /// cleans the resources it touches.
+    pub fn on_tick(&mut self, now: I);
+    pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus>;
+}
+
+pub struct ResourceConfig {
+    pub capacity: Q,
+    pub algorithm: Box<dyn Algorithm<Q>>,
+    pub lease_length: D,
+    pub refresh_interval: D,
+    pub learning_mode_duration: Option<D>, // None: the lease length
+    pub safe_capacity: Option<Q>,          // None: capacity / number of leases
+}
+```
+
+Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
+190-204 for `status` (sum of has, sum of wants, count, capacity, in
+learning mode).
+
+## The client
+
+```rust
+impl Client {
+    pub fn new(id: C, config: ClientConfig) -> Self;
+    /// Starts to use a (tenant, resource). Asks for capacity at the next poll.
+    pub fn add(&mut self, now: I, tenant: T, resource: R, wants: Q);
+    pub fn set_wants(&mut self, now: I, tenant: &T, resource: &R, wants: Q);
+    /// Stops using it. Returns the release to send.
+    pub fn remove(&mut self, now: I, tenant: &T, resource: &R) -> Option<Release>;
+
+    /// The request to send now, if one is due.
+    pub fn poll(&mut self, now: I) -> Option<Request>;
+    /// When `poll` will next return a request, so the caller can set a timer.
+    pub fn next_poll(&self, now: I) -> Option<I>;
+    pub fn on_response(&mut self, now: I, response: &Response);
+    pub fn on_send_failed(&mut self, now: I, seq: u64);
+
+    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> bool;
+    /// All or nothing over several resources.
+    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool;
+    /// What the client holds now: the lease, or the fallback limit.
+    pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Limit<Q>;
+}
+
+pub struct Lease { pub tenant: T, pub resource: R, pub capacity: Q,
+                   pub expiry: I, pub refresh_interval: D }
+```
+
+`ClientConfig` holds the fallback policy, the refresh policy, the limiter
+factory, `max_clock_drift` and the request timeout.
+
+Source: client.go:128-140 (`Ask`, `Release`, `Capacity`), 216-278, 313-396.
+
+The brief suggested `on_leases(now, leases)` and a `Lease` with an expiry
+in the message. Here the message carries durations and the client computes
+the expiry on its own clock (D2, D3), so the method takes the whole
+response.
+
+## Conformance suites (`testing` feature)
+
+For each trait, a public function that takes an implementation (or a
+factory) and panics with a clear message when the implementation breaks
+the contract of the trait. The default implementations run them in their
+own tests. A project that writes its own store, limiter or algorithm calls
+the same functions.
+
+| Suite | Checks |
+|---|---|
+| `quantity` | Zero is neutral; `mul_ratio` rounds down and never exceeds the exact value; saturation |
+| `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
+| `algorithm` | The share never exceeds `wants` (except by declaration for None); for one that respects the capacity, the shares of all claims add up to the capacity at most; the result does not depend on the order of `others`; pure |
+| `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
+| `fallback_policy` | A `Rate` is never above `wants` for a policy that declares itself bounded |
+| `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |
+| `local_limiter` | Over any interval, the admitted amount is at most the burst plus the rate times the length; a limit of zero admits nothing; `next_available` is consistent with `try_acquire` |
+
+## Later work
+
+The traits leave room for these, and none is in v0.1:
+
+- A `LocalLimiter` that follows measured latency: Bouncer's per-host
+  admission by latency objectives, or Dynamo §6.5's feedback controller.
+- A gauge limiter for work in flight (design.md:849-894), which needs a
+  "done" call beside `try_acquire`.
+- An estimator of `wants` from observed demand
+  (adaptive_ratelimiter.go:129-156).
+- Policies across several resources: [dimensions.md](dimensions.md).
+- Allocators in a tree: [hierarchy.md](hierarchy.md).
