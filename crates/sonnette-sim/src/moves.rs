@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{ClientId, Event, Key, Mode, ResourceId, What};
+use crate::event::{Answer, ClientId, Event, Key, Mode, ResourceId, TenantId, What};
 use crate::workload::Plan;
 
 /// The allocator started again.
@@ -36,6 +36,40 @@ pub const RESPONSE_LATE: &str = "response after the next request";
 pub const SHRINK: &str = "shrink window";
 /// A client started again with the same identifier.
 pub const CLIENT_BACK: &str = "client restarted";
+
+/// A machine refused work in a period in which no quota did.
+pub const FULL_WITHIN_QUOTA: &str = "full machine with every tenant within its quota";
+/// A machine refused a tenant, and in the same period nothing of another one.
+pub const QUIET_TENANT: &str = "quiet tenant beside a refused one";
+/// A machine that limits got a second usage at its limit.
+pub const HALVED_AGAIN: &str = "machine full for two reports";
+/// A machine that limited admits everything again.
+pub const LIMITATION_OVER: &str = "limitation over";
+/// A machine asked for a rebalance and did not limit.
+pub const SIGNAL: &str = "rebalance without a limitation";
+/// What the machines of a campaign must do: these, and every answer.
+pub const MACHINE: [&str; 10] = [
+    FULL_WITHIN_QUOTA,
+    QUIET_TENANT,
+    HALVED_AGAIN,
+    LIMITATION_OVER,
+    SIGNAL,
+    "refused: not in use",
+    "refused: too large",
+    "refused: over quota",
+    "refused: machine busy",
+    "admitted by the quota and the machine",
+];
+
+/// The period of a machine between two usages.
+#[derive(Default)]
+struct Period {
+    /// The tenants that asked the machine, and whether it refused some of it.
+    asked: BTreeMap<TenantId, bool>,
+    /// A quota refused something.
+    over_quota: bool,
+    limiting: bool,
+}
 
 /// One request of a client.
 struct Asked {
@@ -75,6 +109,8 @@ struct Run {
     grants: BTreeSet<(Key, u64)>,
     lives: BTreeMap<ClientId, u64>,
     asked: BTreeMap<(ClientId, u64), Asked>,
+    /// The period of each machine.
+    periods: BTreeMap<ClientId, Period>,
 }
 
 impl Run {
@@ -111,7 +147,24 @@ impl Run {
                 self.booked.remove(&key);
                 self.books.entry(key.resource).or_default().0 = books;
             }
+            What::Answered {
+                client,
+                tenant,
+                answer,
+                ..
+            } => {
+                self.reached.insert(event.what.kind());
+                let period = self.periods.entry(client).or_default();
+                match answer {
+                    Answer::NotInUse => {}
+                    Answer::TooLarge | Answer::OverQuota => period.over_quota = true,
+                    Answer::MachineBusy => *period.asked.entry(tenant).or_default() = true,
+                    Answer::Admitted => _ = period.asked.entry(tenant).or_default(),
+                }
+            }
+            What::UsageGiven { .. } => self.end_period(event, plan),
             What::ClientBooted { client } => {
+                self.periods.remove(&client);
                 let life = self.lives.entry(client).or_default();
                 *life += 1;
                 if *life > 1 {
@@ -162,6 +215,37 @@ impl Run {
             }
             _ => {}
         }
+    }
+
+    fn end_period(&mut self, event: &Event, plan: &Plan) {
+        let What::UsageGiven {
+            client,
+            usage,
+            limiting,
+            rebalance,
+        } = event.what
+        else {
+            return;
+        };
+        let next = Period {
+            limiting,
+            ..Period::default()
+        };
+        let period = self.periods.insert(client, next).unwrap_or_default();
+        let refused = period.asked.values().filter(|refused| **refused).count();
+        let is_full = plan
+            .machines
+            .get(&client)
+            .is_some_and(|it| usage >= it.limit);
+        let done = [
+            (FULL_WITHIN_QUOTA, refused > 0 && !period.over_quota),
+            (QUIET_TENANT, refused > 0 && refused < period.asked.len()),
+            (HALVED_AGAIN, period.limiting && is_full),
+            (LIMITATION_OVER, period.limiting && !limiting),
+            (SIGNAL, rebalance && !limiting && !period.limiting),
+        ];
+        let done = done.into_iter().filter(|(_, is_done)| *is_done);
+        self.reached.extend(done.map(|(name, _)| name));
     }
 
     fn granted(&mut self, event: &Event, plan: &Plan) {

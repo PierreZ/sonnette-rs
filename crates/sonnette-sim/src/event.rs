@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{SimContext, SimTimeProvider, SimulationResult, StateHandle, TimeProvider};
-use sonnette::{FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
+use sonnette::{FallbackPolicy, Optimistic, Pessimistic, Refusal, SafeCapacity};
 
 use crate::script::Move;
 use crate::workload::{Plan, TenantWeights};
@@ -51,6 +51,35 @@ impl FallbackPolicy<u64> for Mode {
             Self::Pessimistic => Pessimistic.limit(expired),
             Self::Optimistic => Optimistic.limit(expired),
             Self::Safe => SafeCapacity.limit(expired),
+        }
+    }
+}
+
+/// What a client says about a piece of work that needs its quotas and its
+/// machine. In the order of the checks (`docs/design/machine-limit.md`, "The
+/// answer to an acquire").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Answer {
+    /// The client does not use one of the resources for the tenant.
+    NotInUse,
+    /// A quota never admits so much at once.
+    TooLarge,
+    /// A quota has not enough now.
+    OverQuota,
+    /// The quotas have room, and the machine has not.
+    MachineBusy,
+    /// Both have room.
+    Admitted,
+}
+
+impl From<Result<(), Refusal>> for Answer {
+    fn from(result: Result<(), Refusal>) -> Self {
+        match result {
+            Ok(()) => Self::Admitted,
+            Err(Refusal::NotInUse) => Self::NotInUse,
+            Err(Refusal::TooLarge) => Self::TooLarge,
+            Err(Refusal::TenantOverQuota) => Self::OverQuota,
+            Err(Refusal::MachineBusy) => Self::MachineBusy,
         }
     }
 }
@@ -203,6 +232,64 @@ pub enum What {
         /// Whether it held a lease.
         leased: bool,
     },
+    /// The clock of a client that has a machine. The next events of this
+    /// client happen at that time of its clock.
+    Clock {
+        /// Which one.
+        client: ClientId,
+        /// In nanoseconds of its clock.
+        now: u64,
+    },
+    /// The next piece of work of a client that has a machine needs this. The
+    /// answer comes after all that it needs.
+    Needed {
+        /// For whom, and of what.
+        key: Key,
+        /// How much.
+        amount: u64,
+    },
+    /// The answer to a piece of work, from the quotas and the machine together.
+    Answered {
+        /// Which client.
+        client: ClientId,
+        /// For whom.
+        tenant: TenantId,
+        /// What the work costs the machine.
+        cost: u64,
+        /// The answer.
+        answer: Answer,
+    },
+    /// The usage of a machine since the last measure, as it is. What sonnette
+    /// hears can be another one, or nothing.
+    Measured {
+        /// The client of the machine.
+        client: ClientId,
+        /// In whole percent, rounded down.
+        usage: u32,
+    },
+    /// A usage reached sonnette, and what its report says right after.
+    UsageGiven {
+        /// The client of the machine.
+        client: ClientId,
+        /// In whole percent.
+        usage: u32,
+        /// The machine limits what it admits.
+        limiting: bool,
+        /// Some work should move to another machine.
+        rebalance: bool,
+    },
+    /// One line of that report: what a tenant asked of the machine in the last
+    /// period. The lines come in the order of the report.
+    LoadReported {
+        /// The client of the machine.
+        client: ClientId,
+        /// Who asked.
+        tenant: TenantId,
+        /// What the machine admitted, in units of cost.
+        admitted: u128,
+        /// What the machine refused.
+        refused: u128,
+    },
     /// The workload changed what a client wants, or `None` for nothing any
     /// more. The client learns it a little later.
     DemandChanged {
@@ -255,6 +342,12 @@ pub const SPLIT: &str = "network split";
 pub const HEALED: &str = "split healed";
 /// The split lasted longer than any lease.
 pub const LONG_SPLIT: &str = "split longer than a lease";
+/// A usage was measured and never reached sonnette.
+pub const USAGE_LOST: &str = "usage lost";
+/// Sonnette got an old usage again instead of the new one.
+pub const USAGE_FROZEN: &str = "usage frozen";
+/// The reports of usage stopped for a while.
+pub const REPORTS_STOP: &str = "reports of usage stop";
 
 impl What {
     /// The name of the kind of this event.
@@ -281,6 +374,18 @@ impl What {
             Self::Admitted { leased: true, .. } => "admitted on a lease",
             Self::Admitted { .. } => "admitted on a fallback",
             Self::Refused { .. } => "refused",
+            Self::Clock { .. } => "clock read",
+            Self::Needed { .. } => "work needs a resource",
+            Self::Answered { answer, .. } => match answer {
+                Answer::NotInUse => "refused: not in use",
+                Answer::TooLarge => "refused: too large",
+                Answer::OverQuota => "refused: over quota",
+                Answer::MachineBusy => "refused: machine busy",
+                Answer::Admitted => "admitted by the quota and the machine",
+            },
+            Self::Measured { .. } => "usage measured",
+            Self::UsageGiven { .. } => "usage given",
+            Self::LoadReported { .. } => "load reported",
             Self::DemandChanged { .. } => "demand changed",
             Self::DemandSeen { .. } => "demand seen",
             Self::WeightChanged { .. } => "weight changed",

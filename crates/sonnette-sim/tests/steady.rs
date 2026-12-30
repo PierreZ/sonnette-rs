@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use sonnette::{Algorithm, Claim, FairShare, Weights};
-use sonnette_sim::event::{Event, HEAVIEST_DIFFERS, Key, RESOURCES, TOGETHER, What};
+use sonnette_sim::event::{
+    Event, HEAVIEST_DIFFERS, Key, REPORTS_STOP, RESOURCES, TOGETHER, USAGE_FROZEN, USAGE_LOST, What,
+};
 use sonnette_sim::level::Level;
+use sonnette_sim::moves;
 use sonnette_sim::system::{Judge, campaign, campaign_twice};
 use sonnette_sim::workload::{Plan, Shape};
 
@@ -99,7 +102,7 @@ fn ten_rounds(events: &[Event], plan: &Plan) -> Result<(), String> {
 }
 
 /// The run has each kind of event that needs no fault and no change of demand.
-fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
+fn every_kind(events: &[Event], plan: &Plan) -> Result<(), String> {
     let kinds: BTreeSet<_> = events.iter().map(|event| event.what.kind()).collect();
     let expected = [
         "allocator booted",
@@ -122,6 +125,12 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
     // When the run is over, some processes still see it.
     possible.extend(["allocator stopped", "client stopped"]);
     possible.extend(RESOURCES);
+    if !plan.machines.is_empty() {
+        possible.extend(moves::MACHINE);
+        possible.extend([USAGE_LOST, USAGE_FROZEN, REPORTS_STOP]);
+        possible.extend(["clock read", "work needs a resource"]);
+        possible.extend(["usage measured", "usage given", "load reported"]);
+    }
     let expected = BTreeSet::from(expected);
     let mut others = kinds.symmetric_difference(&expected);
     match others.find(|kind| !possible.contains(kind)) {

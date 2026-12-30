@@ -1,8 +1,8 @@
 # A machine limit under the tenant quota
 
-Built: the machine (#87), and one acquire for both limits (#88), with an example,
-`crates/sonnette/examples/machine_limit.rs`. Planned for v0.1, not built yet: the
-simulation (#89).
+Built: the machine (#87), one acquire for both limits (#88), with an example,
+`crates/sonnette/examples/machine_limit.rs`, and the simulation (#89,
+[simulation.md](simulation.md), "Machines").
 
 A tenant can be within its quota while the machine that serves it is full,
 because several busy tenants landed there. Pierre asked for both limits

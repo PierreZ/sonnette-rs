@@ -234,6 +234,11 @@ impl<'a> Run<'a> {
     }
 
     fn follow(&mut self, place: usize, event: &Event) -> Result<(), String> {
+        // There are many of them, and a machine changes no lease: a client that
+        // its machine refuses holds its share all the same.
+        if let What::Clock { .. } | What::Needed { .. } | What::Answered { .. } = event.what {
+            return Ok(());
+        }
         self.in_time(event)?;
         self.resources.follow(event, self.plan)?;
         self.grants.follow(event, &self.resources)?;

@@ -20,6 +20,10 @@ three times the capacity. A piece of work costs some of each resource, so what a
 tenant wants of them moves together, and the heaviest one differs between
 tenants.
 
+On most seeds, some clients also have a machine that can do less than their
+quotas allow, and that refuses work when it is full. Its usage reaches sonnette late,
+and sometimes not at all.
+
 There are two shapes of run:
 
 - **Steady**: every resource is shared by `FairShare`, and each client wants the
@@ -63,6 +67,8 @@ A run goes like this:
 | `limit` | A client admits no more than its limit and one burst |
 | `learning` | Learning mode gives back what clients hold, and lasts as long as configured |
 | `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds |
+| `answer` | Each piece of work gets the answer that the quotas and the machine have to give, and a refusal takes nothing |
+| `relief` | A machine that limits goes back under its limit in time |
 
 The shares come from an oracle that computes them from the demand alone, with
 no code of `sonnette`. The report of a campaign prints numbers that no judge

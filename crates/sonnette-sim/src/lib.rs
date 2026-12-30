@@ -4,6 +4,7 @@
 //!
 //! - [`allocator`]: the process of the allocator.
 //! - [`client`]: the process of a client.
+//! - `machine`: the machine under a client, and its usage.
 //! - [`event`]: the event stream of a run, in memory outside the processes.
 //! - [`level`]: the faults of a campaign.
 //! - [`moves`]: what a run did.
@@ -19,6 +20,7 @@ pub mod event;
 mod faults;
 pub mod judge;
 pub mod level;
+mod machine;
 pub mod moves;
 pub mod oracle;
 pub mod script;
@@ -43,6 +45,8 @@ pub fn must_reach(level: Level) -> Vec<&'static str> {
         moves::SHRINK,
     ]);
     names.extend(event::RESOURCES);
+    names.extend([event::USAGE_LOST, event::USAGE_FROZEN, event::REPORTS_STOP]);
+    names.extend(moves::MACHINE);
     let network = [
         event::SPLIT,
         event::HEALED,
