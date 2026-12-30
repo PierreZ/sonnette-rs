@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-30
+
+### 🚀 Features
+
+- Add the time, quantity and identifier traits ([#39](https://github.com/PierreZ/sonnette-rs/pull/39))
+
+### ⚙️ Miscellaneous Tasks
+
+- Create the workspace, the toolchain pin and the three crates ([#35](https://github.com/PierreZ/sonnette-rs/pull/35))
+
