@@ -1,7 +1,7 @@
 //! What a client keeps for one (tenant, resource).
 
 use super::Lease;
-use crate::{Expired, FallbackPolicy, Limit, LocalLimiter, Quantity, Timestamp};
+use crate::{Expired, FallbackPolicy, Limit, LocalLimiter, Quantity, Refusal, Timestamp};
 
 /// Source: Doorman design.md:262-268 (`ClientResourceState`); client.go:491-504
 /// (`resourceImpl`).
@@ -71,6 +71,34 @@ impl<Q: Quantity, I: Timestamp, L: LocalLimiter<Q, I>> Entry<Q, I, L> {
             self.last_capacity = Some(lease.capacity);
             self.fall_back(now, fallback);
         }
+    }
+
+    /// Why the limit in force does not admit `n` now, or `None` when it does.
+    /// It takes nothing. `n` is `None` for a sum that the quantity cannot
+    /// express. The caller runs [`expire`](Self::expire) first.
+    ///
+    /// Source: `docs/design/machine-limit.md`, "The answer to an acquire".
+    pub(super) fn refusal(&self, now: I, n: Option<Q>) -> Option<Refusal> {
+        let Some(n) = n else {
+            return Some(Refusal::TooLarge);
+        };
+        match self.limiter.next_available(now, n) {
+            Some(at) if at <= now => None,
+            None if self.limit != Limit::Rate(Q::ZERO) => Some(Refusal::TooLarge),
+            _ => Some(Refusal::TenantOverQuota),
+        }
+    }
+
+    /// Takes `n`, or takes nothing and says why. The caller runs
+    /// [`expire`](Self::expire) first.
+    pub(super) fn acquire(&mut self, now: I, n: Q) -> Result<(), Refusal> {
+        if self.limiter.try_acquire(now, n) {
+            return Ok(());
+        }
+        // A limiter that refuses what it said to have room for is broken.
+        Err(self
+            .refusal(now, Some(n))
+            .unwrap_or(Refusal::TenantOverQuota))
     }
 
     /// Changes the demand. In the fallback state the limit can depend on it.

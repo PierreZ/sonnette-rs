@@ -42,6 +42,13 @@ cargo run -p sonnette --example service
 The same with threads, messages and a real clock: how to wire the library into
 a program.
 
+```sh
+cargo run -p sonnette --example machine_limit
+```
+
+Two tenants within their quotas, on a machine that is too small for both: what
+each one is refused, and what a balancer is told.
+
 ## Build and test
 
 ```sh

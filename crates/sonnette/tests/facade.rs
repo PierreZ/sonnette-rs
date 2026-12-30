@@ -122,7 +122,7 @@ fn the_generic_types_are_reachable() {
     client.add(start, 1, 7, 90);
     let request = client.poll(start).expect("a request is due");
     client.on_response(start, &allocator.on_request(start, &request));
-    assert!(client.try_acquire(Time::from_secs(1), &1, &7, 90));
+    assert!(client.try_acquire(Time::from_secs(1), &1, &7, 90).is_ok());
 }
 
 /// The configuration of the facade fits the generic client.
@@ -138,7 +138,7 @@ fn the_limiter_can_be_replaced() {
     let request = client.poll(START).expect("a request is due");
     client.on_response(START, &allocator.on_request(START, &request));
     // The bucket holds one minute of tokens, not one second.
-    assert!(client.try_acquire(Nanos::from_secs(2), &1, &7, 180));
+    assert!(client.try_acquire(Nanos::from_secs(2), &1, &7, 180).is_ok());
 }
 
 #[test]

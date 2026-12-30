@@ -555,7 +555,11 @@ impl World {
                     .client
                     .lease(Nanos(local), tenant, resource)
                     .is_some();
-                while member.client.try_acquire(Nanos(local), tenant, resource, n) {
+                while member
+                    .client
+                    .try_acquire(Nanos(local), tenant, resource, n)
+                    .is_ok()
+                {
                     checks.admitted(key, self.now, local, leased, n);
                     if *resource == DISK {
                         *self.admitted.entry(key).or_default() += n;

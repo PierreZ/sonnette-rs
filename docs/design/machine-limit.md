@@ -1,7 +1,8 @@
 # A machine limit under the tenant quota
 
-The machine alone is built (#87). Planned for v0.1, not built yet: #88 (one
-acquire for both, the example) and #89 (the simulation).
+Built: the machine (#87), and one acquire for both limits (#88), with an example,
+`crates/sonnette/examples/machine_limit.rs`. Planned for v0.1, not built yet: the
+simulation (#89).
 
 A tenant can be within its quota while the machine that serves it is full,
 because several busy tenants landed there. Pierre asked for both limits
@@ -212,7 +213,8 @@ The quota comes first, as the partition's bucket comes before the node's
 says what a refused caller is told (OQ-S44).
 
 With several resources, the first reason in this order over all of them is the
-answer. An amount larger than the bucket of a cap is `MachineBusy`: the
+answer. The machine is asked once, with the cost of the whole work. An amount
+larger than the bucket of a cap is `MachineBusy`: the
 limitation ends, so it is not `TooLarge`.
 
 **A refusal charges nothing**: no token leaves any bucket, on either side. The

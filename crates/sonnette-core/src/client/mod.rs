@@ -6,9 +6,9 @@ mod entry;
 pub use config::ClientConfig;
 
 use crate::{
-    DemandChange, DoormanRefresh, FallbackPolicy, Id, Limit, LocalLimiter, Quantity, RefreshPolicy,
-    RefreshState, Release, Request, ResourceRequest, Response, SafeCapacity, Timestamp,
-    TokenBucket,
+    DemandChange, DoormanRefresh, FallbackPolicy, Id, Limit, LocalLimiter, Machine, Quantity,
+    RefreshPolicy, RefreshState, Refusal, Release, Request, ResourceRequest, Response,
+    SafeCapacity, Timestamp, TokenBucket, Weights,
 };
 use entry::Entry;
 use std::collections::BTreeMap;
@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 /// [`poll`](Self::poll) returns, passes each response to
 /// [`on_response`](Self::on_response), and calls
 /// [`try_acquire`](Self::try_acquire) before each piece of work, which never
-/// waits for the allocator. Every method takes the time on the program's
+/// waits for the allocator. [`try_acquire_on`](Self::try_acquire_on) also asks
+/// the [`Machine`] that does the work. Every method takes the time on the program's
 /// clock. When a `now` is earlier than one seen before, the latest one counts
 /// (`docs/design/open-questions.md`, OQ-S12); a method that takes `&self`
 /// does not record its `now`.
@@ -312,19 +313,20 @@ where
         }
     }
 
-    /// Admits `n` units of work and returns true, or admits none and returns
-    /// false. It never waits, and is false for something that the client does
-    /// not use.
+    /// Admits `n` units of work, or admits none and says why. It never waits.
     ///
     /// Source: `DynamoDB` ATC'22 §4.2; `docs/design/deviations.md`, D10;
+    /// `docs/design/machine-limit.md`, "The answer to an acquire";
     /// `docs/design/invariants.md`, I2, I4 and I5.
-    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`], which is never [`Refusal::MachineBusy`].
+    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Result<(), Refusal> {
         let now = self.advance(now);
-        let Some(entry) = find(&mut self.entries, tenant, resource) else {
-            return false;
-        };
+        let entry = find(&mut self.entries, tenant, resource).ok_or(Refusal::NotInUse)?;
         entry.expire(now, &self.config.fallback);
-        entry.limiter.try_acquire(now, n)
+        entry.acquire(now, n)
     }
 
     /// As [`try_acquire`](Self::try_acquire), for work that needs several
@@ -332,19 +334,47 @@ where
     /// resource that is listed twice add up; a sum that the quantity cannot
     /// express is refused.
     ///
-    /// Source: `docs/design/dimensions.md`; `docs/design/deviations.md`, D10.
-    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool {
-        let now = self.advance(now);
-        let Some(amounts) = total(needs) else {
-            return false;
-        };
-        // `now` exactly when `try_acquire` would admit all of them.
-        if self.earliest(now, tenant, &amounts) != Some(now) {
-            return false;
-        }
-        amounts.into_iter().all(|(resource, n)| {
-            let entry = find(&mut self.entries, tenant, resource);
-            entry.is_some_and(|entry| entry.limiter.try_acquire(now, n))
+    /// Source: `docs/design/dimensions.md`; `docs/design/deviations.md`, D10;
+    /// `docs/design/machine-limit.md`, "The answer to an acquire".
+    ///
+    /// # Errors
+    ///
+    /// The first [`Refusal`], in the order of its variants, over all of
+    /// `needs`. It is never [`Refusal::MachineBusy`].
+    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal> {
+        self.acquire_if(now, tenant, needs, || true)
+    }
+
+    /// As [`try_acquire_all`](Self::try_acquire_all), for work that this
+    /// `machine` does: it takes from the quotas and from the machine, or from
+    /// none of them. `cost` is what the work costs the machine, in the unit of
+    /// [`Machine::try_acquire`].
+    ///
+    /// The machine is asked last. It counts the work that it refuses, for its
+    /// [`report`](Machine::report), and does not see what a quota refuses.
+    ///
+    /// Work that this machine refuses as busy does not belong in the
+    /// [`wants`](Self::set_wants) of this client, but in those of the machine
+    /// that takes it.
+    ///
+    /// Source: `DynamoDB` ATC'22 §4.1.1 (a request passes the bucket of the
+    /// partition and that of the node); `docs/design/machine-limit.md`, "The
+    /// answer to an acquire" and "The leases of a full machine";
+    /// `docs/design/invariants.md`, I10 and I11.
+    ///
+    /// # Errors
+    ///
+    /// The first [`Refusal`], in the order of its variants.
+    pub fn try_acquire_on<W: Weights<T>>(
+        &mut self,
+        now: I,
+        machine: &mut Machine<T, Q, I, W>,
+        cost: Q,
+        tenant: &T,
+        needs: &[(R, Q)],
+    ) -> Result<(), Refusal> {
+        self.acquire_if(now, tenant, needs, || {
+            machine.try_acquire(now, tenant, cost)
         })
     }
 
@@ -368,7 +398,7 @@ where
     /// OQ-S28.
     pub fn next_available(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Option<I> {
         let latest = self.advance(now);
-        let at = self.earliest(latest, tenant, &[(resource, n)])?;
+        let at = self.earliest(latest, tenant, &[(resource, Some(n))])?;
         Some(if at == latest { now } else { at })
     }
 
@@ -380,8 +410,30 @@ where
     /// `docs/design/open-questions.md`, OQ-S28.
     pub fn next_available_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Option<I> {
         let latest = self.advance(now);
-        let at = self.earliest(latest, tenant, &total(needs)?)?;
+        let at = self.earliest(latest, tenant, &total(needs))?;
         Some(if at == latest { now } else { at })
+    }
+
+    /// As [`next_available_all`](Self::next_available_all), for
+    /// [`try_acquire_on`](Self::try_acquire_on): the earliest time at which the
+    /// quotas and the machine admit the work together. `None` when one of them
+    /// never does. It takes nothing, and the machine counts nothing.
+    ///
+    /// The next [`Machine::set_usage`] can change the answer, as a response
+    /// can.
+    ///
+    /// Source: `docs/design/machine-limit.md`, "The answer to an acquire";
+    /// `docs/design/open-questions.md`, OQ-S28.
+    pub fn next_available_on<W: Weights<T>>(
+        &mut self,
+        now: I,
+        machine: &Machine<T, Q, I, W>,
+        cost: Q,
+        tenant: &T,
+        needs: &[(R, Q)],
+    ) -> Option<I> {
+        let quotas = self.next_available_all(now, tenant, needs)?;
+        Some(quotas.max(machine.next_available(now, tenant, cost)?))
     }
 
     /// The limit in force: the capacity of the lease or, without one, the
@@ -407,14 +459,47 @@ where
         entry.lease.filter(|lease| lease.is_valid(now))
     }
 
+    /// Takes all of `needs` if the quotas have room and then `last` agrees.
+    /// `last` is asked only when the quotas have room.
+    fn acquire_if(
+        &mut self,
+        now: I,
+        tenant: &T,
+        needs: &[(R, Q)],
+        last: impl FnOnce() -> bool,
+    ) -> Result<(), Refusal> {
+        let now = self.advance(now);
+        let amounts = total(needs);
+        let refusals = amounts.iter().filter_map(|&(resource, n)| {
+            let Some(entry) = find(&mut self.entries, tenant, resource) else {
+                return Some(Refusal::NotInUse);
+            };
+            entry.expire(now, &self.config.fallback);
+            entry.refusal(now, n)
+        });
+        if let Some(first) = refusals.min() {
+            return Err(first);
+        }
+        if !last() {
+            return Err(Refusal::MachineBusy);
+        }
+        // None of these refuses: all have just said that they have room.
+        for (resource, n) in amounts {
+            if let (Some(entry), Some(n)) = (find(&mut self.entries, tenant, resource), n) {
+                entry.acquire(now, n)?;
+            }
+        }
+        Ok(())
+    }
+
     /// When all of `amounts` are available, each resource listed once. `now` is
     /// the latest time seen.
-    fn earliest(&mut self, now: I, tenant: &T, amounts: &[(&R, Q)]) -> Option<I> {
+    fn earliest(&mut self, now: I, tenant: &T, amounts: &[(&R, Option<Q>)]) -> Option<I> {
         let mut all = now;
         for &(resource, n) in amounts {
             let entry = find(&mut self.entries, tenant, resource)?;
             entry.expire(now, &self.config.fallback);
-            all = all.max(entry.limiter.next_available(now, n)?);
+            all = all.max(entry.limiter.next_available(now, n?)?);
         }
         Some(all)
     }
@@ -462,16 +547,16 @@ where
     }
 }
 
-/// The sum of the amounts of each resource, or `None` when the quantity cannot
-/// express one.
-fn total<R: Ord, Q: Quantity>(needs: &[(R, Q)]) -> Option<Vec<(&R, Q)>> {
+/// The sum of the amounts of each resource. `None` for a sum that the quantity
+/// cannot express.
+fn total<R: Ord, Q: Quantity>(needs: &[(R, Q)]) -> Vec<(&R, Option<Q>)> {
     let mut sums = BTreeMap::new();
     for (resource, n) in needs {
         *sums.entry(resource).or_insert(0) += u128::from(n.to_units());
     }
     let amount = |(resource, units)| {
         let n = Q::from_units_saturating(units);
-        (u128::from(n.to_units()) == units).then_some((resource, n))
+        (resource, (u128::from(n.to_units()) == units).then_some(n))
     };
     sums.into_iter().map(amount).collect()
 }

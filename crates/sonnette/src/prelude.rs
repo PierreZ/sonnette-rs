@@ -11,5 +11,5 @@
 
 pub use crate::{
     Allocator, Client, ClientConfig, EqualWeights, FairShare, Nanos, NanosDuration, Optimistic,
-    Pessimistic, Release, Request, ResourceConfig, Response, SafeCapacity,
+    Pessimistic, Refusal, Release, Request, ResourceConfig, Response, SafeCapacity,
 };

@@ -48,8 +48,8 @@ if let Some(request) = client.poll(start) {
 
 // Before each write. This asks nobody.
 let now = Nanos::from_secs(1);
-assert!(client.try_acquire(now, &"shop", &"writes", 30));
-assert!(!client.try_acquire(now, &"shop", &"writes", 1));
+assert!(client.try_acquire(now, &"shop", &"writes", 30).is_ok());
+assert!(client.try_acquire(now, &"shop", &"writes", 1).is_err());
 # Ok::<(), sonnette::ConfigError>(())
 ```
 
@@ -100,8 +100,8 @@ request forward. When you `remove` a resource, send the release that it returns,
 the same one again while that release can still arrive. For a pause, call
 `set_wants` with zero.
 
-**The work.** Call `try_acquire` before each piece of work. When it refuses,
-`next_available` says when to try again, to wait or to answer "retry after".
+**The work.** Call `try_acquire` before each piece of work. When it refuses, the
+`Refusal` says why, and `next_available` says when to try again, to wait or to answer "retry after".
 It reserves nothing, so call `try_acquire` again at that time.
 
 | Question | Answer |
@@ -113,6 +113,51 @@ It reserves nothing, so call `try_acquire` again at that time.
 | An allocator restarted? | Create a new `Allocator`, and keep its learning mode |
 | Which format? | Yours. The feature `serde` derives `Serialize` and `Deserialize` on the messages |
 
+## A machine that is full
+
+Several tenants can be within their quotas on one machine that cannot do the
+work of all. A `Machine` adds its limit under the quotas. Your program measures
+how busy the machine is, in percent, and says so at regular intervals. One call
+then checks both, and takes from both or from none:
+
+```rust
+use sonnette::prelude::*;
+use sonnette::{Machine, MachineConfig, Percent};
+
+# let start = Nanos::from_secs(0);
+# let mut client = Client::new("machine-1", ClientConfig::default().with_fallback(Optimistic));
+# client.add(start, "shop", "writes", 30);
+// Ask for a rebalance from 80 % on, and refuse work from 95 % on.
+let config = MachineConfig::new(Percent(80), Percent(95))?;
+let mut machine = Machine::new(start, config, EqualWeights);
+
+let now = Nanos::from_secs(5);
+machine.set_usage(now, Percent(87));
+
+// This write takes 1 from the quota, and costs the machine 1.
+match client.try_acquire_on(now, &mut machine, 1, &"shop", &[("writes", 1)]) {
+    Ok(()) => { /* do the write */ }
+    Err(Refusal::TenantOverQuota) => { /* the tenant slows down */ }
+    Err(Refusal::MachineBusy) => { /* try another machine */ }
+    Err(refusal @ (Refusal::NotInUse | Refusal::TooLarge)) => return Err(refusal.into()),
+}
+
+if machine.should_rebalance() {
+    // The heaviest tenant is first. Moving work is up to you.
+    let report = machine.report(now);
+    println!("{:?}", report.tenants);
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A machine at its limit admits half of what it did, and half again at each report
+that is still at the limit. The tenants share that fairly, so a quiet one is not
+refused because of a noisy one.
+[`examples/machine_limit.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/machine_limit.rs)
+shows it with a balancer, and
+[the design](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/machine-limit.md)
+says what to measure and how often.
+
 ## What it does not do
 
 - **No transport.** You send the messages. The feature `serde` makes them
@@ -123,6 +168,8 @@ It reserves nothing, so call `try_acquire` again at that time.
   [which allocator is active](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/failover.md#which-allocator-is-active).
 - **No timer, no thread and no lock.** You call `poll` when `next_poll` says
   so.
+- **No measure of a machine, and no move of work.** You give the usage, and you
+  get a report for your balancer.
 - **No guess of the demand.** You say what a client wants, with `set_wants`.
 - **No storage.** The allocator keeps its state in memory.
 

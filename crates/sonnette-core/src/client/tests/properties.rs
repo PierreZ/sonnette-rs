@@ -174,18 +174,21 @@ fn acquire_later<F: FallbackPolicy<u64>, G: Fn(u64, u64) -> u64>(
         // Not under this limit: not now, nor at its end.
         for now in [now, end.min(now.saturating_add(secs(100)))] {
             model.advance(now);
-            assert!(!client.try_acquire(now, &'t', &'r', n));
+            assert!(client.try_acquire(now, &'t', &'r', n).is_err());
         }
         return end.min(now.saturating_add(secs(100)));
     };
     if at > now {
         for before in [now, Nanos(now.0.midpoint(at.0)), Nanos(at.0 - 1)] {
             model.advance(before);
-            assert!(!client.try_acquire(before, &'t', &'r', n));
+            assert!(client.try_acquire(before, &'t', &'r', n).is_err());
         }
     }
     model.advance(at);
-    assert!(client.try_acquire(at, &'t', &'r', n), "{n} at {at:?}");
+    assert!(
+        client.try_acquire(at, &'t', &'r', n).is_ok(),
+        "{n} at {at:?}"
+    );
     model.admit(at, n);
     at
 }
@@ -247,7 +250,7 @@ fn run<F: FallbackPolicy<u64>>(
                 model.set_wants(now, wants);
             }
             Step::Acquire(n) => {
-                let admitted = client.try_acquire(now, &'t', &'r', n);
+                let admitted = client.try_acquire(now, &'t', &'r', n).is_ok();
                 log.push(format!("{now:?} {n} {admitted}"));
                 if admitted {
                     model.admit(now, n);
