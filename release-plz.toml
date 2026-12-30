@@ -1,0 +1,112 @@
+# Release-plz configuration.
+#
+# Two crates are public: `sonnette-core` (the sans-IO core) and `sonnette`
+# (the library that a program depends on). They share one version, one tag
+# and one GitHub release, `v{{ version }}`, on the `sonnette` package.
+#
+# The merge of the release pull request is the release: with
+# `release_always = false`, any other push to `main` publishes nothing. Only
+# Pierre merges a release pull request.
+[workspace]
+release_always = false
+git_release_enable = true
+git_release_draft = false
+pr_draft = true
+pr_labels = ["release"]
+changelog_update = true
+dependencies_update = true
+# Pre-1.0, the API is unstable.
+semver_check = false
+# A `feat` commit bumps the minor version, also below 1.0.
+features_always_increment_minor = true
+
+[[package]]
+name = "sonnette"
+version_group = "sonnette"
+changelog_path = "CHANGELOG.md"
+changelog_include = ["sonnette-core"]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "v{{ version }}"
+
+[[package]]
+name = "sonnette-core"
+version_group = "sonnette"
+git_tag_enable = false
+git_release_enable = false
+
+# The simulation is never released.
+[[package]]
+name = "sonnette-sim"
+release = false
+publish = false
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+"""
+
+body = """
+{% if version -%}
+    ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+    ## [unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+    ### {{ group | striptags | trim | upper_first }}
+    {% for commit in commits %}
+        - {% if commit.scope %}**{{commit.scope}}**: {% endif %}{{ commit.message | upper_first }}
+    {%- endfor %}
+{% endfor %}\n
+"""
+
+[[changelog.commit_parsers]]
+message = "^feat"
+group = "<!-- 0 -->🚀 Features"
+
+[[changelog.commit_parsers]]
+message = "^fix"
+group = "<!-- 1 -->🐛 Bug Fixes"
+
+[[changelog.commit_parsers]]
+message = "^doc"
+group = "<!-- 2 -->📚 Documentation"
+
+[[changelog.commit_parsers]]
+message = "^perf"
+group = "<!-- 3 -->⚡ Performance"
+
+[[changelog.commit_parsers]]
+message = "^refactor"
+group = "<!-- 4 -->🚜 Refactor"
+
+[[changelog.commit_parsers]]
+message = "^style"
+group = "<!-- 5 -->🎨 Styling"
+
+[[changelog.commit_parsers]]
+message = "^test"
+group = "<!-- 6 -->🧪 Testing"
+
+[[changelog.commit_parsers]]
+message = "^chore\\(release\\)"
+skip = true
+
+[[changelog.commit_parsers]]
+message = "^chore\\(deps.*\\)"
+skip = true
+
+[[changelog.commit_parsers]]
+message = "^chore|^ci"
+group = "<!-- 7 -->⚙️ Miscellaneous Tasks"
+
+[[changelog.commit_parsers]]
+message = ".*"
+group = "<!-- 8 -->📦 Other"

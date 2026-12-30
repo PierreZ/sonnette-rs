@@ -30,6 +30,12 @@ cargo test --workspace --all-features
 cargo doc --workspace --no-deps --all-features
 ```
 
+## Releases
+
+release-plz keeps a release pull request open with the next version and the
+changelog, from the Conventional Commits on `main`. Merging it publishes
+`sonnette-core` and `sonnette` at one version and tags `v{version}`.
+
 ## License
 
 [Apache-2.0](LICENSE). sonnette ports algorithms from Doorman: see
