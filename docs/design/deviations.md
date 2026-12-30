@@ -28,6 +28,7 @@ adds an entry in the same pull request.
 | D17 | behaviour | Learning mode includes its last instant |
 | D18 | behaviour, OQ-S31 | DRF runs between tenants, then between the clients of a tenant |
 | D19 | behaviour | One weight per tenant in DRF, not one per resource |
+| D20 | behaviour, OQ-S34 | The machine's limit follows a usage percentage, not a fixed rate |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -284,3 +285,21 @@ capacity while it is.
 **Why.** `Weights` has one weight per tenant for a resource alone too (D13),
  and the same tenants are weighted in both cases. Nobody asked for more, and a
  weight per resource can be added in the group algorithm later.
+
+## D20. The machine's limit follows a usage percentage
+
+**Source.** A DynamoDB node has a token bucket with a rate, checked with the
+buckets of the partition (ATC'22 §4.1.1). A percentage of the node's maximum
+only triggers a move, not a refusal (§4.3). Dynamo's controller goes from a
+measure and a threshold to an amount of work, for background tasks only
+(SOSP'07 §6.5).
+
+**sonnette.** The program gives the usage. At a first threshold the machine
+signals; at a second one it admits half of what it admitted, and half again at
+each report that is still at the threshold, split between tenants with
+`FairShare` ([machine-limit.md](machine-limit.md)).
+
+**Why.** Pierre asked for a percentage as the input, because a program knows
+how busy its machine is and not how many units per second it can do. Refusing
+on that percentage, the halving and the split are additions. They were compared
+with refusing everybody and with a proportional controller.

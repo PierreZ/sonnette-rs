@@ -418,6 +418,58 @@ in the message. Here the message carries durations and the client computes
 the expiry on its own clock (D2, D3), so the method takes the whole
 response.
 
+## The machine
+
+Planned: #87 and #88. [machine-limit.md](machine-limit.md) has the rules.
+
+```rust
+/// Whole percent. Can be above 100.
+pub struct Percent(pub u32);
+
+pub struct Machine<T, Q, I, W = EqualWeights> { … }
+
+impl Machine {
+    pub fn new(now: I, config: MachineConfig, weights: W) -> Self;
+    /// Ends the period that started at the last call.
+    pub fn set_usage(&mut self, now: I, usage: Percent);
+    /// For work without a quota. `Client` uses the same check.
+    pub fn try_acquire(&mut self, now: I, tenant: &T, cost: Q) -> bool;
+    pub fn next_available(&self, now: I, tenant: &T, cost: Q) -> Option<I>;
+    pub fn should_rebalance(&self) -> bool;
+    pub fn report(&self, now: I) -> MachineReport<T, D>;
+}
+
+impl MachineConfig {
+    pub fn new(signal: Percent, limit: Percent) -> Result<Self, MachineConfigError>;
+    pub fn with_margin(self, margin: Percent) -> Result<Self, MachineConfigError>; // default: 5
+}
+pub enum MachineConfigError { SignalAboveLimit, MarginNotBelowSignal }
+
+pub struct MachineReport<T, D> {
+    pub usage: Option<(Percent, D)>, // and its age
+    pub limiting: bool, pub rebalance: bool,
+    pub period: Option<D>, pub tenants: Vec<TenantLoad<T>>, // the heaviest first
+}
+pub struct TenantLoad<T> { pub tenant: T, pub admitted: u128, pub refused: u128 } // units
+
+pub enum Refusal { NotInUse, TooLarge, TenantOverQuota, MachineBusy }
+
+impl Client {
+    // The return type changes. Without a machine, never `MachineBusy`.
+    pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Result<(), Refusal>;
+    pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
+    /// The quotas and the machine together: from all of them or from none.
+    pub fn try_acquire_on(&mut self, now: I, machine: &mut Machine<T, Q, I, W>, cost: Q,
+                          tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal>;
+    pub fn next_available_on(&mut self, now: I, machine: &Machine<T, Q, I, W>, cost: Q,
+                             tenant: &T, needs: &[(R, Q)]) -> Option<I>;
+}
+```
+
+There is no trait for the rule that turns a usage into a budget: there is one
+rule, and the sources have no other to choose from. The split is `FairShare`
+and the bucket of a cap is `TokenBucket`; neither is a parameter.
+
 ## Conformance suites (`testing` feature)
 
 For each trait, a public function that takes an implementation (or a
@@ -440,10 +492,15 @@ a weight of zero.
 
 ## Later work
 
-The traits leave room for these, and none is in v0.1:
+The API leaves room for these, and none is in v0.1:
 
 - A `LocalLimiter` that follows measured latency: Bouncer's per-host
   admission by latency objectives, or Dynamo §6.5's feedback controller.
+- For the machine limit ([machine-limit.md](machine-limit.md)): a budget that
+  uses more of an overloaded machine than halving does, for example a
+  proportional controller below 100 % and halving at 100 % (ATC'22 §4.1.2);
+  several usages, each with its thresholds; an end to a limitation whose
+  reports stopped; a guaranteed minimum or a maximum per tenant on a machine.
 - A gauge limiter for work in flight (design.md:849-894), which needs a
   "done" call beside `try_acquire`.
 - An estimator of `wants` from observed demand
