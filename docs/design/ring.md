@@ -157,19 +157,23 @@ The library takes the list from the program: the allocators, their weights, and 
 version. It has no membership protocol, no failure detector and no transport (D12).
 Dynamo does it with gossip and an administrator who adds and removes nodes (§4.8.1).
 
-- **The version is a number that goes up with each new list.** A process ignores a
+- **The version is a number that goes up by exactly one with each new list.** A process ignores a
   list whose version is not above the one it has, because lists can arrive late or
   in the wrong order.
 - **One version is one list.** Two lists with the same version would never be
   brought together: this is an error of the program that the library cannot see.
-- **A client may skip versions. An allocator goes through every list, in order**
-  (OQ-S71). A list that it missed can have given one of its resources to another
-  allocator for a while. If the next list gives it back, the two lists that this
-  allocator knows both name it as the owner. `Ring::moves` between them says that
-  nothing moved, and it would go on with books that are out of date, without learning
-  mode. So the program also brings it the lists in between, and it calls `Ring::moves`
-  for each. An allocator that cannot get them gives up all that it owns and takes it
-  over again.
+- **Every process may skip versions, and an allocator notices it** (OQ-S71). A list that
+  it missed can have given one of its resources to another allocator for a while. If the
+  next list gives it back, both lists that this allocator knows name it as the owner, and
+  its books are out of date. So when the version goes up by more than one, `Ring::moves`
+  puts each resource that the allocator owns by both lists in `given_up` and in `gained`.
+  The program gives up first and takes over after that, as for any move, so the resource
+  starts again: empty books and learning mode, or a load from the storage.
+- **Versions with gaps are safe, and cost a learning mode.** With a revision that the
+  program shares with other data, every new list looks like one after a missed list. All
+  resources of all allocators then start again, and new clients wait for one lease length.
+  Count the lists apart to avoid it.
+- **A client that skips a list needs nothing special.** It keeps its leases in any case.
 - **A process has a list before it starts.** An allocator that restarts must not go
   back to an old list from its own disk without asking for the current one.
 
@@ -319,8 +323,8 @@ time, and up to 8.7 s after half a minute. That is the longer one only when `R` 
 short. In both cases what helps is **the list at the new owner before the clients get
 it**.
 
-An allocator that missed the list before is outside of this rule. It can think that it
-owned the resource all along, and then it does not learn when the clients come back to it.
+An allocator that missed the list before is outside of this rule. It starts again all that
+it owns when it gets this one ("The list"), as after a restart.
 
 It is a rule for the program, which knows how fast its lists travel. Lost messages use
 up the same time. Shrink windows (I3) are there as before, and learning mode can make
@@ -399,7 +403,8 @@ guarantees it.
 
 The simulation ([simulation.md](simulation.md)) has lists that travel at any speed, also
 to allocators that crash, start late or never hear of it. It found the missed list
-of "The list": an allocator that had missed one put a capacity out twice.
+of "The list": an allocator that had missed one put a capacity out twice. Allocators now
+jump over lists there and in the tests of the library, and `Ring::moves` notices it.
 
 ## With stored leases
 
@@ -426,8 +431,9 @@ load could be the one with the old list. So:
 The program without a ring has one list, with a version that never changes.
 
 With a new list, the program calls on a `StoredAllocator`, in this order:
-`set_list_version`; `give_up` for what is given up; `set_resource` for what is gained;
-then the loads that are due. **What an allocator gives up, it forgets with its
+`give_up` for what is given up; `set_list_version`; `set_resource` for what is gained;
+then the loads that are due. A resource that was given up can be loaded with a higher
+version only, so after a missed list the other order would leave it out. **What an allocator gives up, it forgets with its
 configuration.** Otherwise the resource would be due for a load under any later list,
 also one that names another owner, and with the same version this load would take the
 resource from that owner.

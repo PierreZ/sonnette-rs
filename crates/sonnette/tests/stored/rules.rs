@@ -350,6 +350,32 @@ fn a_resource_that_is_given_up_is_not_loaded_under_the_lists_that_follow() {
     assert_eq!(ask(&mut new, 103, 1, 80, None), Some(80));
 }
 
+/// `Ring::moves` then has the resource in both, and another allocator may have had it.
+#[test]
+fn after_a_missed_list_a_resource_is_loaded_again() {
+    let storage = complete(&['r']);
+    let mut allocator = loaded(&storage, &['r'], 100);
+    ask(&mut allocator, 101, 1, 80, None);
+    let load = |allocator: &mut Tested| {
+        allocator.set_resource(at(102), 'r', config(100));
+        assert_eq!(now(allocator.load(|| at(102), &'r')), Ok(true));
+    };
+    let mut other = self::allocator(&storage, &[]);
+    other.set_list_version(1);
+    load(&mut other);
+    assert_eq!(ask(&mut other, 103, 2, 20, None), Some(20));
+
+    allocator.give_up(&'r');
+    allocator.set_list_version(2);
+    assert!(!allocator.is_served(&'r'));
+    load(&mut allocator);
+    // It knows the lease that the other one granted.
+    assert_eq!(ask(&mut allocator, 104, 3, 100, None), Some(0));
+    let refresh = request(2, &[('r', 20, None)]);
+    let answer = now(other.on_request(at(104), &refresh)).expect("it works");
+    assert_eq!(answer.grants, []);
+}
+
 #[test]
 fn a_load_that_is_out_of_date_does_nothing() {
     let storage = complete(&['r', 's']);

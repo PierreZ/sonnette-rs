@@ -128,11 +128,43 @@ fn a_list_that_is_not_newer_moves_nothing() {
     for version in [0, 4, 5] {
         assert_eq!(ring.moves(&list(version, &["a1"]), &"a1", RESOURCES), None);
     }
-    // The versions need not be next to each other.
-    let moves = ring.moves(&list(9, &["a1", "a3"]), &"a1", RESOURCES);
-    let moves = moves.expect("a newer list");
-    assert_eq!(moves.gained, ["users"]);
-    assert_eq!(moves.given_up, [] as [&str; 0]);
+}
+
+/// `a1` keeps `events` and `carts`, or gives `carts` up, or gains `users`.
+#[test]
+fn a_missed_list_starts_again_what_stays() {
+    let list = |version, allocators: &[&'static str]| {
+        Ring::new(version, allocators.iter().map(|a| (*a, NonZeroU16::MIN)))
+    };
+    let none: [&str; 0] = [];
+    let ring = list(5, &["a1", "a2", "a3"]);
+    let moves = |version, allocators: &[&'static str]| {
+        let moves = ring.moves(&list(version, allocators), &"a1", RESOURCES);
+        let moves = moves.expect("a newer list");
+        (moves.given_up, moves.gained)
+    };
+
+    // The next version: only what moves.
+    let next = |allocators| moves(6, allocators);
+    assert_eq!(next(&["a1", "a2", "a3"]), (none.to_vec(), none.to_vec()));
+    assert_eq!(next(&["a1", "a3"]), (none.to_vec(), vec!["users"]));
+    assert_eq!(
+        next(&["a1", "a2", "a3", "a4"]),
+        (vec!["carts"], none.to_vec())
+    );
+
+    for version in [7, 9, u64::MAX] {
+        let later = |allocators| moves(version, allocators);
+        let kept = vec!["events", "carts"];
+        assert_eq!(later(&["a1", "a2", "a3"]), (kept.clone(), kept.clone()));
+        let gained = vec!["users", "events", "carts"];
+        assert_eq!(later(&["a1", "a3"]), (kept.clone(), gained));
+        assert_eq!(
+            later(&["a1", "a2", "a3", "a4"]),
+            (kept.clone(), vec!["events"])
+        );
+        assert_eq!(later(&["a2", "a3"]), (kept, none.to_vec()));
+    }
 }
 
 #[test]
@@ -257,12 +289,12 @@ proptest! {
     }
 
     /// Between any two lists: what each allocator had, less what it gives up,
-    /// plus what it gains, is what it has.
+    /// plus what it gains, is what it has. After a missed list it keeps nothing.
     #[test]
     fn moves_lead_from_one_list_to_the_next(
-        before in lists(), after in lists(), resources in resources(),
+        before in lists(), after in lists(), missed in 0..3_u64, resources in resources(),
     ) {
-        let (ring, next) = (ring_of(1, &before), ring_of(2, &after));
+        let (ring, next) = (ring_of(1, &before), ring_of(2 + missed, &after));
         let owned = |ring: &Ring<u16>, me: u16| -> BTreeSet<&String> {
             resources.iter().filter(|r| ring.owner(r) == Some(&me)).collect()
         };
@@ -272,6 +304,7 @@ proptest! {
             for resource in moves.given_up {
                 prop_assert!(mine.remove(resource), "{me} gives up what it had");
             }
+            prop_assert!(missed == 0 || mine.is_empty(), "{me} keeps {mine:?}");
             for resource in moves.gained {
                 prop_assert!(mine.insert(resource), "{me} gains what it had not");
             }

@@ -157,10 +157,10 @@ impl World {
         let next = 1 - self.owner;
         if told {
             let old = &mut self.allocators[self.owner];
-            old.set_list_version(self.version);
             for resource in RESOURCES {
                 old.give_up(&resource);
             }
+            old.set_list_version(self.version);
         }
         let next_one = &mut self.allocators[next];
         next_one.set_list_version(self.version);
