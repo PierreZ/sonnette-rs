@@ -180,17 +180,32 @@ than `wants`: the table does not cap it.
 ### `RefreshPolicy`
 
 ```rust
+pub struct RefreshState<I: Timestamp> {
+    pub now: I,
+    pub last_request: Option<I>, pub last_response: Option<I>,
+    /// The smallest one granted.
+    pub refresh_interval: Option<I::Duration>,
+    /// In a row, and the time of the last one.
+    pub failures: u32, pub last_failure: Option<I>,
+    /// Both since the last request.
+    pub resource_added: bool, pub demand_change: DemandChange,
+}
 pub trait RefreshPolicy<I: Timestamp> {
-    /// When to send the next request, given what the client knows.
+    /// When to send the next request. At or before `now`: it is due.
     fn next_request(&self, state: &RefreshState<I>) -> I;
 }
 ```
 
-`RefreshState` holds: the time of the last request and of the last
-response, the smallest refresh interval granted, the number of failures in
-a row, whether a resource was added since the last request, and by how
-much `wants` changed since the last request. The default is the table of
-[lease-protocol.md](lease-protocol.md), "When the client asks".
+The client builds the state while no request waits for an answer.
+`DemandChange::between(before, now)` is the ratio of two `wants`, the same up
+and down; it is ordered, and a client with several resources passes the
+largest. The type of the quantity does not reach the trait.
+
+`DoormanRefresh<D>`, the default, is the table of
+[lease-protocol.md](lease-protocol.md), "When the client asks". Its
+parameters are `with_minimum_interval(d)`, `with_backoff(base,
+growth_percent, maximum)` and `with_demand_change(percent)`; the factors are
+in percent because there is no `f64` (D5).
 
 ### `LocalLimiter`
 
@@ -324,7 +339,7 @@ a weight of zero.
 | `algorithm` | The share never exceeds `wants`; for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only (at most as many units as there are claims); pure |
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
 | `fallback_policy` | The same arguments give the same limit; for a policy that the caller of the suite declares bounded, the limit is a `Rate` that is never above `wants` |
-| `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |
+| `refresh_policy` | The next request is never before the last one; after a failure, the wait is never below the backoff that the caller of the suite declares, unless a resource was added; pure |
 | `local_limiter` | Over any interval, the admitted amount is at most the largest burst plus the integral of the rate; a rate of zero admits nothing; a refused call takes nothing; `next_available` is consistent with `try_acquire`; a time that goes back adds nothing |
 
 ## Later work

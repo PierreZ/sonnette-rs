@@ -140,6 +140,7 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S22 | Examples | Each published crate has at least one runnable example | Pierre asked for examples for both `sonnette-core` and `sonnette` (project chat) |
 | OQ-S23 | Does a new token bucket start full or empty? | Empty, also after a limit of `Unlimited` | Sources: nothing. A full one would let a client that restarts admit a burst that the allocator never granted |
 | OQ-S24 | Does the status of a resource count leases that have expired but are not cleaned yet? | No. `status` skips them and changes nothing | Doorman's `Status` sums the store as it is (resource.go:190-204), up to one cleaning late. The caller gives the time, so the exact answer is available |
+| OQ-S25 | Can a large change of demand cut short the wait after a failure? | No. A resource that is added does | design.md:386-389 lets a client ask before the *refresh interval* has expired, and says nothing about the wait after a failure. In the Go client only a new resource cuts that wait (client.go:231-237). A spike of demand must not add load to an allocator that is in trouble |
 
 ### Not confirmed in a source
 

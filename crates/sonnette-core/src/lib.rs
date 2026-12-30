@@ -16,6 +16,7 @@ mod limit;
 mod limiter;
 mod message;
 mod quantity;
+mod refresh;
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -31,6 +32,7 @@ pub use limit::Limit;
 pub use limiter::{LocalLimiter, TokenBucket};
 pub use message::{Grant, Release, Request, ResourceRequest, Response};
 pub use quantity::Quantity;
+pub use refresh::{DemandChange, DoormanRefresh, RefreshPolicy, RefreshState};
 pub use store::{LeaseStore, MemoryStore, StoredLease};
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
 pub use weights::{EqualWeights, Weights};
