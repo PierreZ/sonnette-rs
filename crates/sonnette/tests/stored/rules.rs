@@ -305,16 +305,49 @@ fn a_resource_that_is_given_up_waits_for_a_newer_list() {
     let mut allocator = loaded(&storage, &['r'], 100);
     ask(&mut allocator, 101, 1, 80, None);
     allocator.set_list_version(1);
-    allocator.give_up(&'r');
+    let given_up = allocator.give_up(&'r');
+    assert_eq!(given_up.len(), 1);
     let nothing = request(1, &[('r', 80, None)]);
     let answer = now(allocator.on_request(at(102), &nothing)).expect("it works");
     assert_eq!(answer.grants, []);
     assert_eq!(allocator.loads(), []);
     // The leases stay in the storage.
     assert_eq!(storage.has('r', 1, 1), Some(80));
+    // Added again under the same list, it is still not to be loaded.
+    for (resource, config) in given_up {
+        allocator.set_resource(at(102), resource, config);
+    }
+    assert_eq!(allocator.loads(), []);
     allocator.set_list_version(2);
     assert_eq!(now(allocator.load(|| at(103), &'r')), Ok(true));
     assert_eq!(ask(&mut allocator, 104, 2, 100, None), Some(20));
+}
+
+/// A list that comes later and still names another owner gives nothing back.
+#[test]
+fn a_resource_that_is_given_up_is_not_loaded_under_the_lists_that_follow() {
+    let storage = complete(&['r', 's']);
+    let mut old = loaded(&storage, &['r', 's'], 100);
+    let mut new = allocator(&storage, &['r', 's']);
+    new.set_list_version(1);
+    for resource in ['r', 's'] {
+        assert_eq!(now(new.load(|| at(101), &resource)), Ok(true));
+    }
+    // It learns from the storage that it lost `r`, and from the list the rest.
+    let refresh = request(1, &[('r', 80, None)]);
+    let answer = now(old.on_request(at(102), &refresh)).expect("it works");
+    assert_eq!(answer.grants, []);
+    assert!(!old.is_served(&'r') && old.is_served(&'s'));
+    old.set_list_version(1);
+    for resource in ['r', 's'] {
+        assert_eq!(old.give_up(&resource).len(), 1);
+        assert_eq!(old.give_up(&resource).len(), 0);
+    }
+    for version in 1..4 {
+        old.set_list_version(version);
+        assert_eq!(old.loads(), []);
+    }
+    assert_eq!(ask(&mut new, 103, 1, 80, None), Some(80));
 }
 
 #[test]
@@ -334,6 +367,7 @@ fn a_load_that_is_out_of_date_does_nothing() {
     // It was given up.
     allocator.give_up(&'r');
     assert!(!allocator.finish_load(at(100), &load, leases(5)));
+    allocator.set_resource(at(100), 'r', config(100));
     allocator.set_list_version(1);
     assert!(!allocator.finish_load(at(100), &load, leases(5)));
     // Another one was faster: this one changes nothing.

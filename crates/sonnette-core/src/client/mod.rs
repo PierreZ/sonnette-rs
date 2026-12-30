@@ -2,16 +2,17 @@
 
 mod config;
 mod entry;
+mod inner;
+mod ring;
 
 pub use config::ClientConfig;
+pub use ring::RingClient;
 
 use crate::{
-    DemandChange, DoormanRefresh, FallbackPolicy, Id, Limit, LocalLimiter, Machine, Quantity,
-    RefreshPolicy, RefreshState, Refusal, Release, Request, ResourceRequest, Response,
-    SafeCapacity, Timestamp, TokenBucket, Weights,
+    DoormanRefresh, FallbackPolicy, Id, Limit, LocalLimiter, Machine, Quantity, RefreshPolicy,
+    Refusal, Release, Request, Response, SafeCapacity, Timestamp, TokenBucket, Weights,
 };
-use entry::Entry;
-use std::collections::BTreeMap;
+use inner::Inner;
 
 /// Asks an allocator for capacity, and admits work within what it got.
 ///
@@ -29,6 +30,8 @@ use std::collections::BTreeMap;
 /// earlier than the allocator does, by the largest clock drift
 /// (`docs/design/invariants.md`, I2). Without a lease, the
 /// [`FallbackPolicy`] gives the limit (I4).
+///
+/// For the allocators of a [`Ring`](crate::Ring), use a [`RingClient`].
 ///
 /// The type parameters are the identifiers of clients (`C`), tenants (`T`)
 /// and resources (`R`), the quantity (`Q`), the time (`I`), the fallback
@@ -50,30 +53,8 @@ pub struct Client<
 > where
     I: Timestamp,
 {
-    id: C,
-    config: ClientConfig<I::Duration, F, P, L>,
-    /// The latest time seen.
-    last: Option<I>,
-    /// No tenant without a resource.
-    entries: BTreeMap<T, BTreeMap<R, Entry<Q, I, L>>>,
-    next_seq: u64,
-    /// The request that waits for its answer.
-    waiting: Option<Waiting<I>>,
-    last_request: Option<I>,
-    last_response: Option<I>,
-    /// The smallest one of the grants held after the last response.
-    refresh_interval: Option<I::Duration>,
-    /// In a row, since the last response.
-    failures: u32,
-    last_failure: Option<I>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Waiting<I> {
-    seq: u64,
-    sent: I,
-    /// The request has failed from this time on.
-    deadline: I,
+    /// There is one allocator, and it has no name.
+    inner: Inner<(), C, T, R, Q, I, F, P, L>,
 }
 
 /// What a client holds of one (tenant, resource).
@@ -119,17 +100,7 @@ where
     #[must_use]
     pub fn new(id: C, config: ClientConfig<I::Duration, F, P, L>) -> Self {
         Self {
-            id,
-            last: None,
-            entries: BTreeMap::new(),
-            next_seq: config.first_seq,
-            waiting: None,
-            last_request: None,
-            last_response: None,
-            refresh_interval: None,
-            failures: 0,
-            last_failure: None,
-            config,
+            inner: Inner::new(id, config),
         }
     }
 
@@ -142,15 +113,7 @@ where
     ///
     /// Source: Doorman client.go:231-237 and 280-286 (`addResource`).
     pub fn add(&mut self, now: I, tenant: T, resource: R, wants: Q) -> bool {
-        let now = self.advance(now);
-        let resources = self.entries.entry(tenant).or_default();
-        if resources.contains_key(&resource) {
-            return false;
-        }
-        let limiter = self.config.limiter.clone();
-        let entry = Entry::new(now, wants, limiter, &self.config.fallback);
-        resources.insert(resource, entry);
-        true
+        self.inner.add(now, Some(()), tenant, resource, wants)
     }
 
     /// Changes the demand, in units per second. Zero is allowed. The next
@@ -159,10 +122,7 @@ where
     ///
     /// Source: Doorman client.go:527-537 (`Ask`); design.md:386-388.
     pub fn set_wants(&mut self, now: I, tenant: &T, resource: &R, wants: Q) {
-        let now = self.advance(now);
-        if let Some(entry) = find(&mut self.entries, tenant, resource) {
-            entry.set_wants(now, wants, &self.config.fallback);
-        }
+        self.inner.set_wants(now, tenant, resource, wants);
     }
 
     /// Stops using a resource for a tenant. Returns the release to send, or
@@ -176,16 +136,8 @@ where
     /// Source: Doorman client.go:288-304 (`removeResource`);
     /// design.md:397-412; `docs/design/open-questions.md`, OQ-S27.
     pub fn remove(&mut self, now: I, tenant: &T, resource: &R) -> Option<Release<C, T, R>> {
-        self.advance(now);
-        let resources = self.entries.get_mut(tenant)?;
-        let (resource, _) = resources.remove_entry(resource)?;
-        if resources.is_empty() {
-            self.entries.remove(tenant);
-        }
-        Some(Release {
-            client: self.id.clone(),
-            resources: vec![(tenant.clone(), resource)],
-        })
+        let (_, release) = self.inner.remove(now, tenant, resource)?;
+        Some(release)
     }
 
     /// The request to send now, if one is due.
@@ -198,40 +150,8 @@ where
     /// Source: Doorman client.go:216-278 and 313-326;
     /// `docs/design/lease-protocol.md`, "When the client asks".
     pub fn poll(&mut self, now: I) -> Option<Request<C, T, R, Q>> {
-        let now = self.advance(now);
-        self.fail_on_timeout(now);
-        if self.waiting.is_some()
-            || self.entries.is_empty()
-            || self.config.refresh.next_request(&self.refresh_state(now)) > now
-        {
-            return None;
-        }
-        let mut listed = Vec::new();
-        for (tenant, resources) in &mut self.entries {
-            for (resource, entry) in resources {
-                entry.expire(now, &self.config.fallback);
-                entry.asked = Some(entry.wants);
-                listed.push(ResourceRequest {
-                    tenant: tenant.clone(),
-                    resource: resource.clone(),
-                    wants: entry.wants,
-                    has: entry.lease.map(|lease| lease.capacity),
-                });
-            }
-        }
-        let seq = self.next_seq;
-        self.next_seq = seq.wrapping_add(1);
-        self.last_request = Some(now);
-        self.waiting = Some(Waiting {
-            seq,
-            sent: now,
-            deadline: now.saturating_add(self.config.request_timeout),
-        });
-        Some(Request {
-            client: self.id.clone(),
-            seq,
-            resources: listed,
-        })
+        let ((), request) = self.inner.poll(now)?;
+        Some(request)
     }
 
     /// When [`poll`](Self::poll) will next return a request if nothing else
@@ -244,16 +164,7 @@ where
     /// Source: Doorman client.go:266-276 (the timer of `run`).
     #[must_use]
     pub fn next_poll(&self, now: I) -> Option<I> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let mut state = self.refresh_state(self.latest(now));
-        if let Some(waiting) = self.waiting {
-            state.now = state.now.max(waiting.deadline);
-            state.failures = state.failures.saturating_add(1);
-            state.last_failure = Some(waiting.deadline);
-        }
-        Some(self.config.refresh.next_request(&state).max(state.now))
+        self.inner.next_poll(now)
     }
 
     /// Applies the answer of the allocator.
@@ -266,38 +177,7 @@ where
     /// Source: Doorman client.go:351-395; design.md:382;
     /// `docs/design/deviations.md`, D3 and D4.
     pub fn on_response(&mut self, now: I, response: &Response<T, R, Q, I::Duration>) {
-        let now = self.advance(now);
-        self.fail_on_timeout(now);
-        let Some(waiting) = self.waiting.take_if(|it| it.seq == response.seq) else {
-            return;
-        };
-        self.last_response = Some(now);
-        self.failures = 0;
-        self.last_failure = None;
-
-        let mut intervals = Vec::new();
-        for grant in &response.grants {
-            let entry = find(&mut self.entries, &grant.tenant, &grant.resource)
-                // One that was added after the request, perhaps again after a
-                // release that freed this very grant.
-                .filter(|entry| entry.asked.is_some());
-            let Some(entry) = entry else { continue };
-            let fallback = &self.config.fallback;
-            // The old lease ends at its own expiry, not at `now`.
-            entry.expire(now, fallback);
-            let usable = self.config.usable(grant.lease_length);
-            let lease = Lease {
-                capacity: grant.capacity,
-                expiry: waiting.sent.saturating_add(usable),
-                refresh_interval: grant.refresh_interval,
-            };
-            entry.apply(now, lease, grant.safe_capacity, fallback);
-            intervals.push(grant.refresh_interval);
-        }
-        let held = self.entries.values().flat_map(BTreeMap::values);
-        let held = held.filter_map(|entry| entry.lease.filter(|lease| lease.is_valid(now)));
-        intervals.extend(held.map(|lease| lease.refresh_interval));
-        self.refresh_interval = intervals.into_iter().min();
+        self.inner.on_response(now, response);
     }
 
     /// Tells the client that the request `seq` could not be sent, or that the
@@ -306,11 +186,7 @@ where
     ///
     /// Source: Doorman client.go:334-349; `docs/design/deviations.md`, D11.
     pub fn on_send_failed(&mut self, now: I, seq: u64) {
-        let now = self.advance(now);
-        self.fail_on_timeout(now);
-        if self.waiting.is_some_and(|waiting| waiting.seq == seq) {
-            self.fail(now);
-        }
+        self.inner.on_send_failed(now, seq);
     }
 
     /// Admits `n` units of work, or admits none and says why. It never waits.
@@ -323,10 +199,7 @@ where
     ///
     /// The [`Refusal`], which is never [`Refusal::MachineBusy`].
     pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Result<(), Refusal> {
-        let now = self.advance(now);
-        let entry = find(&mut self.entries, tenant, resource).ok_or(Refusal::NotInUse)?;
-        entry.expire(now, &self.config.fallback);
-        entry.acquire(now, n)
+        self.inner.try_acquire(now, tenant, resource, n)
     }
 
     /// As [`try_acquire`](Self::try_acquire), for work that needs several
@@ -342,7 +215,7 @@ where
     /// The first [`Refusal`], in the order of its variants, over all of
     /// `needs`. It is never [`Refusal::MachineBusy`].
     pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Result<(), Refusal> {
-        self.acquire_if(now, tenant, needs, || true)
+        self.inner.acquire_if(now, tenant, needs, || true)
     }
 
     /// As [`try_acquire_all`](Self::try_acquire_all), for work that this
@@ -373,7 +246,7 @@ where
         tenant: &T,
         needs: &[(R, Q)],
     ) -> Result<(), Refusal> {
-        self.acquire_if(now, tenant, needs, || {
+        self.inner.acquire_if(now, tenant, needs, || {
             machine.try_acquire(now, tenant, cost)
         })
     }
@@ -397,9 +270,7 @@ where
     /// `docs/design/deviations.md`, D10; `docs/design/open-questions.md`,
     /// OQ-S28.
     pub fn next_available(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> Option<I> {
-        let latest = self.advance(now);
-        let at = self.earliest(latest, tenant, &[(resource, Some(n))])?;
-        Some(if at == latest { now } else { at })
+        self.inner.next_available(now, tenant, resource, n)
     }
 
     /// As [`next_available`](Self::next_available), for
@@ -409,9 +280,7 @@ where
     /// Source: `docs/design/dimensions.md`; `docs/design/deviations.md`, D10;
     /// `docs/design/open-questions.md`, OQ-S28.
     pub fn next_available_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> Option<I> {
-        let latest = self.advance(now);
-        let at = self.earliest(latest, tenant, &total(needs))?;
-        Some(if at == latest { now } else { at })
+        self.inner.next_available_all(now, tenant, needs)
     }
 
     /// As [`next_available_all`](Self::next_available_all), for
@@ -441,10 +310,7 @@ where
     ///
     /// Source: Doorman client.go:128-131 (`Capacity`); design.md:281-291.
     pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Option<Limit<Q>> {
-        let now = self.advance(now);
-        let entry = find(&mut self.entries, tenant, resource)?;
-        entry.expire(now, &self.config.fallback);
-        Some(entry.limit)
+        self.inner.limit(now, tenant, resource)
     }
 
     /// The lease that the client holds, or `None` when it has none or when it
@@ -454,121 +320,8 @@ where
     /// Source: Doorman design.md:262-268 (`has`).
     #[must_use]
     pub fn lease(&self, now: I, tenant: &T, resource: &R) -> Option<Lease<Q, I>> {
-        let now = self.latest(now);
-        let entry = self.entries.get(tenant)?.get(resource)?;
-        entry.lease.filter(|lease| lease.is_valid(now))
+        self.inner.lease(now, tenant, resource)
     }
-
-    /// Takes all of `needs` if the quotas have room and then `last` agrees.
-    /// `last` is asked only when the quotas have room.
-    fn acquire_if(
-        &mut self,
-        now: I,
-        tenant: &T,
-        needs: &[(R, Q)],
-        last: impl FnOnce() -> bool,
-    ) -> Result<(), Refusal> {
-        let now = self.advance(now);
-        let amounts = total(needs);
-        let refusals = amounts.iter().filter_map(|&(resource, n)| {
-            let Some(entry) = find(&mut self.entries, tenant, resource) else {
-                return Some(Refusal::NotInUse);
-            };
-            entry.expire(now, &self.config.fallback);
-            entry.refusal(now, n)
-        });
-        if let Some(first) = refusals.min() {
-            return Err(first);
-        }
-        if !last() {
-            return Err(Refusal::MachineBusy);
-        }
-        // None of these refuses: all have just said that they have room.
-        for (resource, n) in amounts {
-            if let (Some(entry), Some(n)) = (find(&mut self.entries, tenant, resource), n) {
-                entry.acquire(now, n)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// When all of `amounts` are available, each resource listed once. `now` is
-    /// the latest time seen.
-    fn earliest(&mut self, now: I, tenant: &T, amounts: &[(&R, Option<Q>)]) -> Option<I> {
-        let mut all = now;
-        for &(resource, n) in amounts {
-            let entry = find(&mut self.entries, tenant, resource)?;
-            entry.expire(now, &self.config.fallback);
-            all = all.max(entry.limiter.next_available(now, n?)?);
-        }
-        Some(all)
-    }
-
-    /// The latest time seen, `now` included (OQ-S12).
-    fn latest(&self, now: I) -> I {
-        self.last.map_or(now, |last| last.max(now))
-    }
-
-    fn advance(&mut self, now: I) -> I {
-        let now = self.latest(now);
-        self.last = Some(now);
-        now
-    }
-
-    /// Counts the failure at the deadline and not at `now`, so that the retry
-    /// does not depend on when the program calls.
-    fn fail_on_timeout(&mut self, now: I) {
-        if let Some(waiting) = self.waiting.filter(|waiting| waiting.deadline <= now) {
-            self.fail(waiting.deadline);
-        }
-    }
-
-    fn fail(&mut self, at: I) {
-        self.waiting = None;
-        self.failures = self.failures.saturating_add(1);
-        self.last_failure = Some(at);
-    }
-
-    fn refresh_state(&self, now: I) -> RefreshState<I> {
-        let entries = || self.entries.values().flat_map(BTreeMap::values);
-        RefreshState {
-            now,
-            last_request: self.last_request,
-            last_response: self.last_response,
-            refresh_interval: self.refresh_interval,
-            failures: self.failures,
-            last_failure: self.last_failure,
-            resource_added: entries().any(|entry| entry.asked.is_none()),
-            demand_change: entries()
-                .filter_map(|entry| Some(DemandChange::between(entry.asked?, entry.wants)))
-                .max()
-                .unwrap_or(DemandChange::NONE),
-        }
-    }
-}
-
-/// The sum of the amounts of each resource. `None` for a sum that the quantity
-/// cannot express.
-fn total<R: Ord, Q: Quantity>(needs: &[(R, Q)]) -> Vec<(&R, Option<Q>)> {
-    let mut sums = BTreeMap::new();
-    for (resource, n) in needs {
-        *sums.entry(resource).or_insert(0) += u128::from(n.to_units());
-    }
-    let amount = |(resource, units)| {
-        let n = Q::from_units_saturating(units);
-        (resource, (u128::from(n.to_units()) == units).then_some(n))
-    };
-    sums.into_iter().map(amount).collect()
-}
-
-/// The entry of a (tenant, resource). It borrows the map only, and clones no
-/// identifier.
-fn find<'a, T: Ord, R: Ord, E>(
-    entries: &'a mut BTreeMap<T, BTreeMap<R, E>>,
-    tenant: &T,
-    resource: &R,
-) -> Option<&'a mut E> {
-    entries.get_mut(tenant)?.get_mut(resource)
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 # A ring of allocators
 
-Which allocator owns a resource is built: `Ring` in `sonnette-core` (#72). Planned
-for v0.1: the client of several allocators in #73, an example in #74, the simulation
-in #75. This file is the design of all of it.
+Built: which allocator owns a resource (`Ring`, #72), and the client of several
+allocators (`RingClient`, #73). Planned for v0.1: an example in #74, the simulation in
+#75. This file is the design of all of it.
 
 A ring spreads **many resources** over many allocators. It never splits one
 resource: each resource has one owner. One resource with too many clients for one
@@ -192,8 +192,13 @@ one lease length ([failover.md](failover.md)). `Allocator::take_over` does this.
 is the restart of an allocator: clients get back what they say they have, and new
 clients get zero.
 
-So the program must give every allocator the configuration of every resource that it
-could own. The configurations must be the same.
+So the program must have the configuration of every resource on every allocator that
+could own it, and pass it to the call. The configurations must be the same.
+
+There is no type for the allocator's side. With a new list, the program calls
+`Ring::moves`, then `give_up` for what is given up and `take_over` for what is gained,
+with no saved lease. An allocator that starts owns nothing, and gains the resources of
+which it is the owner.
 
 Shares are right again two rounds after learning mode ends, three if a client was not
 heard during it, as after a restart.
@@ -298,6 +303,13 @@ Why:
    and before learning mode does. So the new owner knows every lease when it starts to
    use its algorithm.
 
+**This is for a new owner that answers.** One that has no list yet, or an old one,
+answers without a grant, and the client asks again after the floor. One that does not
+run yet does not answer at all. The wait is then the request timeout and the backoff,
+which grows: up to 8.7 s after half a minute, in place of the floor of 5 s. That takes
+the 37 s of the first row down to 33 s. So start a new allocator before the clients get
+its list.
+
 It is a rule for the program, which knows how fast its lists travel. Lost messages use
 up the same time. Shrink windows (I3) are there as before, and learning mode can make
 one longer: a client that did not hear that it was lowered claims the old capacity, and
@@ -362,6 +374,10 @@ learning mode and no release, the first time that anything was out twice was 52 
 first process had the list. No client lost its lease with `W` = 37 s, the bound above (500
 runs); with 45 s it happened in 4 runs of 500, and with 55 s in 53.
 
+The library itself is tested the same way, in `crates/sonnette/tests/ring/`: any lists
+at any time, with and without a storage, lost and late messages. 4 000 runs of each
+property held, among them the two bounds of "The safe case", 37 s and 33 s.
+
 ## With stored leases
 
 A program can bring a storage ([failover.md](failover.md), "Stored leases"). With it the window closes:
@@ -385,6 +401,13 @@ load could be the one with the old list. So:
   list.
 
 The program without a ring has one list, with a version that never changes.
+
+With a new list, the program calls on a `StoredAllocator`, in this order:
+`set_list_version`; `give_up` for what is given up; `set_resource` for what is gained;
+then the loads that are due. **What an allocator gives up, it forgets with its
+configuration.** Otherwise the resource would be due for a load under any later list,
+also one that names another owner, and with the same version this load would take the
+resource from that owner.
 
 ## Examples
 

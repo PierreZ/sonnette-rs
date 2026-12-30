@@ -100,7 +100,8 @@ one version (OQ-P2).
   the program gives, and a report for a balancer
   ([machine-limit.md](machine-limit.md)). One call checks both.
 - Several allocators, as a ring or as a tree
-  ([hierarchy.md](hierarchy.md), [ring.md](ring.md), [tree.md](tree.md)). Planned, not built yet.
+  ([hierarchy.md](hierarchy.md), [ring.md](ring.md), [tree.md](tree.md)). The ring is
+  built, the tree is planned.
 - The simulation with its judges and its oracle.
 
 ## Out of scope for v0.1

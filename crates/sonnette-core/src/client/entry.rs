@@ -6,10 +6,12 @@ use crate::{Expired, FallbackPolicy, Limit, LocalLimiter, Quantity, Refusal, Tim
 /// Source: Doorman design.md:262-268 (`ClientResourceState`); client.go:491-504
 /// (`resourceImpl`).
 #[derive(Debug)]
-pub(super) struct Entry<Q, I: Timestamp, L> {
+pub(super) struct Entry<A, Q, I: Timestamp, L> {
+    /// The allocator to ask, or `None` if there is none.
+    pub(super) owner: Option<A>,
     pub(super) wants: Q,
-    /// The `wants` of the last request, or `None` if it did not list this
-    /// entry.
+    /// The `wants` of the last request to the owner, or `None` if it did not
+    /// list this entry.
     pub(super) asked: Option<Q>,
     /// Dropped by [`expire`](Self::expire), which every call that uses it runs
     /// first.
@@ -23,10 +25,17 @@ pub(super) struct Entry<Q, I: Timestamp, L> {
     pub(super) limiter: L,
 }
 
-impl<Q: Quantity, I: Timestamp, L: LocalLimiter<Q, I>> Entry<Q, I, L> {
+impl<A, Q: Quantity, I: Timestamp, L: LocalLimiter<Q, I>> Entry<A, Q, I, L> {
     /// An entry with no lease, so in the fallback state.
-    pub(super) fn new(now: I, wants: Q, limiter: L, fallback: &impl FallbackPolicy<Q>) -> Self {
+    pub(super) fn new(
+        now: I,
+        owner: Option<A>,
+        wants: Q,
+        limiter: L,
+        fallback: &impl FallbackPolicy<Q>,
+    ) -> Self {
         let mut entry = Self {
+            owner,
             wants,
             asked: None,
             lease: None,
