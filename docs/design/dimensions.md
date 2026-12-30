@@ -5,7 +5,7 @@ bytes per second, open streams. This file describes the two ways to share
 them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
-The groups are designed here and not built yet: issues #29 to #34.
+The groups are designed here and not built yet: issues #30 to #33.
 
 ## Independent resources
 
@@ -40,59 +40,292 @@ properly.
 
 Pierre asked for it in the first version on 2026-12-30.
 
-Source: Ghodsi et al., technical report UCB/EECS-2011-18, §4, §4.2, §4.3, §6.1, §6.2.
+Source: Ghodsi et al., technical report UCB/EECS-2011-18. A bare § in the rest
+of this file is a section of it.
 
 - The **dominant share** of a tenant is the largest of its shares over all
-  resources: its share of writes, its share of bytes, and so on.
+  resources: its share of writes, its share of bytes, and so on (§4).
 - DRF applies max-min fairness to the dominant shares (§4).
-- The paper's example: 9 CPUs and 18 GB. User A needs (1 CPU, 4 GB) per
-  task, user B (3 CPUs, 1 GB). DRF gives A three tasks and B two. A holds
-  2/3 of the memory, B 2/3 of the CPUs (§4.1).
 - Weighted DRF divides each share by the weight of the user (§4.3).
 
-For sonnette a "task" is a unit of work and the demand vector of a tenant
-is the ratio between its wants on each resource.
+A **resource group** is a set of resources that are decided together. A
+resource is in one group at most, and one in no group is independent.
+
+### Words
+
+For a group with resources `j` and tenants `i`:
+
+| Symbol | Meaning |
+|---|---|
+| `C(j)` | The capacity |
+| `D(i,j)` | The wants: what tenant `i` would use if nothing limited it |
+| `w(i)` | The weight of the tenant |
+| `μ(i)` | The dominant share if it had all it wants: the largest `D(i,j) / C(j)` |
+| `x(i)` | The part of its wants that it gets, from 0 to 1. The same on every resource |
+
+The paper has tasks that each need the same vector of resources, and gives a
+number of tasks (§4.1). For sonnette the wants are the vector, and the tenant
+gets the part `x` of all of it: a rate can be divided (OQ-S29). So a group is
+right for resources that are **used by the same work**. A tenant that writes
+in one place and streams bytes in another, with no link between the two, is
+slowed on both when one is full. Independent resources fit it better.
 
 ### Which algorithm
 
 The paper has two forms of DRF. The scheduler of §4.2 gives out whole tasks
 one at a time. **Progressive filling** (§6.1) assumes resources that can be
-divided in small amounts. A rate is divisible, so sonnette follows §6.1:
+divided in small amounts. A rate is divisible, so sonnette follows §6.1.
 
-1. The dominant share of every tenant grows at the same speed, in
-   proportion to its weight (§4.3). Its other resources grow in proportion
-   to its demand vector.
-2. When a resource is full, every tenant that uses it stops growing.
-3. The others continue, until nobody can grow.
+There is one **level** for all tenants. It starts at zero and rises:
 
-A tenant also stops when it has all that it wants; what it leaves goes to
-the others. The paper says this in §4.1. Its proofs (§6.2) assume demands
-without a limit, so the properties below are tested for bounded demands,
-not taken as proved.
+1. The dominant share of tenant `i` is `level × w(i)`, so it has the part
+   `x(i) = level × w(i) / μ(i)` of its wants, on every resource (§6.1; §4.3
+   for the weight).
+2. When a resource is full, every tenant that wants some of it stops (§6.1).
+   One that wants none of it goes on (§4.2).
+3. A tenant with `x(i) = 1` has all it wants and stops. What it leaves goes to
+   the others (§4.1).
+4. The end is when everybody has stopped.
 
-### What is checked
+A resource with no capacity is full from the start: a tenant that wants some
+of it gets nothing on the whole group (OQ-S30).
 
-- The example of §4.1, exactly.
-- With one resource, the result is FairShare.
-- Every tenant that does not have all it wants has a **bottleneck**
-  resource (§6.1, Theorem 1): it is full, and no tenant that uses it has a
-  larger weighted dominant share.
-- Sharing incentive, Pareto efficiency and envy-freeness (§6.2), within the
-  rounding.
-- Resource monotonicity is **not** checked: DRF does not have it (§6.5).
+### In integers
 
-### What the paper does not say
+The shares are whole units, rounded down (D5). This is FairShare's method
+([algorithms.md](algorithms.md)) with one more dimension. Each tenant has, for
+each resource, the number `e(i,j)`: what it would use of `j` if it held the
+whole of its dominant resource `d`:
 
-These need a decision in the detailed design (#29):
+```text
+e(i,j) = C(d) × D(i,j) / D(i,d)       counted in 2^-32 of a unit, rounded up
+```
 
-- A tenant has several clients. The proposal is DRF between tenants, then
-  inside a tenant with the tenant's shares as the capacities.
-- Leases: the grant is bounded on each resource by what is available, as for
-  independent resources. So while shares move, a tenant can hold a vector that is out of
-  proportion. The convergence argument of [algorithms.md](algorithms.md)
-  applies to each resource, because the DRF shares depend on the wants only.
-- A zero demand for one resource is allowed (§4.2). The tenant is then not
-  stopped when that resource is full.
+On its dominant resource, `e` is the capacity. Then, with `left(j)` the
+capacity that is not given yet, and `rate(j)` the sum of `w × e(·,j)` over the
+tenants that still run:
+
+```text
+sort the tenants by D(i,d) / (C(d) × w(i)), the level at which each has all
+it wants (ties by position)
+
+repeat until no tenant runs:
+  tight = the resources with less left than the running tenants want
+  none tight: everybody who runs gets all it wants. End
+  j     = the tight resource with the lowest left(j) / rate(j)
+  i     = the first tenant that runs
+  if i has all it wants at the level left(j) / rate(j) or before:
+    i gets D(i,·) and stops
+  else, for each running tenant k that wants some of j, in order:
+    level = the lowest left(l) / rate(l) over the tight resources l it wants
+    k gets min(D(k,l), left(l), level × w(k) × e(k,l)) for each l, and stops
+
+a tenant that stops leaves the sums: left(l) −= what it got,
+                                     rate(l) −= w × e
+```
+
+- **Never more than the capacity**, because of `min(…, left(l))`.
+- **Units that rounding drops stay in `left`** for the tenants that come
+  later, as in FairShare.
+- **With one resource the result is FairShare's, unit for unit.** There `e` is
+  the capacity for everybody, and `level × w × e` is
+  `left × weight / remaining weight`.
+- "Tight" also makes the simple case exact: when all the wants fit, everybody
+  gets them, whatever the rounding of `e`.
+- Every comparison is between products of integers, so ties do not depend on
+  the machine. With `u64` quantities and weights the products need up to 256
+  bits. The implementation has a small private function for that.
+
+**How far from the exact shares.** On a resource that is full, fewer units
+ stay unused than there are tenants. But one unit of a scarce resource can
+ stand for many units of another: if a tenant writes 25 kB at a time, one
+ write/s more or less moves its bytes by 25 kB/s. So the error is stated on
+ the part `x`: with `n` tenants and `s` the smallest wants of anybody that is
+ not zero, it is about `n / s`. This is measured, not proved: the largest was
+ `1.8 × n / s` on 32 000 random groups of up to 8 tenants and 3 resources. The
+ tests allow `4 × n / s`.
+
+The advice for a program: pick a unit so small that the wants are thousands of
+units. A tenant whose share of one resource rounds down to zero can do no
+work.
+
+### Examples
+
+Each result comes from an exact calculation with fractions and from the
+integer method above.
+
+**The paper's example (§4.1).** 9 CPUs, 18 GB. A needs (1 CPU, 4 GB) per task
+ and B (3 CPUs, 1 GB). Each wants nine tasks.
+
+```text
+     wants      μ                 gets       tasks   dominant share
+A    (9, 36)    36/18 = 2         (3, 12)    3       2/3, memory
+B    (27, 9)    27/9  = 3         (6, 2)     2       2/3, CPU
+```
+
+The CPUs are full at the level 2/3. Four GB are left, and nobody can use them
+without a CPU.
+
+**A tenant whose demand is met.** The same, but A wants one task only.
+
+```text
+     wants      gets             dominant share
+A    (1, 4)     (1, 4)           2/9: it has all it wants
+B    (27, 9)    (8, 2 2/3)       8/9. In integers (8, 2)
+```
+
+**A zero demand**, with the numbers of §6.2, Theorem 9. Two resources of 24.
+ The tenants need (2, 0), (1, 2) and (0, 2) per task.
+
+```text
+     wants      gets, all three   gets, without T3
+T1   (48, 0)    (18, 0)           (16, 0)
+T2   (24, 48)   (6, 12)           (8, 16)
+T3   (0, 48)    (0, 12)
+```
+
+The second resource is full at the level 1/2. T2 and T3 stop. T1 wants none of
+it and goes on to 3/4. When T3 leaves, T1 gets **less**: with a zero demand
+DRF has no population monotonicity (Theorem 9).
+
+**Weights.** Two resources of 100. A wants (100, 50) with the weight 3, B
+ wants (50, 100) with the weight 1.
+
+```text
+     exact               in integers    dominant share
+A    (600/7, 300/7)      (85, 42)       6/7 = 3 × 2/7
+B    (100/7, 200/7)      (15, 30)       2/7
+```
+
+The first resource is full. A gets `100 × 300 / 350 = 85`. B is next and gets
+the 15 that are left, with the 30 that go with them.
+
+**Writes and bytes.** 1 000 writes/s, 10 MB/s. A wants 1 000 writes/s of 2 kB,
+ B wants 400 writes/s of 25 kB. The last column is the part of its work that
+ each tenant can do with what it holds.
+
+```text
+     wants            two independent FairShares    DRF, in integers
+A    (1000, 2 MB)     (600, 2 MB)     60 %          (714, 1 428 571)    71 %
+B    (400, 10 MB)     (400, 8 MB)     80 %          (286, 7 150 000)    71 %
+```
+
+With independent resources A holds 0.8 MB/s that it cannot use, because it has
+no writes for them, and B holds 80 writes/s that it cannot use.
+
+### The clients of a tenant
+
+The paper has no level below the user. sonnette runs DRF twice, as it runs
+FairShare twice ([algorithms.md](algorithms.md), "Two levels"; D7, D18):
+
+1. Between **tenants**. The wants of a tenant are, on each resource, the sum
+   of the wants of its clients.
+2. Inside the **tenant**, between its clients, with the tenant's shares as the
+   capacities and the weight 1 for each.
+
+**What it costs.** When the clients of a tenant all have the same mix of
+ resources, they can use all of the tenant's shares. When their mixes differ,
+ a part can stay unused. Example: the tenant's shares are (100, 50), its first
+ client wants (100, 0) and its second (100, 100):
+
+```text
+first client     (66.7, 0)
+second client    (33.3, 33.3)     and 16.7 of the second resource are unused
+```
+
+No other tenant gets these 16.7. How much it is in practice, on 120 random
+groups per line (three tenants with eight clients each, half of the wants
+fit):
+
+| The mix of each client differs from its tenant's by up to | Used of the fullest resource |
+|---|---|
+| 0 % | 100 % |
+| 20 % | 99.4 % |
+| 50 % | 98.7 % |
+| 100 % | 97.1 % |
+
+It has no fixed bound: many clients that use only one resource can leave
+almost nothing of it to a client that needs both. The alternative gives every
+client the same part `x` of its wants as its tenant. It leaves nothing unused,
+but it is not max-min fairness inside a tenant, so a group of one resource
+would no longer behave as FairShare. OQ-S31 has the choice.
+
+### In the allocator
+
+For each entry (tenant, resource) of a request, when the resource is in a
+group:
+
+1. **Clean** the expired leases of every resource of the group, not only of
+   the one that is asked.
+2. **Build the wants of the requester**, one per resource of the group: from
+   this request if it has an entry for the same tenant, else from the lease in
+   the store, else zero. So the first entry of a request is already decided
+   with the wants of all the others. The wants of the other clients come from
+   the store.
+3. **Share** at the two levels. In learning mode the grant is the `has`, as
+   for any resource.
+4. **Bound** the share by what is available on this resource, record, answer.
+
+Consequences:
+
+- **A request that names only some resources of the group** changes only their
+  wants. The others keep the last known ones until their lease expires.
+- **A release or an expiry on one resource** makes the wants on it zero. The
+  tenant is then no longer stopped by it.
+- **The grant is bounded on each resource apart** (OQ-S32). While shares move,
+  a client can hold a vector out of proportion. It is in proportion again
+  after three rounds.
+- **Each resource keeps its own** capacity, lease length, refresh interval,
+  learning mode and safe capacity (OQ-S33). A member that is not configured is
+  not counted.
+- **Capacity.** A new capacity of one resource moves the shares on all of the
+  group. The books of each resource stay within its own capacity, by step 4.
+
+### Convergence
+
+The argument of [algorithms.md](algorithms.md), "How fast the shares
+converge", needs two facts: the share of a client depends on the wants, the
+weights and the capacities only, not on who holds what; and on each resource
+the shares add up to its capacity at most. DRF at two levels has both. So, for
+each resource of the group:
+
+1. In the first round the allocator learns all the wants of the group.
+2. In the second, each client gets at most its share, on each resource.
+3. In the third, what the others hold leaves room for the whole share.
+
+**Three rounds**, or two if the wants were known. A round is one in which
+ every client refreshes **every resource** of the group that it uses, which a
+ `Client` always does: it sends all of them
+ ([lease-protocol.md](lease-protocol.md), "Messages"). A prototype of the two
+ levels and the bound agreed on 3 000 random groups with random orders of
+ requests.
+
+### Properties
+
+The proofs of §6.2 assume users who always want more (§6). Here the wants are
+bounded, so the arguments are given again. They are about the split between
+tenants, with exact numbers.
+
+- **Bottleneck** (§6.1, Theorem 1). Every tenant that does not have all it
+  wants wants some of a resource that is full, and no tenant that wants some
+  of that resource has a larger dominant share for its weight. The level never
+  goes down: those who stopped before did so at a lower level.
+- **Pareto efficiency** (§6.2, Theorem 3). It follows: such a tenant can get
+  more only if somebody who uses its bottleneck gets less.
+- **Sharing incentive** (§6.2, Theorem 4). A tenant has at least the dominant
+  share `min(μ(i), w(i) / W)`, with `W` the sum of the weights. Until the
+  level `1 / W` no resource can be full, because each tenant uses at most
+  `w(i) / W` of it.
+- **No envy** (§6.2, Theorem 5). A tenant that does not have all it wants
+  could not do more with the shares of another one, scaled by their weights.
+  If the other uses its bottleneck, its level is not higher, so it holds no
+  more of the dominant resource. If not, it holds none of the bottleneck,
+  which the tenant needs.
+- **One resource**: max-min fairness.
+
+Not properties of DRF, so nothing checks them: a tenant can get less when the
+capacity goes up (resource monotonicity, §6.5), and when another tenant leaves
+if some demand is zero (population monotonicity, §6.2, Theorem 9).
 
 ## Why the API already fits
 
@@ -105,14 +338,18 @@ These need a decision in the detailed design (#29):
 | One capacity per resource | Yes |
 | A grant per resource | The response is a list of grants, one per resource |
 
-What a group adds, without changing an existing signature:
+What a group adds, without changing an existing signature
+([api.md](api.md), "`GroupAlgorithm`"):
 
-- A second kind of policy, which sees all resources of a group at once. The
-  per-resource `Algorithm` trait stays for the independent case.
-- A way to say which resources are decided together (a resource group in
-  the configuration). Resources outside a group stay independent.
-- The store keeps, per tenant, the wants on each resource of the group. It
-  already keeps them per resource.
+- A second kind of algorithm, the trait `GroupAlgorithm`, which sees all
+  resources of a group at once, and its default `Drf`. The `Algorithm` trait stays
+  for a resource on its own. The paper itself has other policies for several
+  resources: asset fairness (§5.1) and competitive equilibrium (§5.2).
+- `Allocator::set_group`, which names the resources that are decided together,
+  and `Allocator::remove_group`.
+
+The messages, the client and the `LeaseStore` do not change: the store of each
+resource already has the wants per (tenant, client).
 
 What must stay true for this to work:
 

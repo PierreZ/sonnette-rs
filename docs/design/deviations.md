@@ -26,6 +26,8 @@ adds an entry in the same pull request.
 | D15 | Rust idiom | Time is not in whole seconds |
 | D16 | determinism | Leases are visited in key order |
 | D17 | behaviour | Learning mode includes its last instant |
+| D18 | behaviour, OQ-S31 | DRF runs between tenants, then between the clients of a tenant |
+| D19 | behaviour | One weight per tenant in DRF, not one per resource |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -258,3 +260,27 @@ duration is still learned. The next instant is not.
 **Why.** A lease that the old allocator granted just before the restart is
 valid up to and including that instant. The algorithm must not hand out its
 capacity while it is.
+
+## D18. DRF at two levels (OQ-S31)
+
+**Source.** DRF shares between users, and a user is one participant
+ (UCB/EECS-2011-18, §4).
+
+**sonnette.** DRF runs between the tenants, then between the clients of each
+ tenant with the tenant's shares as the capacities
+ ([dimensions.md](dimensions.md), "The clients of a tenant").
+
+**Why.** The same reason as D7. The cost: between tenants the result has the
+ properties of §6.2, but when the clients of one tenant use the resources in
+ different mixes, a part of the tenant's shares can stay unused.
+
+## D19. One weight per tenant in DRF
+
+**Source.** A user has a weight for each resource (UCB/EECS-2011-18, §4.3).
+
+**sonnette.** A tenant has one weight, from the `Weights` trait, for every
+ resource. This is a special case that §4.3 names.
+
+**Why.** `Weights` has one weight per tenant for a resource alone too (D13),
+ and the same tenants are weighted in both cases. Nobody asked for more, and a
+ weight per resource can be added in the group algorithm later.
