@@ -157,7 +157,7 @@ of the mixed shape, on top of these (`ring.rs`):
 
 The list and its way to the processes are the program's part (D12): shared memory, with
 the delays of the plan. A process that starts gets the newest list. An allocator goes through
-the lists that it missed (OQ-S70). There is no storage: stored leases on a ring come with
+the lists that it missed (OQ-S71). There is no storage: stored leases on a ring come with
 #104.
 
 The oracle has the owner of each resource by each list, with an MD5 that is not that of the

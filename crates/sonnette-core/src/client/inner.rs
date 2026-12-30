@@ -3,8 +3,8 @@
 use super::entry::Entry;
 use super::{ClientConfig, Lease};
 use crate::{
-    DemandChange, FallbackPolicy, Id, Limit, LocalLimiter, Quantity, RefreshPolicy, RefreshState,
-    Refusal, Release, Request, ResourceRequest, Response, Timestamp,
+    DemandChange, FallbackPolicy, Grant, Id, Limit, LocalLimiter, Quantity, RefreshPolicy,
+    RefreshState, Refusal, Release, Request, ResourceRequest, Response, Timestamp,
 };
 use core::num::NonZeroU64;
 use std::collections::BTreeMap;
@@ -174,6 +174,56 @@ where
         }
     }
 
+    /// Gives every tenant the demand that `wants` has for this resource: one that
+    /// is not in it wants zero, and a new one is added.
+    ///
+    /// Source: `docs/design/tree.md`, "What a node asks".
+    pub(super) fn replace_wants(
+        &mut self,
+        now: I,
+        owner: Option<&A>,
+        resource: &R,
+        wants: &BTreeMap<T, Q>,
+    ) {
+        let now = self.advance(now);
+        for (tenant, resources) in &mut self.entries {
+            if let Some(entry) = resources.get_mut(resource) {
+                let wants = wants.get(tenant).copied().unwrap_or(Q::ZERO);
+                entry.set_wants(now, wants, &self.config.fallback);
+            }
+        }
+        for (tenant, wants) in wants {
+            if find(&mut self.entries, tenant, resource).is_none() {
+                let (tenant, resource) = (tenant.clone(), resource.clone());
+                self.add(now, owner.cloned(), tenant, resource, *wants);
+            }
+        }
+    }
+
+    /// Stops using a resource for every tenant, with no release.
+    pub(super) fn forget_resource(&mut self, resource: &R) {
+        self.entries.retain(|_, resources| {
+            resources.remove(resource);
+            !resources.is_empty()
+        });
+    }
+
+    /// What the last request to its owner asked zero of, and still wants none.
+    pub(super) fn asked_zero(&self) -> impl Iterator<Item = (&T, &R)> {
+        let zero =
+            |entry: &Entry<A, Q, I, L>| entry.asked == Some(Q::ZERO) && entry.wants == Q::ZERO;
+        self.entries.iter().flat_map(move |(tenant, resources)| {
+            let idle = resources.iter().filter(move |(_, entry)| zero(entry));
+            idle.map(move |(resource, _)| (tenant, resource))
+        })
+    }
+
+    /// When the request that waits for an answer from this owner fails.
+    pub(super) fn waits_until(&self, owner: &A) -> Option<I> {
+        let waiting = self.links.get(owner)?.waiting?;
+        Some(waiting.deadline)
+    }
+
     /// The release, and the owner to send it to.
     pub(super) fn remove(
         &mut self,
@@ -251,15 +301,22 @@ where
         times.min()
     }
 
-    pub(super) fn on_response(&mut self, now: I, response: &Response<T, R, Q, I::Duration>) {
+    /// Returns whether the response counts. Each grant that does goes to `applied`,
+    /// with the end of its lease on this client's clock.
+    pub(super) fn on_response(
+        &mut self,
+        now: I,
+        response: &Response<T, R, Q, I::Duration>,
+        mut applied: impl FnMut(&Grant<T, R, Q, I::Duration>, I),
+    ) -> bool {
         let now = self.advance(now);
         self.fail_on_timeout(now);
         let mut links = self.links.iter_mut();
         let Some((owner, link)) = links.find(|(_, link)| link.is_waiting_for(response.seq)) else {
-            return;
+            return false;
         };
         let Some(waiting) = link.waiting.take() else {
-            return;
+            return false;
         };
         link.last_response = Some(now);
         link.failures = 0;
@@ -283,6 +340,7 @@ where
                 refresh_interval: grant.refresh_interval,
             };
             entry.apply(now, lease, grant.safe_capacity, fallback);
+            applied(grant, lease.expiry);
             intervals.push(grant.refresh_interval);
         }
         let own = self.entries.values().flat_map(BTreeMap::values);
@@ -290,6 +348,7 @@ where
         let held = own.filter_map(|entry| entry.lease.filter(|lease| lease.is_valid(now)));
         intervals.extend(held.map(|lease| lease.refresh_interval));
         link.refresh_interval = intervals.into_iter().min();
+        true
     }
 
     pub(super) fn on_send_failed(&mut self, now: I, seq: u64) {

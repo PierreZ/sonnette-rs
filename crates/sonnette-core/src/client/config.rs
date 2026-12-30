@@ -34,11 +34,18 @@ impl<Q: Quantity, I: Timestamp> Default
     for ClientConfig<I::Duration, SafeCapacity, DoormanRefresh<I::Duration>, TokenBucket<Q, I>>
 {
     fn default() -> Self {
+        Self::with_default_timing(SafeCapacity, TokenBucket::default())
+    }
+}
+
+impl<D: Duration, F, L> ClientConfig<D, F, DoormanRefresh<D>, L> {
+    /// The defaults that do not depend on what the client does with a lease.
+    pub(super) fn with_default_timing(fallback: F, limiter: L) -> Self {
         Self {
-            fallback: SafeCapacity,
+            fallback,
             refresh: DoormanRefresh::default(),
-            limiter: TokenBucket::default(),
-            request_timeout: I::Duration::from_nanos(5_000_000_000),
+            limiter,
+            request_timeout: D::from_nanos(5_000_000_000),
             max_clock_drift: 50_000,
             first_seq: 0,
         }

@@ -139,7 +139,7 @@ impl<A: Id + RingKey> Ring<A> {
     ///
     /// Source: Dynamo SOSP'07 §4.2 (what moves when a node joins or leaves);
     /// `docs/design/ring.md`, "The list" and "A resource moves";
-    /// `docs/design/open-questions.md`, OQ-S70.
+    /// `docs/design/open-questions.md`, OQ-S71.
     #[must_use]
     pub fn moves<R: RingKey>(
         &self,

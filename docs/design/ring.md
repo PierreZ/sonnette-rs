@@ -163,7 +163,7 @@ Dynamo does it with gossip and an administrator who adds and removes nodes (§4.
 - **One version is one list.** Two lists with the same version would never be
   brought together: this is an error of the program that the library cannot see.
 - **A client may skip versions. An allocator goes through every list, in order**
-  (OQ-S70). A list that it missed can have given one of its resources to another
+  (OQ-S71). A list that it missed can have given one of its resources to another
   allocator for a while. If the next list gives it back, the two lists that this
   allocator knows both name it as the owner. `Ring::moves` between them says that
   nothing moved, and it would go on with books that are out of date, without learning
@@ -313,7 +313,7 @@ Why:
 
 **The second `R` is for a new owner that answers and has no list yet, or an old one.** It
 gives no grant. The client still holds its lease, so it waits for the refresh interval of
-that one before it asks again (OQ-S71). An owner that does not run yet does not answer at
+that one before it asks again (OQ-S72). An owner that does not run yet does not answer at
 all. The wait is then the request timeout and the backoff, which grows: 6 s the first
 time, and up to 8.7 s after half a minute. That is the longer one only when `R` is
 short. In both cases what helps is **the list at the new owner before the clients get
