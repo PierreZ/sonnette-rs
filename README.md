@@ -1,3 +1,36 @@
-# admission-control
+# sonnette
 
-Global admission control with capacity leases, as a sans-IO Rust library. Work in progress.
+sonnette is a Rust library for global admission control with capacity
+leases. A central allocator splits a fixed capacity between tenants whose
+work arrives on many machines, by handing out time-limited leases. Each
+machine enforces its leases locally, so admitting work costs no network call.
+
+It is the design of Google's Doorman and of DynamoDB's Global Admission
+Control, rebuilt as a sans-IO library that is tested by deterministic
+simulation. It brings no protocol, no async runtime and no storage: you pass
+the time and the messages in, and you get values back.
+
+**Work in progress: nothing is published yet.**
+
+| Crate | Content |
+|---|---|
+| `sonnette` | The library that a program depends on |
+| `sonnette-core` | The sans-IO core: state machines, traits, default implementations |
+| `sonnette-sim` | The simulation under moonpool. Never published |
+
+The design, and the source of each mechanism, is in
+[docs/design](docs/design/README.md).
+
+## Build and test
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo doc --workspace --no-deps --all-features
+```
+
+## License
+
+[Apache-2.0](LICENSE). sonnette ports algorithms from Doorman: see
+[NOTICE](NOTICE).

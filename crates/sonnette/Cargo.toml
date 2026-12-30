@@ -1,0 +1,21 @@
+[package]
+name = "sonnette"
+description = "Global admission control with capacity leases: quotas for tenants spread over many machines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+serde = ["sonnette-core/serde"]
+testing = ["sonnette-core/testing"]
+
+[dependencies]
+sonnette-core.workspace = true
+
+[lints]
+workspace = true

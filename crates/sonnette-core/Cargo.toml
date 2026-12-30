@@ -1,0 +1,20 @@
+[package]
+name = "sonnette-core"
+description = "Global admission control with capacity leases: the sans-IO, deterministic core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+# `Serialize` and `Deserialize` on the messages and the configuration.
+serde = []
+# The conformance suites of the traits, as public functions.
+testing = []
+
+[lints]
+workspace = true
