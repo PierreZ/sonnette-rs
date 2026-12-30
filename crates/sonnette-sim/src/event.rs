@@ -331,6 +331,12 @@ pub const TOGETHER: &str = "work on several resources";
 pub const RESOURCES: [&str; 3] = ["one resource", "two resources", "three resources"];
 /// Two tenants want most, for their capacity, of different resources.
 pub const HEAVIEST_DIFFERS: &str = "heaviest resource differs";
+/// Some resources are shared together, by `Drf`.
+pub const GROUP: &str = "resource group";
+/// And another one is shared alone.
+pub const BESIDE_GROUP: &str = "resource beside a group";
+/// Two tenants have a different dominant resource in the group.
+pub const DOMINANT_DIFFERS: &str = "dominant resource differs";
 /// A client lied about what it holds.
 pub const FORGED: &str = "claim forged";
 /// A client asked before the refresh interval was over, because its demand had

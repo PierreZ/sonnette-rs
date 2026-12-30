@@ -5,8 +5,8 @@ bytes per second, open streams. This file describes the two ways to share
 them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
-`Drf` and the groups in the allocator are built. The examples (#32) and the
-simulation (#33) are not yet.
+`Drf` and the groups in the allocator are built, and the simulation runs them
+(#33). The examples (#32) are not there yet.
 
 ## Independent resources
 
@@ -148,7 +148,11 @@ a tenant that stops leaves the sums: left(l) −= what it got,
 
 This is measured, not proved. The largest was `1.0 × n × r / s` on 22 million
 random groups of up to 8 tenants and 3 resources, and `1.5 × n × r / s` in a
-search for bad ones. The tests allow `4 × n × r / s`. Without `r` it is wrong:
+search for bad ones. The tests allow `4 × n × r / s`. For a client, after both
+levels, `n` counts the tenants and the clients of its tenant, and `r` and `s` are
+over all of these. The largest error was then `0.6 × n × r / s` on 94 000 random
+groups of up to 5 tenants with 5 clients each, with wants of a million units and
+more. The oracle of the simulation allows `4 × n × r / s` here too. Without `r` it is wrong:
 the error went above `4 × n / s` in one random group of 15 000. An example, with
 all weights 1:
 
