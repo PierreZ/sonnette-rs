@@ -245,19 +245,19 @@ if($('water')){
 
 if($('demo')){
   // Requests of three tenants on three machines. The quota is what sonnette does today: FairShare between the
-  // tenants, then between the machines of each, and a token bucket. The busy machine is planned, not built:
+  // tenants, then between the machines of each, and a token bucket. The machine limit follows
   // docs/design/machine-limit.md, with a usage report every 3 s.
   const el=$('demo'),capacity=10,signal=80,limit=95,margin=5,period=3,window=5;
   const demand=[8,3,2],extra=[0,0,0];              // requests per second, and % of machine used by other work
   const ty=[80,200,320],my=ty,tx=92,mx=214,mr=354,sx=470;
   const cell=v=>`<td class="n">${v}</td>`;
-  el.innerHTML='<div class="row"><button id="d-play"></button><button id="d-more">Tenant A sends more</button><button id="d-busy">Machine 2 gets busy (planned)</button></div>'
+  el.innerHTML='<div class="row"><button id="d-play"></button><button id="d-more">Tenant A sends more</button><button id="d-busy">Machine 2 gets busy</button></div>'
     +'<svg viewBox="0 0 576 372" style="display:block;width:100%;max-width:680px;height:auto;margin:auto" role="img" aria-label="Requests go from three tenants to three machines. Each machine allows them or refuses them">'
     +'<text class="s m" x="46" y="24">Tenants</text><text class="s m" x="284" y="24">Machines, with sonnette</text><text class="s m" x="516" y="24">Your service</text>'
     +names.map((n,i)=>`<rect class="f${colours[i]}" x="0" y="${ty[i]-28}" width="${tx}" height="56"/><text class="w h m" x="46" y="${ty[i]+6}">${n}</text>`).join('')
     +my.map((y,i)=>`<rect class="bx" x="${mx}" y="${y-42}" width="${mr-mx}" height="84"/><text class="h m" x="284" y="${y-18}">Machine ${i+1}</text><rect class="zn" x="${mx+12}" y="${y-6}" width="116" height="14"/><rect id="d-u${i}" x="${mx+12}" y="${y-6}" height="14"/><path class="ln" d="M${mx+12+116*signal/100} ${y-9}v20"/><path class="ln" style="stroke:var(--bad)" d="M${mx+12+116*limit/100} ${y-9}v20"/><text class="s m" id="d-t${i}" x="284" y="${y+31}"></text>`).join('')
     +`<rect style="fill:var(--box)" x="${sx}" y="52" width="92" height="296"/><text class="w h m" x="516" y="206">Work</text><g id="d-dots"></g></svg>`
-    +'<p style="margin:10px 0 6px"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle class="fa" cx="7" cy="7" r="6"/></svg> allowed &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path class="d-x" d="M2 2L12 12M12 2L2 12"/></svg> tenant over its quota &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect class="d-q" x="2" y="2" width="10" height="10"/></svg> machine busy (planned)</p>'
+    +'<p style="margin:10px 0 6px"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle class="fa" cx="7" cy="7" r="6"/></svg> allowed &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path class="d-x" d="M2 2L12 12M12 2L2 12"/></svg> tenant over its quota &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect class="d-q" x="2" y="2" width="10" height="10"/></svg> machine busy</p>'
     +'<p id="d-say" style="min-height:3.2em"></p>'
     +'<div class="tbl"><table><thead><tr><th>Per second</th><th class="n">Sent</th><th class="n">Quota</th><th class="n">Allowed</th><th class="n">Refused</th></tr></thead><tbody></tbody></table></div>';
   const body=el.querySelector('tbody'),layer=$('d-dots');

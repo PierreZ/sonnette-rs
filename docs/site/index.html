@@ -22,6 +22,7 @@
 <ul>
 <li><b>Fair between tenants.</b> What one tenant does not want goes to the others. Using more machines does not give a tenant more.</li>
 <li><b>Several resources at once.</b> Writes and bytes used by the same work can be shared together, with Dominant Resource Fairness.</li>
+<li><b>Safe machines.</b> A machine that gets full admits less, shares it fairly, and tells your balancer which tenants are the heaviest.</li>
 <li><b>Built for failures.</b> A lease that is not renewed ends by itself. A client without a lease falls back to what you chose.</li>
 <li><b>No IO.</b> No network, thread, clock or async runtime. You pass the time and the messages in, and you get values back.</li>
 </ul>
@@ -29,7 +30,7 @@
 <h2 id="see">See it work</h2>
 <p>Three tenants send requests to three machines, and share 10 per second. Each machine decides alone, from its lease.</p>
 <div class="live" id="demo"></div>
-<p class="soft">Quotas between tenants work today. The machine limit is planned and not built yet: at 80 % a machine tells the balancer to move work, and at 95 % it admits half of what it did, shared fairly between the tenants, and halves again while it is still full. The numbers and both limits are examples.</p>
+<p class="soft">Two limits work together: the quota of each tenant, and the machine. At 80 % a machine tells the balancer to move work, and at 95 % it admits half of what it did, shared fairly between the tenants, and halves again while it is still full. The numbers and both limits are examples.</p>
 
 <h2>Install</h2>
 <pre><code>cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre>
@@ -37,7 +38,7 @@
 <p class="soft">Planned for the first version, and not built yet: several allocators, as a hash ring or as a tree.</p>
 
 <h2 id="start">Quick start</h2>
-<pre><code id="code">use sonnette::prelude::*;
+<pre><code class="rust">use sonnette::prelude::*;
 
 let start = Nanos::from_secs(0);
 
@@ -67,14 +68,41 @@ if let Some(request) = client.poll(start) {
 
 // Before each write. This asks nobody.
 let now = Nanos::from_secs(1);
-assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 30));
-assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre>
+assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 30).is_ok());
+assert!(client.try_acquire(now, &amp;"shop", &amp;"writes", 1).is_err());</code></pre>
 <p>Put it in a function that returns <code>Result&lt;(), sonnette::ConfigError&gt;</code>. Two examples go further:</p>
 <ul>
 <li><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/quick_start.rs">quick_start</a>: two tenants, and an allocator that stops answering.</li>
 <li><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/service.rs">service</a>: the loops of a real program, with threads and channels.</li>
 </ul>
 <p><a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/README.md#wiring-it-up">Wiring it up</a> answers the usual questions about clocks, threads, lost messages and restarts.</p>
+
+<h2 id="machine">When a machine is full</h2>
+<p>Several tenants can be within their quotas on one machine that cannot do the work of all. A <code>Machine</code> adds its limit under the quotas. Your program says how busy the machine is, in percent, and one call then checks both. It takes from both, or from none.</p>
+<pre><code class="rust">use sonnette::prelude::*;
+use sonnette::{Machine, MachineConfig, Percent};
+
+// Ask for a rebalance from 80 % on, and refuse work from 95 % on.
+let config = MachineConfig::new(Percent(80), Percent(95))?;
+let mut machine = Machine::new(start, config, EqualWeights);
+
+let now = Nanos::from_secs(5);
+machine.set_usage(now, Percent(87));
+
+// This write takes 1 from the quota, and costs the machine 1.
+match client.try_acquire_on(now, &amp;mut machine, 1, &amp;"shop", &amp;[("writes", 1)]) {
+    Ok(()) =&gt; { /* do the write */ }
+    Err(Refusal::TenantOverQuota) =&gt; { /* the tenant slows down */ }
+    Err(Refusal::MachineBusy) =&gt; { /* try another machine */ }
+    Err(refusal @ (Refusal::NotInUse | Refusal::TooLarge)) =&gt; return Err(refusal.into()),
+}
+
+if machine.should_rebalance() {
+    // The heaviest tenant is first. Moving work is up to you.
+    let report = machine.report(now);
+    println!("{:?}", report.tenants);
+}</code></pre>
+<p>A refusal says why, so the caller knows if the tenant should slow down or if another machine could do the work. A machine at its limit admits half of what it did, shared fairly between the tenants. The report names the heaviest tenants, for your balancer. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/machine_limit.rs">machine_limit</a> is a full example, and <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/machine-limit.md">the design</a> says what to measure and how often.</p>
 
 <h2>How it works</h2>
 <ol>
@@ -107,6 +135,7 @@ assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre>
 <ul>
 <li>The transport that carries requests and responses.</li>
 <li>The election: at most one allocator may be active for a resource.</li>
+<li>The measure of how busy a machine is, and the balancer that moves work, if you use the machine limit.</li>
 <li>The loop that calls <code>poll</code> when <code>next_poll</code> says so.</li>
 </ul>
 
@@ -120,8 +149,8 @@ assert!(!client.try_acquire(now, &amp;"shop", &amp;"writes", 1));</code></pre>
 </main>
 <footer><a href="https://github.com/PierreZ/sonnette-rs/blob/main/LICENSE">Apache-2.0</a>. sonnette ports algorithms from Doorman: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/NOTICE">NOTICE</a>.</footer>
 <script>
-{const c=document.getElementById('code');
-c.innerHTML=c.innerHTML.replace(/(\/\/.*)|("[^"\n]*")/g,(m,x)=>x?`<i>${m}</i>`:`<b>${m}</b>`)}
+for(const c of document.querySelectorAll('.rust'))
+c.innerHTML=c.innerHTML.replace(/(\/\/.*|\/\*.*?\*\/)|("[^"\n]*")/g,(m,x)=>x?`<i>${m}</i>`:`<b>${m}</b>`);
 </script>
 <script src="site.js"></script>
 </body>
