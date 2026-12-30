@@ -5,7 +5,7 @@ bytes per second, open streams. This file describes the two ways to share
 them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
-`Drf` is built. The groups in the allocator (#31), the examples (#32) and the
+`Drf` and the groups in the allocator are built. The examples (#32) and the
 simulation (#33) are not yet.
 
 ## Independent resources
@@ -141,14 +141,34 @@ a tenant that stops leaves the sums: left(l) −= what it got,
  stay unused than there are tenants. But one unit of a scarce resource can
  stand for many units of another: if a tenant writes 25 kB at a time, one
  write/s more or less moves its bytes by 25 kB/s. So the error is stated on
- the part `x`: with `n` tenants and `s` the smallest wants of anybody that is
- not zero, it is about `n / s`. This is measured, not proved: the largest was
- `1.8 × n / s` on 32 000 random groups of up to 8 tenants and 3 resources. The
- tests allow `4 × n / s`.
+ the part `x`. With `n` tenants, `s` the smallest wants of anybody that is not
+ zero, and `r` the largest ratio between the wants of one tenant on two
+ resources, it is about `n × r / s`: a tenant can lose the units that the last
+ unit of the others stands for.
 
-It is **not a bound**. When one unit of a scarce resource stands for more units
-of another than some tenant wants in total, that tenant can lose what rounding
-gives to somebody else:
+This is measured, not proved. The largest was `1.0 × n × r / s` on 22 million
+random groups of up to 8 tenants and 3 resources, and `1.5 × n × r / s` in a
+search for bad ones. The tests allow `4 × n × r / s`. Without `r` it is wrong:
+the error went above `4 × n / s` in one random group of 15 000. An example, with
+all weights 1:
+
+```text
+capacities (1852, 761 754, 79 068)
+
+     wants                     exact, 3rd resource    in integers
+A    (0, 721 703, 6 671)       2 815.5                (0, 299 997, 2 773)
+B    (3 493, 198 725, 67 216)  14 024.0               (728, 41 462, 14 024)
+C    (6 684, 3 705, 287 608)   31 114.2               (723, 401, 31 135)
+D    (9 899, 2 522, 769 765)   31 114.2               (400, 102, 31 136)
+```
+
+The first resource stops B, C and D. B leaves a part of a unit of it, so C and
+D stop a bit higher. One unit of it stands for 43 units of the third resource
+for C and 78 for D, so half a unit more for C is 21 of them, and A has less.
+
+So the error is **not small for every group**. When one unit of a scarce
+resource stands for more units of another than some tenant wants in total, that
+tenant can lose most of its share to the rounding of somebody else:
 
 ```text
 capacities (999, 999 501 000, 1000)
@@ -243,6 +263,11 @@ FairShare twice ([algorithms.md](algorithms.md), "Two levels"; D7, D18):
 2. Inside the **tenant**, between its clients, with the tenant's shares as the
    capacities and the weight 1 for each.
 
+**Rounding** happens at both levels, so a client can get a bit less than its
+ tenant even when it is the only one. In the example "Writes and bytes" above,
+ the tenant A has (714, 1 428 571) and its only client gets (714, 1 428 000):
+ the bytes of 714 writes.
+
 **What it costs.** When the clients of a tenant all have the same mix of
  resources, they can use all of the tenant's shares. When their mixes differ,
  a part can stay unused. Example: the tenant's shares are (100, 50), its first
@@ -298,6 +323,10 @@ Consequences:
 - **Each resource keeps its own** capacity, lease length, refresh interval,
   learning mode and safe capacity (OQ-S33). A member that is not configured is
   not counted.
+- **A group that changes.** `set_group` and `remove_group` keep the leases, and
+  apply from the next decision. The shares are the new ones after three rounds,
+  and the books of each resource stay within its capacity meanwhile, by step 4.
+- **What an entry costs.** It reads the leases of every resource of the group.
 - **Capacity.** A new capacity of one resource moves the shares on all of the
   group. The books of each resource stay within its own capacity, by step 4.
 
@@ -318,7 +347,8 @@ each resource of the group:
  `Client` always does: it sends all of them
  ([lease-protocol.md](lease-protocol.md), "Messages"). A prototype of the two
  levels and the bound agreed on 3 000 random groups with random orders of
- requests.
+ requests, and the allocator's property tests check it from any state that a
+ random history leaves.
 
 ### Properties
 

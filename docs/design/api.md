@@ -147,8 +147,6 @@ are the two that do not respect the capacity.
 
 ### `GroupAlgorithm`
 
-The allocator does not use it yet: #31.
-
 ```rust
 /// What one participant wants on each resource of the group.
 pub struct GroupClaim<Q> { pub wants: Vec<Q>, pub weight: NonZeroU64 }
@@ -304,11 +302,11 @@ impl Allocator {
     pub fn set_resource_with_store(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
                                    store: impl FnOnce() -> S);
     pub fn remove_resource(&mut self, resource: &R);
-    /// Decides these resources together (#31). A resource that was in another
+    /// Decides these resources together. A resource that was in another
     /// group leaves it. One that is not configured does not count until it is.
     pub fn set_group(&mut self, resources: impl IntoIterator<Item = R>,
                      algorithm: Box<dyn GroupAlgorithm<Q>>);
-    /// Each resource of the group of `resource` is on its own again (#31).
+    /// Each resource of the group of `resource` is on its own again.
     pub fn remove_group(&mut self, resource: &R);
     /// Replaces the weights. They apply from the next decision.
     pub fn set_weights(&mut self, weights: W);
