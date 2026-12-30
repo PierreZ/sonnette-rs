@@ -179,6 +179,13 @@ pub enum What {
         /// The new demand.
         wants: Option<u64>,
     },
+    /// The program of a client saw the demand, and told the client.
+    DemandSeen {
+        /// Whose demand, and of what.
+        key: Key,
+        /// What the client is told that it wants.
+        wants: u64,
+    },
     /// A move that no other event shows.
     Count(&'static str),
 }
@@ -207,6 +214,7 @@ impl What {
             Self::Admitted { .. } => "admitted on a fallback",
             Self::Refused { .. } => "refused",
             Self::DemandChanged { .. } => "demand changed",
+            Self::DemandSeen { .. } => "demand seen",
             Self::Count(name) => name,
         }
     }

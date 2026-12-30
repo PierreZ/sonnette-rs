@@ -14,9 +14,17 @@ it, and never make a judge less strict to pass.
 - `src/client.rs`: the process of a client: ask, wait, apply, and do the work
   that the demand asks.
 - `src/wire.rs`: the encoding of a message, with a checksum. Private.
+- `src/oracle.rs`: the ideal shares, in exact fractions, with the range of
+  whole units that rounding allows.
+- `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
+  (`judge::ALL`), and the numbers of the report (`Measures`).
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
 - `src/system.rs`: the processes, and a campaign with its report.
 - `tests/steady.rs`: the campaigns that CI runs.
+- `tests/judges.rs`: each rule of each judge, on histories written by hand.
+  A new rule needs one that is accepted and one that is refused.
+- `tests/oracle.rs`: the oracle on the examples of the documentation, and
+  against the algorithms of the core.
 
 Rules:
 
@@ -24,5 +32,6 @@ Rules:
   the time of the world.
 - Randomness comes from `ctx.random()` only. No `HashMap`, no thread, no wall
   clock. `select!` is the one of moonpool, whose order is a draw of the seed.
-- `src/judge.rs` and `src/oracle.rs` (issue #21) use nothing of `sonnette`.
+- The oracle and the judges use nothing of `sonnette`: they are a second copy of
+  the rules.
 - Only this crate depends on moonpool.

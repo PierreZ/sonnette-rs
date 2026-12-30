@@ -112,6 +112,7 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
         "admitted on a lease",
         "refused",
         "demand changed",
+        "demand seen",
     ];
     // Without a fault, nothing else happens but work under a fallback.
     let expected = BTreeSet::from(expected);
@@ -125,7 +126,12 @@ fn every_kind(events: &[Event], _: &Plan) -> Result<(), String> {
 #[test]
 fn steady_demand_ends_in_fair_shares() {
     let report = campaign(20, JUDGES);
+    println!("{report}");
     assert!(report.is_green(), "{report}");
+    // The judge of the fair shares had enough rounds in every run.
+    assert!(report.measures.judged, "{report}");
+    assert!(report.measures.to_fair.is_some(), "{report}");
+    assert!(report.measures.peak.is_some(), "{report}");
 }
 
 #[test]
