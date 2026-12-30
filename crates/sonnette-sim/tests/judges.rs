@@ -1057,10 +1057,9 @@ fn a_client_that_uses_nothing_does_not_ask() {
         .refused_by("fair", "client 0 had to ask again");
 }
 
-/// The client keeps a resource of which it has no lease, because the allocator
-/// does not know it.
+/// The allocator does not know the second resource, so the client has no lease of it.
 #[test]
-fn a_lease_that_is_given_back_does_not_bring_the_next_request_forward() {
+fn a_client_asks_soon_for_what_has_no_lease() {
     let mut history = asked(10);
     let unknown = What::DemandSeen {
         key: Key {
@@ -1070,10 +1069,20 @@ fn a_lease_that_is_given_back_does_not_bring_the_next_request_forward() {
         wants: 5,
     };
     history.at(31_000, unknown).refresh(31_000, 0, 10);
-    history.at(40_000, What::ReleaseSent { key: key(0) });
-    history.clone().send(47_800, 0).accepted_by("fair");
+    // 5 s after the answer, and not the 16 s of the lease that it has.
+    history.clone().send(36_300, 0).accepted_by("fair");
     history
-        .send(48_000, 0)
+        .send(36_500, 0)
+        .refused_by("fair", "client 0 had to ask again");
+}
+
+#[test]
+fn a_lease_that_ends_does_not_bring_the_next_request_forward() {
+    let mut history = asked(10);
+    history.drop_lease(35_000, 0);
+    history.clone().send(46_900, 0).accepted_by("fair");
+    history
+        .send(47_000, 0)
         .refused_by("fair", "client 0 had to ask again");
 }
 

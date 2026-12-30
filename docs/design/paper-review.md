@@ -13,7 +13,8 @@ It is a record of that day. [deviations.md](deviations.md) and
 - **No bug in what is granted.** The algorithms, the leases, learning mode, DRF, the tree, the ring and
   the machine limit do what their source says, or what an entry says instead.
 - **One finding in the code**: #128. A client that holds a lease waits a full refresh interval for
-  something that has no grant yet, where Doorman waits 5 s.
+  something that has no grant yet, where Doorman waits 5 s. **Fixed since**: it waits 5 s too, and
+  D36, the entry that this review had for it, is gone.
 - **Four departures that no entry had.** They are in deviations.md now: D34 (an empty bucket
   asks for nothing), D35 (no saved capacity), D36 (the finding above), and two more cases in D14.
   D9 now names the line of design.md that says the opposite.

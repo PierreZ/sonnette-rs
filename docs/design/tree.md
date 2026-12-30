@@ -263,12 +263,13 @@ parent. Without a grant:
 - the node keeps the wants of the entry for its own request, for one lease length
   `L`, with nothing granted. If its books still have a capacity for the client, that
   stays, and the entry ends when that ends (OQ-S69);
-- the client asks again after the smallest refresh interval of the leases that it
-  holds, or after 5 s if it holds none (D36).
+- the client asks again after 5 s, its floor, if it has no lease for the entry. Its other
+  leases do not make it wait longer ([lease-protocol.md](lease-protocol.md), "When the
+  client asks"). If it still has one, that one counts with its interval.
 
 A tenant that is new in a leaf goes through this: its first answer has no grant,
 the leaf asks its parent at once ("When a node asks"), and the grant comes with
-the second or third request of the client.
+the second or third request of the client, 5 or 10 s later.
 
 A node that is still in learning mode follows the same rule: no lease, no grant.
 

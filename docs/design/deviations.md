@@ -40,7 +40,6 @@ adds an entry in the same pull request.
 | D33 | behaviour, optional | Leases can be saved, in a storage that the program implements |
 | D34 | behaviour | A grant is a rate, and an empty bucket asks for nothing |
 | D35 | behaviour | Capacity that was not used is lost after one second |
-| D36 | behaviour, to be decided in #128 | What has no grant yet waits for the refresh interval of the leases held |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -476,17 +475,3 @@ spend it if its node has room (ATC'22 §4.1.1, "Bursting").
 are many, so 300 s kept by each of them could come out at the same moment, at many times the
 capacity. DynamoDB can allow it because the bucket of the node is behind it. A program that
 wants longer bursts gives the client `TokenBucket::with_window`.
-
-## D36. What has no grant yet waits for the refresh interval of the leases held
-
-**Source.** The client asks again after the smallest interval of all its resources. One
-without a lease counts as zero, so the wait is the minimum of 5 s (client.go:380-395;
-doorman.pb.go:127-132).
-
-**sonnette.** Only the grants and the leases held count. A client that holds one lease and
-has no grant for something else waits for the interval of that lease. Without any lease it
-waits 5 s, as in Doorman.
-
-**Why.** For a resource that has moved in a ring it is a decision (OQ-S72). For something that never
-had a grant, such as a tenant that is new in a leaf of a tree, nobody decided it: the review of the
-papers found it ([paper-review.md](paper-review.md)). Issue #128 decides whether it stays.

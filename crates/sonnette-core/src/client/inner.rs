@@ -7,7 +7,7 @@ use crate::{
     RefreshState, Refusal, Release, Request, ResourceRequest, Response, Timestamp,
 };
 use core::num::NonZeroU64;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The state of a [`Client`](crate::Client) or of a
 /// [`RingClient`](crate::RingClient), which document the methods.
@@ -39,7 +39,8 @@ struct Link<I: Timestamp> {
     waiting: Option<Waiting<I>>,
     last_request: Option<I>,
     last_response: Option<I>,
-    /// The smallest one of the grants held after the last response.
+    /// The smallest one of the grants held after the last response. `None` if there
+    /// was none for something that the client had asked for.
     refresh_interval: Option<I::Duration>,
     /// In a row, since the last response.
     failures: u32,
@@ -321,6 +322,8 @@ where
         link.last_failure = None;
 
         let mut intervals = Vec::new();
+        // The grants whose lease was over when they arrived.
+        let mut over = BTreeSet::new();
         for grant in &response.grants {
             let entry = find(&mut self.entries, &grant.tenant, &grant.resource)
                 // One that was added after the request, perhaps again after a
@@ -339,13 +342,28 @@ where
             };
             entry.apply(now, lease, grant.safe_capacity, fallback);
             applied(grant, lease.expiry);
-            intervals.push(grant.refresh_interval);
+            if !lease.is_valid(now) {
+                over.insert((&grant.tenant, &grant.resource));
+                intervals.push(grant.refresh_interval);
+            }
         }
-        let own = self.entries.values().flat_map(BTreeMap::values);
-        let own = own.filter(|entry| entry.owner.as_ref() == Some(owner));
-        let held = own.filter_map(|entry| entry.lease.filter(|lease| lease.is_valid(now)));
-        intervals.extend(held.map(|lease| lease.refresh_interval));
-        link.refresh_interval = intervals.into_iter().min();
+        let mut lacks_grant = false;
+        for (tenant, resources) in &self.entries {
+            for (resource, entry) in resources {
+                if entry.owner.as_ref() != Some(owner) {
+                    continue;
+                }
+                match entry.lease.filter(|lease| lease.is_valid(now)) {
+                    Some(lease) => intervals.push(lease.refresh_interval),
+                    // What was added after the request is due at once anyway.
+                    None => {
+                        lacks_grant |= entry.asked.is_some() && !over.contains(&(tenant, resource));
+                    }
+                }
+            }
+        }
+        // Without a grant the interval is zero in Doorman (client.go:380-395).
+        link.refresh_interval = intervals.into_iter().min().filter(|_| !lacks_grant);
         Some(owner.clone())
     }
 

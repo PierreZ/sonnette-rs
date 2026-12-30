@@ -26,7 +26,7 @@ pub type Allocator<C, T, R, W = EqualWeights> = core::Allocator<C, T, R, u64, Na
 /// [`FallbackPolicy`](crate::FallbackPolicy). It has Doorman's timing and a
 /// token bucket. [`core::Client`] is the generic type.
 ///
-/// Source: Doorman client.go:128-550 and design.md:283-291;
+/// Source: Doorman client.go:128-545 and design.md:283-291;
 /// `docs/design/api.md`, "The client".
 pub type Client<C, T, R, F = SafeCapacity> = core::Client<C, T, R, u64, Nanos, F>;
 

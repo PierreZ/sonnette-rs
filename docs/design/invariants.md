@@ -202,7 +202,8 @@ The rounds are short, because each client asks in time
 ([lease-protocol.md](lease-protocol.md), "When the client asks"). On its own
 clock:
 
-- after an answer, at the refresh interval or 5 s, whichever is longer;
+- after an answer, at the refresh interval or 5 s, whichever is longer, and after 5 s
+  if something that it asked for has no lease then;
 - when its wants changed a lot, 5 s after its last request;
 - for something new, at once;
 - without an answer, at the latest 65 s after the request: the timeout and the

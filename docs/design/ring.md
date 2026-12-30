@@ -317,8 +317,9 @@ Why:
 
 **The second `R` is for a new owner that answers and has no list yet, or an old one.** It
 gives no grant. The client still holds its lease, so it waits for the refresh interval of
-that one before it asks again (OQ-S72). An owner that does not run yet does not answer at
-all. The wait is then the request timeout and the backoff, which grows: 6 s the first
+that one before it asks again (OQ-S72). It waits only 5 s if something else that it asks
+of the same owner has no lease, but the bound cannot count on that. An owner that does
+not run yet does not answer at all. The wait is then the request timeout and the backoff, which grows: 6 s the first
 time, and up to 8.7 s after half a minute. That is the longer one only when `R` is
 short. In both cases what helps is **the list at the new owner before the clients get
 it**.

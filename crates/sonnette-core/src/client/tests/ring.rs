@@ -194,6 +194,20 @@ fn a_new_owner_that_grants_nothing_leaves_the_lease() {
 }
 
 #[test]
+fn an_entry_without_a_grant_is_that_of_one_allocator() {
+    let mut client = granted();
+    client.add(at(101), 't', "carts", 100);
+    let (allocator, request) = client.poll(at(101)).expect("carts is new");
+    assert_eq!(allocator, "a1");
+    let mut answer = granting(&request, 50);
+    answer.grants.retain(|grant| grant.resource == "events");
+    client.on_response(at(101), &answer);
+    let due = client.all_due(at(106));
+    let due: Vec<_> = due.iter().map(|(a, it)| (*a, listed(it))).collect();
+    assert_eq!(due, [("a1", vec![("carts", None), ("events", Some(50))])]);
+}
+
+#[test]
 fn an_answer_of_the_old_owner_does_not_count_for_what_moved() {
     let mut client = client(&THREE, &["orders", "users"]);
     let (allocator, request) = client.poll(at(100)).expect("it is due");
