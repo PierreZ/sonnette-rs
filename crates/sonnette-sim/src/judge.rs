@@ -429,23 +429,30 @@ fn lease(events: &[Event], plan: &Plan) -> Result<(), String> {
                 let is_in_time = |granted: &Granted| {
                     ends_in_time(event.at - granted.at, expires_in, granted.lease_length)
                 };
-                // The oldest one: the client counts from its request, which is
-                // before every grant that answers it. But a node can answer a
-                // request that arrives twice with two lengths, and this lease is
-                // then of the first one that is long enough.
+                // The client counts from its request, which is before the oldest
+                // grant that answers it. But a node can answer a request that
+                // arrives twice with two lengths, and this lease is then of the
+                // first one that is long enough.
                 let mut matching = grants.matching(key, seq, capacity).peekable();
                 let Some(&oldest) = matching.peek() else {
                     return red(event, "nobody granted this lease");
                 };
-                let granted = matching.find(|it| is_in_time(it)).unwrap_or(oldest);
+                let is_long_enough = |it: &&Granted| {
+                    is_in_time(&Granted {
+                        at: oldest.at,
+                        ..**it
+                    })
+                };
+                let granted = matching.find(is_long_enough);
                 let is_node = node_of(key.client).is_some();
                 let before = longest.get(&key).filter(|_| is_node);
-                if !before.into_iter().chain([granted]).any(is_in_time) {
+                if granted.is_none() && !before.is_some_and(is_in_time) {
                     return red(
                         event,
-                        format!("a lease granted at {} ns ends too late", granted.at),
+                        format!("a lease granted at {} ns ends too late", oldest.at),
                     );
                 }
+                let granted = granted.unwrap_or(oldest);
                 held.insert(key, *granted);
                 let last = longest.entry(key).or_insert(*granted);
                 if last.end() <= granted.end() {

@@ -12,18 +12,22 @@ it, and never make a judge less strict to pass.
 - `src/allocator.rs`: the process of the allocator. It takes the
   changes of its leases, so the stream has the books after each grant and each lease
   that is freed.
+- `src/node.rs`: the process of a node of a tree, on both its sides.
 - `src/client.rs`: the process of a client: ask, wait, apply, and do the work
   that the demand asks.
 - `src/ring.rs`: the lists of allocators that the seed draws, and when they reach
   each process. `src/quotas.rs`: the client of one allocator, or that of a ring.
+- `src/tree.rs`: who asks whom in a tree, and Doorman's scenario.
 - `src/wire.rs`: the encoding of a message, with a checksum. Private.
 - `src/oracle.rs`: the ideal shares, in exact fractions, with the range of
   whole units that rounding allows. `src/oracle/group.rs` has those of a group
   (DRF), with fractions of any size.
-  `src/oracle/ring.rs` has the owner of a resource.
+  `src/oracle/ring.rs` has the owner of a resource, and `src/oracle/tree.rs` the shares
+  in a tree.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
   (`judge::ALL`), and the numbers of the report (`Measures`).
   `src/judge/ring.rs` has those of a ring, and which list each process has.
+  `src/judge/tree.rs` has those of a tree.
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
 - `src/script.rs`: the moves that change a run, and how a seed mixes them. A new
   move goes to `Move::ALL`, and then every mixed campaign must reach it.
@@ -32,11 +36,12 @@ it, and never make a judge less strict to pass.
 - `src/moves.rs`: finds in the stream what a run did. `must_reach` in `src/lib.rs`
   has what a campaign must reach at each level.
 - `src/system.rs`: the processes, and a campaign with its report.
-- `tests/steady.rs`, `tests/mixed.rs`, `tests/ring.rs` and `tests/faults.rs`: the campaigns that CI
-  runs.
+- `tests/steady.rs`, `tests/mixed.rs`, `tests/ring.rs`, `tests/tree.rs` and `tests/faults.rs`: the
+  campaigns that CI runs.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
   A new rule needs one that is accepted and one that is refused.
-  `tests/ring_judges.rs` has those of a ring, and its moves.
+  `tests/ring_judges.rs` has those of a ring, and its moves. `tests/tree_judges.rs`
+  has those of a tree, with its oracle.
 - `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and
   against the algorithms of the core. `tests/groups.rs` does it for a group, and

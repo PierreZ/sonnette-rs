@@ -3,7 +3,8 @@
 Built: an allocator whose capacity is a lease, and claims that stand for several
 clients (#77); the node that asks its parent (#78), `Node` in [api.md](api.md);
 an example (#79), `crates/sonnette/examples/tree.rs`.
-Planned for v0.1: the simulation (#80). This file is the design.
+The simulation has a shape for it (#80): [simulation.md](simulation.md), "The tree". This file
+is the design.
 
 A tree spreads **one resource** over many allocators. It is for a resource
 whose clients are too many for one allocator, or live in several regions. When
@@ -148,8 +149,12 @@ One flat allocator gives 17, 17, 18 and 18 too.
 
 ### The other algorithms
 
-- **ProportionalShare**: the same statement. The equal part is sure; the extra
-  part follows the sum of a child.
+- **ProportionalShare**: the equal part is sure too; the extra part follows the sum
+  of a child. But this algorithm divides by all the claims, also those that want
+  nothing ([algorithms.md](algorithms.md)). So here `N` counts an idle client that keeps
+  its entry, and a node below which nobody wants anything counts as one. An
+  entry that nobody uses any more goes on counting at the parent until it expires, for
+  one `L` at most (OQ-S73).
 - **Static** (`share = min(capacity, wants)` per client): a child gets
   `min(capacity, sum)`, and each of its clients `min(that, wants)`. This is
   `min(capacity, wants)`, as without a tree. **None** gives the wants. Neither
@@ -410,6 +415,9 @@ lease and `B(n)` the sum of what it has granted (its books). Its **shortfall** i
   machine after `R2 + … + Rd` (floor included), which is less than `R1` with
   halved intervals. In the prototype the shortfall of a node ended at the latest
   10.0 s after its last cut, with `R2 = 10 s`. design.md:793 says "a single refresh interval".
+  The simulation judges the rule itself: once every child has asked after the cut, the
+  shortfall is over. A child that left without a release asks no more, so then
+  it lasts until that lease ends.
 - **When it ends, always.** At the latest one `L` after the cut, when the leases
   end.
 - **In learning mode** the node gives back what the children claim, whatever its
@@ -428,13 +436,35 @@ half an hour each:
 | Prototype, the same, with failures | 98.2 % | 109.2 % |
 | Prototype, intervals 20, 10, 5, no failures | 99.2 % | 100.0 % |
 | Prototype, the same, with failures | 95.2 % | 106.9 % |
+| Simulation, intervals 20, 10, 5, no failures, 24 runs | 99.3 % | 100.3 % |
+| Simulation, the same, with failures, 24 runs | 96.1 % | 108.1 % |
+
+So the code does what the prototype did. The last two rows are the shape `Doorman` of
+[simulation.md](simulation.md), with `FairShare`. One run with failures had from 90.7 to 99.2 % in
+use, and half of them never had more than 104.1 % out. In 8 more runs the largest was 110.7 %.
+The largest shortfall of one node was 2.0 % of the capacity without failures, and 27.3 % with them.
 
 The failures are the three kinds of scenario_seven.py. The algorithms differ
 (Doorman's run used a simple proportional one), so the numbers say that the size
 is the same, not more. "Used" is of the smaller of the capacity and the wants.
 Under harsher faults (lost messages, splits, restarts of up to 80 s, wants that
-jump from 0 to 300) the largest value was 132 %. The simulation (#80) reports it
-and does not fail on it (OQ-P5).
+jump from 0 to 300) the largest value in the prototype was 132 %.
+
+The simulation goes further: its moves take the capacity of whole tenants away at once, or give a
+tenant wants without a limit. The largest values of 200 seeds at each level of faults
+([simulation.md](simulation.md), "Faults"), as parts of the capacity at the root:
+
+| | Calm | Network | Restarts | Clocks | Top |
+|---|---|---|---|---|---|
+| Out, two levels | 133 % | 175 % | 149 % | 196 % | 141 % |
+| Out, three levels | 166 % | 151 % | 150 % | 173 % | 200 % |
+| Shortfall of one node below the root | 100 % | 99 % | 95 % | 100 % | 100 % |
+| Shortfall of one node, one level lower | 94 % | 97 % | 91 % | 73 % | 100 % |
+
+These differ from campaign to campaign: an earlier one had 175 % with no fault at all. So it is as
+said above: twice the capacity can be out for a moment, and the faults matter less than how much the
+parent takes away at once. The 200 % are 2 units of a capacity of 1. The simulation
+reports these numbers and does not fail on them (OQ-P5).
 
 ## Restarts
 
@@ -503,6 +533,8 @@ together with a client of its own.
 T2 and T3 after every event of 180 runs with drifting clocks, lost and late messages,
 splits and restarts, on trees of one, two and three levels. A child that grants
 for longer than its own lease was caught in 24 runs out of 24.
+The simulation judges them on the real code ([simulation.md](simulation.md), "Judges"): 1000 seeds on
+trees of two and three levels, 200 at each level of faults, broke none.
 
 ## What is not in it
 

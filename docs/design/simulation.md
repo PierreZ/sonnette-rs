@@ -1,7 +1,7 @@
 # The simulation
 
 `crates/sonnette-sim` runs the whole library under moonpool: one allocator, or
-several on a ring, and many clients, on a simulated network and simulated clocks, from one
+several on a ring or in a tree, and many clients, on a simulated network and simulated clocks, from one
 seed. It is never published. It is the only crate that knows moonpool.
 
 ## moonpool, as Paros uses it
@@ -52,7 +52,7 @@ the same parts:
 
 | Part | Paros file | In sonnette-sim |
 |---|---|---|
-| Processes, each in a group | `src/register.rs`, `src/candidate.rs` | `allocator.rs`, `client.rs` (with its `machine.rs`) |
+| Processes, each in a group | `src/register.rs`, `src/candidate.rs` | `allocator.rs`, `node.rs`, `client.rs` (with its `machine.rs`) |
 | One event stream, in the state of the iteration, stamped with world time | `src/event.rs` (`Registry`) | `event.rs` |
 | The rules written a second time, with no crate under test | `src/truth.rs` | `oracle.rs` |
 | Judges: pure functions of the event stream | `src/judge.rs`, `tests/judges.rs` (each judge on histories written by hand) | `judge.rs`, `tests/judges.rs` |
@@ -71,7 +71,7 @@ directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
 
 | Group | Count | What it runs |
 |---|---|---|
-| `allocator` | 1, or 2 to 4 on a ring | An `Allocator`, created new at each boot, so each boot starts in learning mode |
+| `allocator` | 1, or 2 to 4 on a ring, or a whole tree | An `Allocator`, or a `Node` below the root of a tree. It is created new at each boot, so each boot starts in learning mode |
 | `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier and a new first `seq` (OQ-S26) |
 
 Both hold nothing on disk, so the fault engine may take any of them at any
@@ -163,13 +163,40 @@ lists jumps to the one that it gets, and starts again what it still owns (OQ-S71
 The oracle has the owner of each resource by each list, with an MD5 that is not that of the
 core (`oracle/ring.rs`).
 
+## The tree
+
+The shape `Tree` has a root and nodes below it ([tree.md](tree.md)), in two or three levels.
+The workload is that of the mixed shape, on top of these (`tree.rs`):
+
+- The seed draws the depth, the parent of each node and the server of each client. An
+  allocator can have machines and nodes right below it.
+- The interval halves at each level, and is never below the floor of 5 s. The lease is long
+  enough for a client at the bottom to keep one through a refresh of every level.
+- A node is one process with a `Node` in it. It is a client of its parent and an allocator for
+  its children, with one clock for both. In the event stream it has two identifiers: that of
+  an allocator, and 1000 more as a client.
+- Every fault of "Faults" strikes every level. Restarts take the root and the nodes, and a
+  split can cut a node from its parent or from the nodes below it.
+- The capacity and the weights change at the root only. A client that starts again keeps its
+  identifier and takes a new first `seq` (OQ-S26), and so does a node.
+
+The shape `Doorman` is Doorman's own scenario (design.md:783-799; `simulation/scenario_five.py`
+and `scenario_seven.py`): a root, three regions with three datacenters each, and 45 clients
+that share a capacity of 500, for half an hour. It is there to have our numbers beside those of
+Doorman ([tree.md](tree.md), "Shortfall"), and no fault of moonpool is on in it.
+
+The oracle has two answers (`oracle/tree.rs`). Each **tenant** has the share of one flat
+allocator. A **client** has at least its equal part of that, `min(wants, S / N)` less the
+rounding of each level (OQ-S35). With `FairShare` and in a group it also has, up to
+the rounding, what the splits of all the levels give it.
+
 ## Workloads
 
-There are three shapes of run (`workload::Shape`). In the **steady** one nothing
+There are five shapes of run (`workload::Shape`). In the **steady** one nothing
 changes, below or above the capacity. In the **mixed** one the seed draws a
 script before the run starts (`script.rs`): about half of the moves below, in
-an order of its own, close enough that they overlap. The **ring** is the mixed one on
-several allocators. A move that lasts keeps
+an order of its own, close enough that they overlap. The **ring** and the **tree** are the mixed one on
+several allocators, and **Doorman** has a script of its own. A move that lasts keeps
 its tenant or its resource for itself, so that what it restores at its end is
 right.
 
@@ -252,7 +279,7 @@ The others speak during the whole run.
 
 | Judge | Invariant | A planted break that must turn it red |
 |---|---|---|
-| `books` | I1 | The allocator skips the bound by what is available |
+| `books` | I1, T2.1 | The allocator skips the bound by what is available |
 | `lease` | I2 | The client does not shorten the lease for clock drift; the client anchors the lease at the arrival of the response |
 | `expiry` | I4 | The client keeps admitting on an expired lease; a pessimistic client admits at the safe capacity |
 | `limit` | I5 | The token bucket never drops tokens above its size |
@@ -262,6 +289,8 @@ The others speak during the whole run.
 | `relief` | I11.5 | The budget is halved once and not again |
 | `owner` | O1, O4 | A client applies an answer of the old owner |
 | `move` | O4, the safe case | A new owner skips learning mode |
+| `above` | T1, T3, D24 | A node grants for its configured length and not for what is left of its own lease |
+| `shortfall` | T2.4, the end of T4 | A node goes on granting what its lease had before a cut |
 | `replay` | I8 | Covered by `check_determinism`, no planted break |
 
 The **oracle** computes, at each change of demand, the ideal share of each
@@ -291,8 +320,15 @@ the moment when it took the resource over. `fair` compares with the owner by the
 list, once every client has that list. A new list makes a resource that moves new for its
 new owner, so the client has to ask it at once.
 
-The report then has the longest time with two owners that clients asked, the slowest list
+In a tree, `fair` needs three rounds for each level, in which every node asks too, and all
+allocators have to run. It compares the machines of each tenant together, and then each machine.
+`above` reads the clock of the node, because T1 is about that one.
+
+The report has the longest time with two owners that clients asked, the slowest list
 that did no harm and the fastest one that did, both as a part of the safe time.
+
+Of a tree it has the largest `held / capacity` for each depth, the largest shortfall of a node
+at each level next to the capacity of the root, and the longest time that one lasted.
 
 ## Moves that a campaign must reach
 
@@ -328,7 +364,13 @@ down; a client kept its lease through a move; two owners at once; and a list wit
 time, also with an owner that started late. A capacity that was out twice is too rare to ask
 for, so the report only counts it.
 
-`must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring, and `moves::reached` finds in
+A campaign on a tree asks for: two and three levels; machines beside nodes; a node that gave no
+grant because it had no lease; a grant that was cut to the lease of its node; and a
+shortfall. With restarts, the root and a node started again, and a node gave back in
+learning mode what a child held.
+
+`must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring,
+`must_reach_on_tree` that of a tree, and `moves::reached` finds in
 the event stream what a run did.
 
 ## Running it
