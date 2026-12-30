@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What sonnette takes, and what it changes</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="sonnette is the design of Doorman and of the global admission control of DynamoDB, as a Rust library.">
+<!-- The numbers and the claims come from docs/design: change them there first. -->
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
+<nav class="sub" aria-label="Papers"><a href="index.html">Overview</a><a href="dynamo.html">Dynamo</a><a href="dynamodb.html">DynamoDB</a><a href="doorman.html">Doorman</a><a href="sonnette.html" aria-current="page">sonnette</a></nav>
+
+<main>
+<h1>What sonnette takes, and what it changes</h1>
+<p>sonnette is the design of Doorman and of the global admission control of DynamoDB, as a Rust library.</p>
+<section id="compare">
+<h2>Side by side: where sonnette takes each answer</h2>
+<div class="tbl"><table><thead><tr><th style="width:19%">Question</th><th style="width:25%">DynamoDB GAC</th><th style="width:26%">Doorman</th><th>sonnette</th></tr></thead><tbody>
+<tr><td>Who enforces</td><td>Request router, token bucket</td><td>Client, evenly spaced calls, no burst</td><td><b>Client, token bucket</b> of one second</td></tr>
+<tr><td>How shares are computed</td><td>Not described</td><td>None, Static, Proportional, Fair</td><td><b>The same four</b>, with exact max-min for FairShare</td></tr>
+<tr><td>How a grant ends</td><td>Tokens expire, length not given</td><td>Lease with an expiry time</td><td><b>Lease</b>, given as a duration</td></tr>
+<tr><td>Server unreachable</td><td>Not described</td><td>Pessimistic, optimistic, safe</td><td><b>All three</b>, safe capacity by default</td></tr>
+<tr><td>Server restart</td><td>State rebuilt from requests</td><td>Learning mode</td><td><b>Learning mode</b></td></tr>
+<tr><td>Fair between</td><td>Routers of one table</td><td>Clients</td><td><b>Tenants</b>, then the machines of each</td></tr>
+<tr><td>Growth</td><td>Hash ring</td><td>Tree</td><td><b>One allocator</b> in v0.1</td></tr>
+</tbody></table></div>
+<p class="note">Dynamo's feedback loop is not in the table: it answers another question, how much one node can take. It can be added later as a local guard.</p>
+<p class="src">Source: docs/design/sources.md, deviations.md</p>
+</section>
+<section id="tenants">
+<h2>The main addition: a tenant gets no more by using more machines</h2>
+<div class="cols">
+<div><h3>Per client, as in Doorman</h3>
+<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 30 and 30, Y gets 30"><rect class="fa" x="0" y="20" width="178" height="80"/><rect class="fa" x="182" y="20" width="176" height="80"/><rect class="fb" x="362" y="20" width="178" height="80"/><text class="w h m" x="89" y="66">X, machine 1: 30</text><text class="w h m" x="270" y="66">X, machine 2: 30</text><text class="w h m" x="451" y="66">Y, machine 1: 30</text><text class="m" x="180" y="136">Tenant X: 60</text><text class="m" x="451" y="136">Tenant Y: 30</text></svg></div></div>
+<div><h3>Per tenant, as in sonnette</h3>
+<div class="fig"><svg viewBox="0 0 540 170" role="img" aria-label="X gets 22 and 23, Y gets 45"><rect class="fa" x="0" y="20" width="131" height="80"/><rect class="fa" x="135" y="20" width="133" height="80"/><rect class="fb" x="272" y="20" width="268" height="80"/><text class="w h m" x="65" y="66">X, m1: 22</text><text class="w h m" x="201" y="66">X, m2: 23</text><text class="w h m" x="406" y="66">Y, machine 1: 45</text><text class="m" x="134" y="136">Tenant X: 45</text><text class="m" x="406" y="136">Tenant Y: 45</text></svg></div></div>
+</div>
+<p>Capacity 90. X runs on two machines, Y on one, and each machine wants 60. sonnette runs the algorithm twice: between tenants, with weights, then between the machines of each tenant.</p>
+<div class="cols three">
+<div><h3>Durations, not dates</h3><p>Clocks of two machines differ. A grant says "for 60 s", and each side counts on its own clock. The client stops a little early.</p></div>
+<div><h3>Whole numbers</h3><p>Shares are integers, rounded down. The same inputs give the same outputs everywhere.</p></div>
+<div><h3>No IO</h3><p>The library has no network, clock or thread. You pass the time and the messages in.</p></div>
+</div>
+<p class="src">Source: docs/design/algorithms.md, "Two levels"; D7</p>
+</section>
+<section id="code">
+<h2>The whole cycle, in code</h2>
+<div class="cols">
+<pre>// The allocator: 100 writes/s, lease 60 s, refresh 16 s
+let mut allocator = Allocator::new(start, EqualWeights);
+let writes = ResourceConfig::new(
+    100, Box::new(FairShare),
+    NanosDuration::from_secs(60),
+    NanosDuration::from_secs(16),
+)?
+.with_learning_mode_duration(NanosDuration::from_secs(0));
+allocator.set_resource(start, "writes", writes);
+
+// A machine that works for the tenant "shop"
+let mut client = Client::new("machine-1", ClientConfig::default());
+client.add(start, "shop", "writes", 30);
+
+if let Some(request) = client.poll(start) {
+    let response = allocator.on_request(start, &amp;request);
+    client.on_response(start, &amp;response);
+}
+let ok = client.try_acquire(now, &amp;"shop", &amp;"writes", 1);</pre>
+<ul>
+<li><code>FairShare</code>, the lease and the refresh are <b>Doorman</b>.</li>
+<li>The learning mode is zero here because this is the very first allocator. Keep the default for any later one.</li>
+<li><code>poll</code> and <code>on_response</code> are where <b>your</b> network goes.</li>
+<li><code>try_acquire</code> is the local bucket of a <b>GAC</b> router. It asks nobody.</li>
+</ul>
+</div>
+<p class="src">Source: crates/sonnette/README.md, "Quick start"</p>
+</section>
+<section id="later">
+<h2>What comes later</h2>
+<h3>Planned for v0.1, not built yet</h3>
+<p>Fairness across several resources at once, such as writes and bytes: Dominant Resource Fairness.</p>
+<h3>Not in v0.1</h3>
+<p>Trees of allocators. Guards based on latency, as in Dynamo or Bouncer.</p>
+
+</section>
+</main>
+<nav class="next" aria-label="Previous and next"><a href="doorman.html">← Doorman</a><span></span></nav>
+<footer><a href="https://github.com/PierreZ/sonnette-rs/blob/main/LICENSE">Apache-2.0</a>. sonnette ports algorithms from Doorman: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/NOTICE">NOTICE</a>.</footer>
+<script src="papers.js"></script>
+</body>
+</html>
