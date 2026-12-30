@@ -5,7 +5,8 @@ bytes per second, open streams. This file describes the two ways to share
 them: each resource on its own, or a group of resources together with
 Dominant Resource Fairness (DRF). Both are in v0.1.
 
-The groups are designed here and not built yet: issues #30 to #33.
+`Drf` is built. The groups in the allocator (#31), the examples (#32) and the
+simulation (#33) are not yet.
 
 ## Independent resources
 
@@ -145,9 +146,28 @@ a tenant that stops leaves the sums: left(l) −= what it got,
  `1.8 × n / s` on 32 000 random groups of up to 8 tenants and 3 resources. The
  tests allow `4 × n / s`.
 
+It is **not a bound**. When one unit of a scarce resource stands for more units
+of another than some tenant wants in total, that tenant can lose what rounding
+gives to somebody else:
+
+```text
+capacities (999, 999 501 000, 1000)
+
+     wants                    weight   exact             in integers
+A    (1000, 0, 0)             1        49.95 %           499
+B    (1000, 10^9, 0)          1        49.95 %           (499, 499 500 499, 0)
+C    (0, 5 × 10^8, 0)         2        all               all
+D    (0, 1000, 1000)          1        all               (0, 501, 501)
+```
+
+A leaves half a unit of the first resource. For B it is worth 500 000 units of
+the second one, and D wanted 1 000 of these. D still has the dominant share of
+the others that were stopped, and no capacity is exceeded.
+
 The advice for a program: pick a unit so small that the wants are thousands of
-units. A tenant whose share of one resource rounds down to zero can do no
-work.
+units, and so that one unit of a resource never stands for a large number of
+units of another. A tenant whose share of one resource rounds down to zero can
+do no work.
 
 ### Examples
 
