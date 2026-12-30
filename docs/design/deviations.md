@@ -216,10 +216,11 @@ subclients gets `n` equal shares (algorithm.go:38-39, 112-126, 227-233;
 store.go:34-35).
 
 **sonnette.** A claim has a weight. The weight of a tenant comes from the
-`Weights` trait.
+`Weights` trait. That of a client in its tenant is the number of clients that it
+stands for, the `clients` of its request.
 
-**Why.** It is the same arithmetic. Subclients exist for the server tree,
-which is planned ([tree.md](tree.md)); weights serve tenants now and the tree later.
+**Why.** It is the same arithmetic, for two uses: Doorman's server tree
+([tree.md](tree.md)), and tenants that count more than others.
 
 ## D14. ProportionalShare tests the overload with the new `wants`
 

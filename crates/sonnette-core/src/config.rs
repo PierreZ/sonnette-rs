@@ -19,6 +19,7 @@ pub struct ResourceConfig<Q: Quantity, D> {
     refresh_interval: D,
     learning_mode_duration: Option<D>,
     safe_capacity: Option<Q>,
+    capacity_from_parent: bool,
 }
 
 impl<Q: Quantity, D: Duration> ResourceConfig<Q, D> {
@@ -62,6 +63,7 @@ impl<Q: Quantity, D: Duration> ResourceConfig<Q, D> {
             refresh_interval,
             learning_mode_duration: None,
             safe_capacity: None,
+            capacity_from_parent: false,
         })
     }
 
@@ -85,7 +87,33 @@ impl<Q: Quantity, D: Duration> ResourceConfig<Q, D> {
         self
     }
 
-    /// The capacity to share.
+    /// The capacity is not the one of this configuration, but a lease from an
+    /// allocator above: one for each tenant, given to
+    /// [`Allocator::set_parent_lease`](crate::Allocator::set_parent_lease). A
+    /// tenant without a valid one gets no grant.
+    ///
+    /// The safe capacity comes from the parent too. The lease length is the
+    /// longest that a grant can have, and clients ask again after half of a
+    /// short one. The algorithm must be the same on every allocator of the tree.
+    ///
+    /// Source: Doorman resource.go:62-70 and design.md:512, 530;
+    /// `docs/design/tree.md`; `docs/design/deviations.md`, D20 to D22.
+    #[must_use]
+    pub fn with_capacity_from_parent(mut self) -> Self {
+        self.capacity_from_parent = true;
+        self
+    }
+
+    /// Whether the capacity is a lease from an allocator above.
+    ///
+    /// Source: Doorman resource.go:62-70; `docs/design/tree.md`.
+    #[must_use]
+    pub fn capacity_is_from_parent(&self) -> bool {
+        self.capacity_from_parent
+    }
+
+    /// The capacity to share. Not used
+    /// [`with_capacity_from_parent`](Self::with_capacity_from_parent).
     ///
     /// Source: Doorman doorman.proto:174-175 (`capacity`).
     #[must_use]
@@ -127,7 +155,7 @@ impl<Q: Quantity, D: Duration> ResourceConfig<Q, D> {
     }
 
     /// The configured safe capacity. When `None`, the allocator divides the
-    /// capacity by the number of leases.
+    /// capacity by the number of clients in its books.
     ///
     /// Source: Doorman doorman.proto:180-186 (`safe_capacity`);
     /// `docs/design/open-questions.md`, OQ-S15.

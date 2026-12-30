@@ -54,6 +54,7 @@ fn checksum(bytes: &[u8]) -> u64 {
 mod tests {
     use super::*;
     use sonnette::{Grant, NanosDuration, ResourceRequest};
+    use std::num::NonZeroU64;
 
     fn messages() -> [Message; 3] {
         [
@@ -65,6 +66,7 @@ mod tests {
                     resource: 3,
                     wants: 4,
                     has: None,
+                    clients: NonZeroU64::MIN,
                 }],
             }),
             Message::Response(Response {

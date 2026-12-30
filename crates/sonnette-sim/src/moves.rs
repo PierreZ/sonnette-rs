@@ -184,67 +184,10 @@ struct Run {
 
 impl Run {
     fn follow(&mut self, event: &Event, plan: &Plan) {
+        self.follow_allocators(event, plan);
         match event.what {
             What::Moved(_) | What::ClaimForged { .. } | What::Count(_) => {
                 self.reached.insert(event.what.kind());
-            }
-            What::AllocatorBooted { allocator } => {
-                let boots = self.boots.entry(allocator).or_default();
-                boots.count += 1;
-                if boots.count > 1 {
-                    self.reached.insert(RESTARTED);
-                    if event.at - boots.last < boots.learning {
-                        self.reached.insert(RESTARTED_LEARNING);
-                    }
-                }
-                boots.last = event.at;
-                boots.learning = 0;
-                self.books.retain(|(it, _), _| *it != allocator);
-                self.booked.retain(|(it, _), _| *it != allocator);
-                self.grants.retain(|(it, _, _)| *it != allocator);
-                self.lists.remove(&Member::Allocator(allocator));
-                self.running.insert(allocator);
-            }
-            What::AllocatorStopped { allocator } => {
-                self.running.remove(&allocator);
-                self.lists.remove(&Member::Allocator(allocator));
-            }
-            What::ListPublished { version } => self.published(version, plan),
-            What::ListSeen { member, version } => {
-                let before = self.lists.insert(member, version);
-                if before.is_some_and(|before| before + 1 < version) {
-                    self.reached.insert(SKIPPED);
-                }
-            }
-            What::ResourceGivenUp {
-                allocator,
-                resource,
-            } => {
-                self.books.remove(&(allocator, resource));
-                let forgotten = (allocator, resource);
-                self.booked
-                    .retain(|(it, key), _| (*it, key.resource) != forgotten);
-            }
-            What::ResourceConfigured {
-                allocator,
-                resource,
-                capacity,
-                learning_mode_duration,
-                ..
-            } => {
-                self.capacities.insert(resource, capacity);
-                let boots = self.boots.entry(allocator).or_default();
-                boots.learning = boots.learning.max(learning_mode_duration);
-            }
-            What::Granted { .. } => self.granted(event, plan),
-            What::Freed {
-                allocator,
-                key,
-                books,
-                ..
-            } => {
-                self.booked.remove(&(allocator, key));
-                self.books.entry((allocator, key.resource)).or_default().0 = books;
             }
             What::Answered {
                 client,
@@ -320,6 +263,71 @@ impl Run {
             What::ReleaseSent { key } | What::LeftSilently { key } => {
                 self.held.remove(&key);
                 self.expired.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
+    /// What the allocators do, and their lists.
+    fn follow_allocators(&mut self, event: &Event, plan: &Plan) {
+        match event.what {
+            What::AllocatorBooted { allocator } => {
+                let boots = self.boots.entry(allocator).or_default();
+                boots.count += 1;
+                if boots.count > 1 {
+                    self.reached.insert(RESTARTED);
+                    if event.at - boots.last < boots.learning {
+                        self.reached.insert(RESTARTED_LEARNING);
+                    }
+                }
+                boots.last = event.at;
+                boots.learning = 0;
+                self.books.retain(|(it, _), _| *it != allocator);
+                self.booked.retain(|(it, _), _| *it != allocator);
+                self.grants.retain(|(it, _, _)| *it != allocator);
+                self.lists.remove(&Member::Allocator(allocator));
+                self.running.insert(allocator);
+            }
+            What::AllocatorStopped { allocator } => {
+                self.running.remove(&allocator);
+                self.lists.remove(&Member::Allocator(allocator));
+            }
+            What::ListPublished { version } => self.published(version, plan),
+            What::ListSeen { member, version } => {
+                let before = self.lists.insert(member, version);
+                if before.is_some_and(|before| before + 1 < version) {
+                    self.reached.insert(SKIPPED);
+                }
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => {
+                self.books.remove(&(allocator, resource));
+                let forgotten = (allocator, resource);
+                self.booked
+                    .retain(|(it, key), _| (*it, key.resource) != forgotten);
+            }
+            What::ResourceConfigured {
+                allocator,
+                resource,
+                capacity,
+                learning_mode_duration,
+                ..
+            } => {
+                self.capacities.insert(resource, capacity);
+                let boots = self.boots.entry(allocator).or_default();
+                boots.learning = boots.learning.max(learning_mode_duration);
+            }
+            What::Granted { .. } => self.granted(event, plan),
+            What::Freed {
+                allocator,
+                key,
+                books,
+                ..
+            } => {
+                self.booked.remove(&(allocator, key));
+                self.books.entry((allocator, key.resource)).or_default().0 = books;
             }
             _ => {}
         }

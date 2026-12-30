@@ -258,7 +258,7 @@ impl<R: RandomProvider> Draw<'_, R> {
         let slowest = match self.random.random_range(0..10) {
             0..2 => safe,
             // Rare enough already.
-            2..6 if is_late => safe,
+            2..5 if is_late => safe,
             2..5 => self.random.random_range(0..safe),
             5..8 => self.random.random_range(0..lease),
             _ => self.random.random_range(lease..2 * lease),
@@ -270,14 +270,14 @@ impl<R: RandomProvider> Draw<'_, R> {
         let mut moves = list.owners.iter();
         let moves = moves.find(|(it, owner)| before.owners.get(it) != Some(*owner));
         let new = moves.map(|(_, owner)| Member::Allocator(*owner));
-        let last = match members.iter().position(|it| Some(*it) == new) {
+        let latest = match members.iter().position(|it| Some(*it) == new) {
             Some(new) if self.random.random_bool(0.5) => new,
             _ => self.random.random_range(0..members.len()),
         };
         for (place, member) in members.into_iter().enumerate() {
             let delay = match place {
                 _ if place == first => 0,
-                _ if place == last => slowest,
+                _ if place == latest => slowest,
                 _ => self.random.random_range(0..slowest + 1),
             };
             list.reach.insert(member, NanosDuration(delay));

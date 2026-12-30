@@ -6,6 +6,7 @@ use crate::{
     DemandChange, FallbackPolicy, Id, Limit, LocalLimiter, Quantity, RefreshPolicy, RefreshState,
     Refusal, Release, Request, ResourceRequest, Response, Timestamp,
 };
+use core::num::NonZeroU64;
 use std::collections::BTreeMap;
 
 /// The state of a [`Client`](crate::Client) or of a
@@ -216,6 +217,7 @@ where
                     resource: resource.clone(),
                     wants: entry.wants,
                     has: entry.lease.map(|lease| lease.capacity),
+                    clients: NonZeroU64::MIN,
                 });
             }
         }

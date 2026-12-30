@@ -2,7 +2,8 @@
 
 use super::{LeaseStorage, Loaded, Owned, Saved};
 use crate::core::{
-    Allocator, LeaseChange, Request, ResourceConfig, Response, SavedLease, SavedResource,
+    Allocator, LeaseChange, ParentLease, Request, ResourceConfig, Response, SavedLease,
+    SavedResource,
 };
 use crate::{EqualWeights, GroupAlgorithm, Id, Nanos, Quantity, Release, Timestamp, Weights};
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,6 +246,25 @@ where
         } else {
             self.waiting.insert(resource, config);
         }
+    }
+
+    /// Records what the parent granted to this allocator for one tenant. See
+    /// [`core::Allocator::set_parent_lease`](Allocator::set_parent_lease).
+    ///
+    /// Returns false, with no change, if the resource is not served, or has a
+    /// capacity of its own. A parent lease is not saved: after a load, the
+    /// resource gives no grant until the next one.
+    ///
+    /// Source: `docs/design/tree.md`, "Restarts".
+    pub fn set_parent_lease(
+        &mut self,
+        now: I,
+        tenant: T,
+        resource: &R,
+        lease: ParentLease<Q, I>,
+    ) -> bool {
+        self.allocator
+            .set_parent_lease(now, tenant, resource, lease)
     }
 
     /// Forgets a resource and its leases. The storage forgets them with the next

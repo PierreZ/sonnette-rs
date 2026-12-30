@@ -201,7 +201,7 @@ impl History {
         self.at(time, applied)
     }
 
-    fn plan(&self) -> Plan {
+    fn plan() -> Plan {
         let planned = PlannedResource {
             rule: Rule::FairShare,
             capacity: 100,
@@ -231,7 +231,7 @@ impl History {
 
     fn ask_judge(&self, name: &str) -> Result<(), String> {
         let judge = judge::ALL.iter().find(|judge| judge.name == name);
-        (judge.expect("there is such a judge").check)(&self.events, &self.plan())
+        (judge.expect("there is such a judge").check)(&self.events, &Self::plan())
     }
 
     #[track_caller]
@@ -242,7 +242,7 @@ impl History {
 
     #[track_caller]
     fn reaches(&self, name: &str) -> bool {
-        reached(&self.events, &self.plan()).contains(name)
+        reached(&self.events, &Self::plan()).contains(name)
     }
 }
 
@@ -252,7 +252,7 @@ fn a_good_move_is_accepted() {
     for name in ["learning", "fair", "owner", "move", "lease"] {
         assert_eq!(history.ask_judge(name), Ok(()), "{name}");
     }
-    let measures = Measures::of(&history.events, &history.plan());
+    let measures = Measures::of(&history.events, &History::plan());
     assert!(measures.judged);
     // From the first client with the list to the old owner.
     assert_eq!(measures.two_owners, Some(2 * SECOND));
@@ -299,7 +299,7 @@ fn a_list_that_is_fast_enough_puts_nothing_out_twice() {
     assert_eq!(history.ask_judge("move"), Ok(()));
     assert!(history.reaches(moves::TWICE));
     assert!(!history.reaches(moves::SAFE));
-    let measures = Measures::of(&history.events, &history.plan());
+    let measures = Measures::of(&history.events, &History::plan());
     assert!(measures.fastest_unsafe.is_some_and(|it| it > 1_000));
 }
 
@@ -423,7 +423,7 @@ fn the_shares_wait_for_the_lists() {
 #[test]
 fn a_run_on_a_ring_has_its_moves() {
     let history = History::new(SOON);
-    let ring = reached(&history.events, &history.plan());
+    let ring = reached(&history.events, &History::plan());
     let ring: Vec<_> = moves::RING
         .into_iter()
         .filter(|it| ring.contains(it))

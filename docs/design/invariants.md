@@ -335,7 +335,8 @@ as `MachineBusy`.
 
 ## A tree of allocators
 
-For the nodes of [tree.md](tree.md). Not judged yet: #80. In a node, `cap(t)` is
+For the nodes of [tree.md](tree.md). T1, T2.1 to T2.3 and T3 are tested in the core, on one node
+and on a tree of two levels with clocks that drift. Not judged yet: #80. In a node, `cap(t)` is
 the capacity of its lease for one tenant and resource, and zero without a valid
 lease. The books `B(t)` are those of this tenant and resource. The root is an
 allocator with a capacity from its configuration, and I1 to I9 hold for it as they
@@ -410,8 +411,9 @@ the newest list, or every client has it. After `T + L / (1 − ρ)`:
    added it.
 
 If every process had the list before, the lists differ for no longer than the bound of
-[ring.md](ring.md), "The safe case", and no message is lost, moving the resource puts nothing out twice at any time: what is out
-is at most the capacity plus the shrink windows, if that was so before.
+[ring.md](ring.md), "The safe case", and no message is lost, moving the resource puts
+nothing out twice at any time: what is out is at most the capacity plus the shrink windows,
+if that was so before.
 
 A resource is settled only if it also did not move, and no other allocator granted any of it, in
 the time that the definition of "settled" names. The simulation reports the longest time with

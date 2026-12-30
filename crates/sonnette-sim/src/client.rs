@@ -1,6 +1,6 @@
 //! A client, in a process of its own.
 //!
-//! It keeps nothing on a disk: each boot has a new [`Client`] with no lease,
+//! It keeps nothing on a disk: each boot has a new [client](sonnette::Client) with no lease,
 //! under the same identifier.
 
 use std::collections::BTreeMap;
@@ -235,7 +235,7 @@ impl Program {
     /// When [`step`](Self::step) has something to do next.
     fn next_step(&self, now: Nanos) -> Nanos {
         let expiries = self.uses.keys().filter_map(|key| {
-            let lease = self.client.lease(now, &key.tenant, &key.resource)?;
+            let lease = self.client.lease(now, key.tenant, key.resource)?;
             // The lease is still valid at its expiry.
             Some(Nanos(lease.expiry.0.saturating_add(1)))
         });
@@ -256,7 +256,7 @@ impl Program {
             !demand.contains_key(key) || registry.departure(*key).count != used.departures
         });
         for (key, _) in left {
-            let release = self.client.remove(now, &key.tenant, &key.resource);
+            let release = self.client.remove(now, key.tenant, key.resource);
             let (owner, release) = release.expect("the client uses the key");
             if registry.departure(key).silently {
                 registry.record(What::LeftSilently { key });
@@ -270,8 +270,7 @@ impl Program {
                 if used.wants != wants {
                     used.wants = wants;
                     let before = self.client.next_poll(now);
-                    self.client
-                        .set_wants(now, &key.tenant, &key.resource, wants);
+                    self.client.set_wants(now, key.tenant, key.resource, wants);
                     self.is_early |= self.client.next_poll(now) < before;
                     self.registry.record(What::DemandSeen { key, wants });
                 }
@@ -325,7 +324,7 @@ impl Program {
     /// Records each lease that expired since the last look.
     fn look(&mut self, now: Nanos) {
         for (key, used) in &mut self.uses {
-            let lease = self.client.lease(now, &key.tenant, &key.resource);
+            let lease = self.client.lease(now, key.tenant, key.resource);
             let before = used.leased.replace(lease.is_some());
             if lease.is_some() || before == Some(false) {
                 continue;
@@ -333,7 +332,7 @@ impl Program {
             if before == Some(true) {
                 self.registry.record(What::LeaseDropped { key: *key });
             }
-            let limit = self.client.limit(now, &key.tenant, &key.resource);
+            let limit = self.client.limit(now, key.tenant, key.resource);
             self.registry.record(What::FallbackEntered {
                 key: *key,
                 mode: self.mode,
@@ -399,9 +398,9 @@ impl Program {
                 _ if self.server.is_some() => self.acquire_on_machine(now, tenant, &needs),
                 [(resource, units)] => self
                     .client
-                    .try_acquire(now, &tenant, &resource, units)
+                    .try_acquire(now, tenant, resource, units)
                     .is_ok(),
-                _ => self.client.try_acquire_all(now, &tenant, &needs).is_ok(),
+                _ => self.client.try_acquire_all(now, tenant, &needs).is_ok(),
             };
             if !is_admitted {
                 continue;
@@ -442,7 +441,7 @@ impl Program {
         let cost = server.cost(needs.iter().map(|(_, units)| *units));
         let result = self
             .client
-            .try_acquire_on(now, &mut server.machine, cost, &tenant, &needs);
+            .try_acquire_on(now, &mut server.machine, cost, tenant, &needs);
         self.registry.record(What::Answered {
             client: self.id,
             tenant,
@@ -484,7 +483,7 @@ impl Program {
             seq: response.seq,
         });
         self.look(now);
-        let lease = |client: &Quotas, key: &Key| client.lease(now, &key.tenant, &key.resource);
+        let lease = |client: &Quotas, key: &Key| client.lease(now, key.tenant, key.resource);
         let before: Vec<_> = self
             .uses
             .keys()

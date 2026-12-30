@@ -21,9 +21,10 @@ Source: `GetCapacityRequest`, doorman.proto:30-43; design.md:332-359.
 | entry: `tenant`, `resource` | What the capacity is for | OQ-P4 for `tenant` |
 | entry: `wants` | The capacity that the client would like. Zero is allowed | doorman.proto:34; server.go:377 |
 | entry: `has` | The capacity of the lease that the client holds now, or nothing if it holds none or if the lease expired | doorman.proto:33; design.md:281, 359 |
+| entry: `clients` | How many clients the entry stands for: 1 for a client. It gets the share of that many | doorman.proto:75; D23 |
 
 A node of a tree sends the same request to its parent, with the number of clients
-that it speaks for in each entry: [tree.md](tree.md), planned.
+that it speaks for in each entry: [tree.md](tree.md).
 
 With a ring of allocators a client sends one request to each owner, with the
 resources of that owner: [ring.md](ring.md).

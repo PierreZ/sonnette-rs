@@ -298,27 +298,8 @@ impl<'a> Run<'a> {
         self.follow_requests(place, event);
         // The resource whose leases changed.
         let mut touched = None;
+        self.follow_allocators(place, event);
         match event.what {
-            What::AllocatorStopped { allocator } => {
-                self.down.insert(allocator);
-            }
-            What::AllocatorBooted { allocator } => {
-                self.down.remove(&allocator);
-                self.booked.retain(|(it, _)| *it != allocator);
-                self.change_all(place, event);
-            }
-            What::ResourceGivenUp {
-                allocator,
-                resource,
-            } => {
-                let forgotten = (allocator, resource);
-                self.booked
-                    .retain(|(it, key)| (*it, key.resource) != forgotten);
-            }
-            // The rounds start when everybody has the list.
-            What::ListPublished { .. } | What::ListSeen { .. } => {
-                self.change_all(place, event);
-            }
             What::ResourceConfigured {
                 resource, capacity, ..
             } => {
@@ -358,6 +339,53 @@ impl<'a> Run<'a> {
                 let told = self.lies.extract_if(.., |key| key.client == client);
                 self.told_lies.extend(told.map(|key| (key, seq)));
             }
+            What::ResponseApplied {
+                key,
+                seq,
+                capacity,
+                expires_in,
+            } => {
+                self.held.insert(key, capacity);
+                self.in_use.insert(key, event.at + slowest(expires_in));
+                self.refreshed(place, key, seq);
+                touched = Some(key.resource);
+            }
+            What::LeaseDropped { key } | What::ReleaseSent { key } | What::LeftSilently { key } => {
+                self.held.remove(&key);
+                touched = Some(key.resource);
+            }
+            _ => {}
+        }
+        self.wait_until_settled(place, event);
+        match touched {
+            Some(resource) => self.look(event, resource),
+            None => Ok(()),
+        }
+    }
+
+    /// What the allocators do, and their lists.
+    fn follow_allocators(&mut self, place: usize, event: &Event) {
+        match event.what {
+            What::AllocatorStopped { allocator } => {
+                self.down.insert(allocator);
+            }
+            What::AllocatorBooted { allocator } => {
+                self.down.remove(&allocator);
+                self.booked.retain(|(it, _)| *it != allocator);
+                self.change_all(place, event);
+            }
+            What::ResourceGivenUp {
+                allocator,
+                resource,
+            } => {
+                let forgotten = (allocator, resource);
+                self.booked
+                    .retain(|(it, key)| (*it, key.resource) != forgotten);
+            }
+            // The rounds start when everybody has the list.
+            What::ListPublished { .. } | What::ListSeen { .. } => {
+                self.change_all(place, event);
+            }
             What::Granted {
                 allocator,
                 key,
@@ -394,27 +422,7 @@ impl<'a> Run<'a> {
                     self.restart(place, event, key.resource);
                 }
             }
-            What::ResponseApplied {
-                key,
-                seq,
-                capacity,
-                expires_in,
-            } => {
-                self.held.insert(key, capacity);
-                self.in_use.insert(key, event.at + slowest(expires_in));
-                self.refreshed(place, key, seq);
-                touched = Some(key.resource);
-            }
-            What::LeaseDropped { key } | What::ReleaseSent { key } | What::LeftSilently { key } => {
-                self.held.remove(&key);
-                touched = Some(key.resource);
-            }
             _ => {}
-        }
-        self.wait_until_settled(place, event);
-        match touched {
-            Some(resource) => self.look(event, resource),
-            None => Ok(()),
         }
     }
 

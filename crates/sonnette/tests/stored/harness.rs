@@ -5,6 +5,7 @@ use sonnette::{LeaseChange, LeaseStorage, Load, Loaded, MemoryStorage, Owned, Sa
 use sonnette::{Response, StoredAllocator};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::num::NonZeroU64;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -157,6 +158,7 @@ pub fn request(client: u8, entries: &[(char, u64, Option<u64>)]) -> Request<u8, 
             resource,
             wants,
             has,
+            clients: NonZeroU64::MIN,
         });
     Request {
         client,

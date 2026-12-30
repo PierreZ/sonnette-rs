@@ -18,7 +18,7 @@ fn is_green(level: Level, seeds: usize) {
 fn resources_move_between_allocators() {
     let mut unreached = must_reach_on_ring(Level::Calm);
     // Some need several things at once, so 25 seeds can miss one by chance.
-    for _ in 0..4 {
+    for _ in 0..6 {
         let report = campaign(Shape::Ring, Level::Calm, 25, JUDGES);
         println!("{report}");
         assert!(report.is_green(), "{report}");

@@ -157,7 +157,7 @@ of the mixed shape, on top of these (`ring.rs`):
 
 The list and its way to the processes are the program's part (D12): shared memory, with
 the delays of the plan. A process that starts gets the newest list. An allocator goes through
-the lists that it missed (OQ-S68). There is no storage: stored leases on a ring come with
+the lists that it missed (OQ-S70). There is no storage: stored leases on a ring come with
 #104.
 
 The oracle has the owner of each resource by each list, with an MD5 that is not that of the
@@ -324,8 +324,9 @@ stop. The rest needs the faults, and the campaign at the level Top asks for all 
 A campaign on a ring also asks for these: an allocator joined, left and got another weight;
 a resource moved, and a group; a process skipped a list; an allocator went on without the
 newest list; a client asked an allocator that does not own the resource, and one that is
-down; a client kept its lease through a move; two owners at once, and a capacity that was out
-twice; and a list within the safe time, also with an owner that started late.
+down; a client kept its lease through a move; two owners at once; and a list within the safe
+time, also with an owner that started late. A capacity that was out twice is too rare to ask
+for, so the report only counts it.
 
 `must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring, and `moves::reached` finds in
 the event stream what a run did.

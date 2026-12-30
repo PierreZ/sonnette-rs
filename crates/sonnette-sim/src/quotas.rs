@@ -79,14 +79,14 @@ impl Quotas {
     pub(crate) fn set_wants(
         &mut self,
         now: Nanos,
-        tenant: &TenantId,
-        resource: &ResourceId,
+        tenant: TenantId,
+        resource: ResourceId,
         wants: u64,
     ) {
         match self {
-            Self::One(client) => client.set_wants(now, tenant, resource, wants),
+            Self::One(client) => client.set_wants(now, &tenant, &resource, wants),
             Self::Ring(plan, client) => {
-                client.set_wants(now, tenant, &plan.placed(*resource), wants);
+                client.set_wants(now, &tenant, &plan.placed(resource), wants);
             }
         }
     }
@@ -94,13 +94,13 @@ impl Quotas {
     pub(crate) fn remove(
         &mut self,
         now: Nanos,
-        tenant: &TenantId,
-        resource: &ResourceId,
+        tenant: TenantId,
+        resource: ResourceId,
     ) -> Option<Sent<Release<ClientId, TenantId, ResourceId>>> {
         match self {
-            Self::One(client) => Some((ONLY, client.remove(now, tenant, resource)?)),
+            Self::One(client) => Some((ONLY, client.remove(now, &tenant, &resource)?)),
             Self::Ring(plan, client) => {
-                let (to, release) = client.remove(now, tenant, &plan.placed(*resource))?;
+                let (to, release) = client.remove(now, &tenant, &plan.placed(resource))?;
                 let resources = release.resources.into_iter();
                 let release = Release {
                     client: release.client,
@@ -128,6 +128,7 @@ impl Quotas {
                     resource: entry.resource.resource,
                     wants: entry.wants,
                     has: entry.has,
+                    clients: entry.clients,
                 });
                 let request = Request {
                     client: request.client,
@@ -177,38 +178,38 @@ impl Quotas {
     pub(crate) fn lease(
         &self,
         now: Nanos,
-        tenant: &TenantId,
-        resource: &ResourceId,
+        tenant: TenantId,
+        resource: ResourceId,
     ) -> Option<Lease> {
         match self {
-            Self::One(client) => client.lease(now, tenant, resource),
-            Self::Ring(plan, client) => client.lease(now, tenant, &plan.placed(*resource)),
+            Self::One(client) => client.lease(now, &tenant, &resource),
+            Self::Ring(plan, client) => client.lease(now, &tenant, &plan.placed(resource)),
         }
     }
 
     pub(crate) fn limit(
         &mut self,
         now: Nanos,
-        tenant: &TenantId,
-        resource: &ResourceId,
+        tenant: TenantId,
+        resource: ResourceId,
     ) -> Option<Limit<u64>> {
         match self {
-            Self::One(client) => client.limit(now, tenant, resource),
-            Self::Ring(plan, client) => client.limit(now, tenant, &plan.placed(*resource)),
+            Self::One(client) => client.limit(now, &tenant, &resource),
+            Self::Ring(plan, client) => client.limit(now, &tenant, &plan.placed(resource)),
         }
     }
 
     pub(crate) fn try_acquire(
         &mut self,
         now: Nanos,
-        tenant: &TenantId,
-        resource: &ResourceId,
+        tenant: TenantId,
+        resource: ResourceId,
         units: u64,
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire(now, tenant, resource, units),
+            Self::One(client) => client.try_acquire(now, &tenant, &resource, units),
             Self::Ring(plan, client) => {
-                client.try_acquire(now, tenant, &plan.placed(*resource), units)
+                client.try_acquire(now, &tenant, &plan.placed(resource), units)
             }
         }
     }
@@ -216,12 +217,12 @@ impl Quotas {
     pub(crate) fn try_acquire_all(
         &mut self,
         now: Nanos,
-        tenant: &TenantId,
+        tenant: TenantId,
         needs: &[(ResourceId, u64)],
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire_all(now, tenant, needs),
-            Self::Ring(plan, client) => client.try_acquire_all(now, tenant, &placed(plan, needs)),
+            Self::One(client) => client.try_acquire_all(now, &tenant, needs),
+            Self::Ring(plan, client) => client.try_acquire_all(now, &tenant, &placed(plan, needs)),
         }
     }
 
@@ -230,13 +231,13 @@ impl Quotas {
         now: Nanos,
         machine: &mut Machine<TenantId, TenantWeights>,
         cost: u64,
-        tenant: &TenantId,
+        tenant: TenantId,
         needs: &[(ResourceId, u64)],
     ) -> Result<(), Refusal> {
         match self {
-            Self::One(client) => client.try_acquire_on(now, machine, cost, tenant, needs),
+            Self::One(client) => client.try_acquire_on(now, machine, cost, &tenant, needs),
             Self::Ring(plan, client) => {
-                client.try_acquire_on(now, machine, cost, tenant, &placed(plan, needs))
+                client.try_acquire_on(now, machine, cost, &tenant, &placed(plan, needs))
             }
         }
     }

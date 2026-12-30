@@ -341,7 +341,7 @@ fn one_move(
         |event: &Event| matches!(event.what, What::ListSeen { version: it, .. } if it == version);
     let first = events.iter().position(is_this)?;
     let start = events[first].at;
-    let mut boots = events[..first]
+    let mut starts = events[..first]
         .iter()
         .rev()
         .filter_map(|event| match event.what {
@@ -349,7 +349,7 @@ fn one_move(
             What::AllocatorStopped { allocator } if allocator == new => Some(false),
             _ => None,
         });
-    let is_late = !boots.next().unwrap_or(false);
+    let is_late = !starts.next().unwrap_or(false);
     // Clients that asked it before can be waiting after many failures.
     if is_late && is_known {
         return None;
@@ -384,8 +384,8 @@ fn one_move(
         _ => false,
     };
     let quiet = slowest((3 * planned.lease_length.0).max(RETRY));
-    let last = (0..first).rev().find(|place| disturbs(*place));
-    if last.is_some_and(|last| events[last].at + quiet > start) {
+    let before = (0..first).rev().find(|place| disturbs(*place));
+    if before.is_some_and(|place| events[place].at + quiet > start) {
         return None;
     }
     // Or some of them jump over a list, and this is the end of another move.
@@ -426,25 +426,7 @@ fn one_move(
     }
     let margin = 2 * LATE;
     let (lease, refresh) = (planned.lease_length.0, planned.refresh_interval.0);
-    let mut books = Out::new(resource);
-    let (mut twice, mut lost) = (None, None);
-    for (place, event) in events[..end].iter().enumerate() {
-        books.follow(event);
-        if place < first {
-            continue;
-        }
-        if books
-            .capacity
-            .is_some_and(|it| books.sum() > u128::from(it))
-        {
-            twice = twice.or(Some(place));
-        }
-        if let What::LeaseDropped { key } = event.what
-            && key.resource == resource
-        {
-            lost = lost.or(Some(place));
-        }
-    }
+    let (twice, lost) = harm(&events[..end], first, resource);
     Some(Moved {
         resource,
         // The end came first: it took longer than that.
@@ -454,6 +436,28 @@ fn one_move(
         twice,
         lost,
     })
+}
+
+/// Where the capacity was out twice, and where a client lost its lease, from
+/// `first` on.
+fn harm(events: &[Event], first: usize, resource: ResourceId) -> (Option<usize>, Option<usize>) {
+    let mut out = Out::new(resource);
+    let (mut twice, mut lost) = (None, None);
+    for (place, event) in events.iter().enumerate() {
+        out.follow(event);
+        if place < first {
+            continue;
+        }
+        if out.capacity.is_some_and(|it| out.sum() > u128::from(it)) {
+            twice = twice.or(Some(place));
+        }
+        if let What::LeaseDropped { key } = event.what
+            && key.resource == resource
+        {
+            lost = lost.or(Some(place));
+        }
+    }
+    (twice, lost)
 }
 
 /// What is out of a resource, without the shrink windows (I3).
