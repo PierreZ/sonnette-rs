@@ -29,7 +29,7 @@
 <h2 id="see">See it work</h2>
 <p>Three tenants send requests to three machines, and share 10 per second. Each machine decides alone, from its lease.</p>
 <div class="live" id="demo"></div>
-<p class="soft">Quotas between tenants work today. Refusing work when a machine is busy, and telling the balancer before that, are planned and not built yet. The numbers and the 80 % and 95 % limits are examples.</p>
+<p class="soft">Quotas between tenants work today. The machine limit is planned and not built yet: at 80 % a machine tells the balancer to move work, and at 95 % it admits half of what it did, shared fairly between the tenants, and halves again while it is still full. The numbers and both limits are examples.</p>
 
 <h2>Install</h2>
 <pre><code>cargo add sonnette --git https://github.com/PierreZ/sonnette-rs</code></pre>

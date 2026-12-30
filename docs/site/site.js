@@ -245,8 +245,9 @@ if($('water')){
 
 if($('demo')){
   // Requests of three tenants on three machines. The quota is what sonnette does today: FairShare between the
-  // tenants, then between the machines of each, and a token bucket. The busy machine is planned, not built.
-  const el=$('demo'),capacity=10,signal=80,refuse=95,window=5;
+  // tenants, then between the machines of each, and a token bucket. The busy machine is planned, not built:
+  // docs/design/machine-limit.md, with a usage report every 3 s.
+  const el=$('demo'),capacity=10,signal=80,limit=95,margin=5,period=3,window=5;
   const demand=[8,3,2],extra=[0,0,0];              // requests per second, and % of machine used by other work
   const ty=[80,200,320],my=ty,tx=92,mx=214,mr=354,sx=470;
   const cell=v=>`<td class="n">${v}</td>`;
@@ -254,26 +255,36 @@ if($('demo')){
     +'<svg viewBox="0 0 576 372" style="display:block;width:100%;max-width:680px;height:auto;margin:auto" role="img" aria-label="Requests go from three tenants to three machines. Each machine allows them or refuses them">'
     +'<text class="s m" x="46" y="24">Tenants</text><text class="s m" x="284" y="24">Machines, with sonnette</text><text class="s m" x="516" y="24">Your service</text>'
     +names.map((n,i)=>`<rect class="f${colours[i]}" x="0" y="${ty[i]-28}" width="${tx}" height="56"/><text class="w h m" x="46" y="${ty[i]+6}">${n}</text>`).join('')
-    +my.map((y,i)=>`<rect class="bx" x="${mx}" y="${y-42}" width="${mr-mx}" height="84"/><text class="h m" x="284" y="${y-18}">Machine ${i+1}</text><rect class="zn" x="${mx+12}" y="${y-6}" width="116" height="14"/><rect id="d-u${i}" x="${mx+12}" y="${y-6}" height="14"/><path class="ln" d="M${mx+12+116*signal/100} ${y-9}v20"/><path class="ln" style="stroke:var(--bad)" d="M${mx+12+116*refuse/100} ${y-9}v20"/><text class="s m" id="d-t${i}" x="284" y="${y+31}"></text>`).join('')
+    +my.map((y,i)=>`<rect class="bx" x="${mx}" y="${y-42}" width="${mr-mx}" height="84"/><text class="h m" x="284" y="${y-18}">Machine ${i+1}</text><rect class="zn" x="${mx+12}" y="${y-6}" width="116" height="14"/><rect id="d-u${i}" x="${mx+12}" y="${y-6}" height="14"/><path class="ln" d="M${mx+12+116*signal/100} ${y-9}v20"/><path class="ln" style="stroke:var(--bad)" d="M${mx+12+116*limit/100} ${y-9}v20"/><text class="s m" id="d-t${i}" x="284" y="${y+31}"></text>`).join('')
     +`<rect style="fill:var(--box)" x="${sx}" y="52" width="92" height="296"/><text class="w h m" x="516" y="206">Work</text><g id="d-dots"></g></svg>`
     +'<p style="margin:10px 0 6px"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle class="fa" cx="7" cy="7" r="6"/></svg> allowed &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path class="d-x" d="M2 2L12 12M12 2L2 12"/></svg> tenant over its quota &nbsp; <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect class="d-q" x="2" y="2" width="10" height="10"/></svg> machine busy (planned)</p>'
     +'<p id="d-say" style="min-height:3.2em"></p>'
     +'<div class="tbl"><table><thead><tr><th>Per second</th><th class="n">Sent</th><th class="n">Quota</th><th class="n">Allowed</th><th class="n">Refused</th></tr></thead><tbody></tbody></table></div>';
   const body=el.querySelector('tbody'),layer=$('d-dots');
   const cells=names.map(()=>my.map(()=>({tokens:2})));
-  const machines=my.map(()=>({rate:0,use:20}));
+  const machines=my.map(()=>({rate:0,use:20,budget:null,signal:false,due:period,admitted:0,asked:[0,0,0],caps:null}));
+  const report=m=>{
+    const was=m.budget!==null;
+    if(m.use>=limit)m.budget=was?m.budget/2:m.admitted/period/2;else if(m.use<limit-margin)m.budget=null;
+    m.signal=m.use>=signal||m.signal&&(was||m.use>=signal-margin);
+    // The cap of a tenant is its fair share if it wanted everything, and the others what they asked for.
+    const asked=m.asked.map(n=>n/period);
+    m.caps=m.budget===null?null:asked.map((_,i)=>({rate:fair(m.budget,asked.map((a,j)=>i===j?1e9:a))[i],tokens:was?m.caps[i].tokens:0}));
+    m.admitted=0;m.asked=[0,0,0]};
   const next=[.1,.2,.3],turn=[0,1,2];
   let t=0,dots=[],past=[],quota=[0,0,0],lease=0,seen=0;
   const step=dt=>{t+=dt;
     if(t>=lease){lease=t+2;quota=fair(capacity,demand)}         // the leases are renewed
     cells.forEach((row,i)=>row.forEach(c=>c.tokens=Math.min(2,c.tokens+dt*quota[i]/3)));
-    machines.forEach((m,i)=>{m.rate*=Math.exp(-dt/1.5);m.use+=(Math.min(100,20+extra[i]+m.rate*12)-m.use)*Math.min(1,dt*3)});
+    machines.forEach((m,i)=>{m.rate*=Math.exp(-dt);m.use+=(Math.min(100,20+extra[i]+m.rate*12)-m.use)*Math.min(1,dt*5);
+      m.caps?.forEach(c=>c.tokens=Math.min(Math.max(1,c.rate),c.tokens+dt*c.rate));if((m.due-=dt)<=0){m.due+=period;report(m)}});
     demand.forEach((d,i)=>{next[i]-=dt;if(next[i]<=0){next[i]+=1/d;const m=turn[i]++%3;dots.push({i,m,at:0,state:'sent'})}});
     for(const d of dots){d.at+=dt;
       if(d.state==='sent'&&d.at>=.8){d.at=0;const c=cells[d.i][d.m],m=machines[d.m];
-        // Tokens are taken only when both agree.
-        d.state=c.tokens<1?'quota':m.use>=refuse?'busy':'ok';
-        if(d.state==='ok'){c.tokens--;m.rate+=1/1.5}
+        // The quota is asked first, and tokens are taken only when both agree.
+        const cap=m.caps?.[d.i];d.state=c.tokens<1?'quota':cap&&cap.tokens<1?'busy':'ok';
+        if(d.state!=='quota')m.asked[d.i]++;
+        if(d.state==='ok'){c.tokens--;if(cap)cap.tokens--;m.rate++;m.admitted++}
         past.push([t,d.i,d.state])}}
     dots=dots.filter(d=>d.at<(d.state==='sent'?9:.9));past=past.filter(p=>p[0]>t-window);
     draw(dt)};
@@ -284,14 +295,14 @@ if($('demo')){
       const x=(mx-10-26*f).toFixed(1),y=(y1+48*f).toFixed(1);
       return d.state==='quota'?`<path class="d-x" opacity="${1-f*f}" d="M${x} ${y}m-6 -6l12 12m0 -12l-12 12"/>`:`<rect class="d-q" opacity="${1-f*f}" x="${x-6}" y="${y-6}" width="12" height="12"/>`}).join('');
     machines.forEach((m,i)=>{const b=$('d-u'+i),u=Math.round(m.use);b.setAttribute('width',m.use*1.16);
-      b.style.fill=m.use>=refuse?'var(--bad)':m.use>=signal?'var(--b)':'var(--c)';
-      $('d-t'+i).textContent=`${u} % used`});
+      b.style.fill=m.caps?'var(--bad)':m.use>=signal?'var(--b)':'var(--c)';
+      $('d-t'+i).textContent=m.caps?`${u} %, limited`:`${u} % used`});
     seen-=dt;if(seen>0)return;seen=.4;                // the numbers change slowly enough to be read
     const count=(i,s)=>past.filter(p=>p[1]===i&&p[2]===s).length/Math.min(window,Math.max(t,1));
     body.innerHTML=names.map((n,i)=>`<tr><td>Tenant ${n}</td>${cell(demand[i])}${cell(fmt(quota[i]))}${cell(fmt(count(i,'ok')))}${cell(fmt(count(i,'quota')+count(i,'busy')))}</tr>`).join('');
-    const hot=machines[1].use;
-    $('d-say').innerHTML=hot>=refuse-8&&extra[1]?'<b>Machine 2 is almost full.</b> It has told the balancer to move work, and it refuses requests while it is at 95 % or more.'
-      :hot>=signal?'<b>Machine 2 passed 80 %.</b> It tells the balancer to move work, and still allows requests.'
+    const hot=machines[1];
+    $('d-say').innerHTML=hot.caps?'<b>Machine 2 is at its limit.</b> It admits half of what it did, shared fairly between the tenants. If it stays full, it halves again.'
+      :hot.signal?'<b>Machine 2 tells the balancer to move work,</b> because it passed 80 %. It allows requests until it is at 95 %.'
       :sum(demand)>capacity?'<b>The tenants send more than 10 per second.</b> A is over its quota. B and C get all that they want.'
       :'<b>Everything fits.</b> Every request is allowed.'};
   const more=on=>{demand[0]=on?8:4;$('d-more').setAttribute('aria-pressed',on)};
