@@ -142,7 +142,8 @@ algorithm.go:297-302):
 
 If, for a resource, the wants, the set of live clients, the capacity and
 the weights do not change, no message is lost, and the resource is
-settled, then once **every client has refreshed twice**, each client holds
+settled, then once **every client has refreshed three times** (twice
+if the allocator already knew the wants), each client holds
 its share ([algorithms.md](algorithms.md), "How fast the shares
 converge").
 

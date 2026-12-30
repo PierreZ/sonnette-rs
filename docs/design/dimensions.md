@@ -33,9 +33,12 @@ A client lowers the damage by itself when its `wants` follows what it
 really uses, since the unused part then goes to the others. DRF solves it
 properly.
 
-## Later: Dominant Resource Fairness
+## v0.2: Dominant Resource Fairness
 
-Source: Ghodsi et al., technical report UCB/EECS-2011-18, §4, §4.2, §4.3.
+Pierre asked for this work once v0.1 is ready. It is the last phase of the
+plan, in the milestone `v0.2`.
+
+Source: Ghodsi et al., technical report UCB/EECS-2011-18, §4, §4.2, §4.3, §6.1, §6.2.
 
 - The **dominant share** of a tenant is the largest of its shares over all
   resources: its share of writes, its share of bytes, and so on.
@@ -48,6 +51,47 @@ Source: Ghodsi et al., technical report UCB/EECS-2011-18, §4, §4.2, §4.3.
 For sonnette a "task" is a unit of work and the demand vector of a tenant
 is the ratio between its wants on each resource.
 
+### Which algorithm
+
+The paper has two forms of DRF. The scheduler of §4.2 gives out whole tasks
+one at a time. **Progressive filling** (§6.1) assumes resources that can be
+divided in small amounts. A rate is divisible, so sonnette follows §6.1:
+
+1. The dominant share of every tenant grows at the same speed, in
+   proportion to its weight (§4.3). Its other resources grow in proportion
+   to its demand vector.
+2. When a resource is full, every tenant that uses it stops growing.
+3. The others continue, until nobody can grow.
+
+A tenant also stops when it has all that it wants; what it leaves goes to
+the others. The paper says this in §4.1. Its proofs (§6.2) assume demands
+without a limit, so the properties below are tested for bounded demands,
+not taken as proved.
+
+### What is checked
+
+- The example of §4.1, exactly.
+- With one resource, the result is FairShare.
+- Every tenant that does not have all it wants has a **bottleneck**
+  resource (§6.1, Theorem 1): it is full, and no tenant that uses it has a
+  larger weighted dominant share.
+- Sharing incentive, Pareto efficiency and envy-freeness (§6.2), within the
+  rounding.
+- Resource monotonicity is **not** checked: DRF does not have it (§6.5).
+
+### What the paper does not say
+
+These need a decision in the design pull request of v0.2:
+
+- A tenant has several clients. The proposal is DRF between tenants, then
+  inside a tenant with the tenant's shares as the capacities.
+- Leases: the grant is bounded on each resource by what is available, as in
+  v0.1. So while shares move, a tenant can hold a vector that is out of
+  proportion. The convergence argument of [algorithms.md](algorithms.md)
+  applies to each resource, because the DRF shares depend on the wants only.
+- A zero demand for one resource is allowed (§4.2). The tenant is then not
+  stopped when that resource is full.
+
 ## Why the v0.1 API already fits
 
 | DRF needs | v0.1 has |
@@ -59,7 +103,7 @@ is the ratio between its wants on each resource.
 | One capacity per resource | Yes |
 | A grant per resource | The response is a list of grants, one per resource |
 
-What DRF adds later, without changing a v0.1 signature:
+What v0.2 adds, without changing a v0.1 signature:
 
 - A second kind of policy, which sees all resources of a group at once. The
   per-resource `Algorithm` trait stays for the independent case.

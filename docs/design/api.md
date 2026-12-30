@@ -103,10 +103,11 @@ implement it.
 pub struct Claim<Q> { pub wants: Q, pub weight: u64 }
 
 pub trait Algorithm<Q: Quantity> {
-    /// The share of `requester` when `capacity` is split between it and
-    /// `others`. Pure: no state, no time.
-    fn share(&self, capacity: Q, requester: Claim<Q>,
-             others: &mut dyn Iterator<Item = Claim<Q>>) -> Q;
+    /// The share of `claims[requester]` when `capacity` is split between
+    /// all `claims`. The claims are in key order, and the position breaks
+    /// ties, so that rounding never hands out the same unit twice.
+    /// Pure: no state, no time.
+    fn share(&self, capacity: Q, claims: &[Claim<Q>], requester: usize) -> Q;
     /// False for None and Static: the allocator then grants the share as
     /// it is, per client, without the tenant level.
     fn respects_capacity(&self) -> bool { true }
@@ -272,7 +273,7 @@ the same functions.
 |---|---|
 | `quantity` | Zero is neutral; `mul_ratio` rounds down and never exceeds the exact value; saturation |
 | `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
-| `algorithm` | The share never exceeds `wants` (except by declaration for None); for one that respects the capacity, the shares of all claims add up to the capacity at most; the result does not depend on the order of `others`; pure |
+| `algorithm` | The share never exceeds `wants` (except by declaration for None); for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only; pure |
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
 | `fallback_policy` | A `Rate` is never above `wants` for a policy that declares itself bounded |
 | `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |
@@ -288,5 +289,6 @@ The traits leave room for these, and none is in v0.1:
   "done" call beside `try_acquire`.
 - An estimator of `wants` from observed demand
   (adaptive_ratelimiter.go:129-156).
-- Policies across several resources: [dimensions.md](dimensions.md).
+- Policies across several resources (DRF): planned as v0.2, right after
+  v0.1 ([dimensions.md](dimensions.md)).
 - Allocators in a tree: [hierarchy.md](hierarchy.md).

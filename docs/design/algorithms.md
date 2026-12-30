@@ -223,18 +223,36 @@ Doorman says that "after one refresh cycle things should have converged"
 (algorithms.md:3). The exact statement for sonnette, used by the simulation
 ([invariants.md](invariants.md), I7):
 
-> If the wants, the set of clients and the capacity do not change, and no
-> message is lost, then after every client has refreshed **twice**, every
-> client holds exactly its share.
+> If the wants, the set of clients, the weights and the capacity do not
+> change, and no message is lost, then after every client has refreshed
+> **three times**, every client holds exactly its share. If the allocator
+> already knows the current wants of every client, two times are enough.
 
 Why. The share of a client depends on the wants only, not on who holds
-what. In the first round each client gets at most its share, so afterwards
-nobody holds more than its share. The shares add up to the capacity at
-most. So in the second round, for each client, what the others hold leaves
-room for its whole share, and it gets it.
+what. In detail:
+
+1. In the first round the allocator learns the wants. A client that asks
+   before the others are known can get more than its share.
+2. From then on every share is computed from the final wants. In the second
+   round each client gets at most its share, so afterwards nobody holds more
+   than its share.
+3. The shares add up to the capacity at most. So in the third round, what
+   the others hold leaves room for the whole share of each client, and it
+   gets it.
+
+Two rounds are not enough when the wants are new. Capacity 100, two clients
+that both want 100, asking in the order c1, c2, c2, c1:
+
+| Step | c1 has | c2 has |
+|---|---|---|
+| c1 asks | 100 | |
+| c2 asks | 100 | 0 |
+| c2 asks | 100 | 0 |
+| c1 asks | 50 | 0 |
+| third round | 50 | 50 |
 
 A client that goes away without a release keeps its capacity until its
-lease expires, at most `L` later (design.md:230). The two rounds count from
+lease expires, at most `L` later (design.md:230). The rounds count from
 there.
 
 ### Example: the capacity goes down
