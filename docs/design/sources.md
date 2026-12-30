@@ -124,11 +124,15 @@ of the technical report and can differ in the NSDI paper.
 | §4 | The dominant share of a user is its largest share of any resource. DRF applies max-min fairness to dominant shares |
 | §4.1 | The example with 9 CPUs and 18 GB: user A (1 CPU, 4 GB per task) gets 3 tasks, user B (3 CPUs, 1 GB per task) gets 2 tasks, both with a dominant share of 2/3 |
 | §4.2 | Algorithm 1: give the next task to the user with the lowest dominant share, while it fits |
-| §4.3 | Weighted DRF |
-| §3, §6 | The properties: sharing incentive, strategy-proofness, envy-freeness, Pareto efficiency |
+| §4.1, §4.2 | A user whose demand is met leaves the rest to the others. A user that needs none of a full resource can still grow |
+| §4.3 | Weighted DRF: a share is divided by the weight. One weight per user and resource; the same weight on every resource is a special case |
+| §5.1, §5.2 | Other policies for several resources: asset fairness, competitive equilibrium from equal incomes |
+| §6.1 | Progressive filling, for resources that can be divided in small amounts. Theorem 1: an allocation is DRF when each user has a bottleneck resource |
+| §3, §6.2 | The properties: sharing incentive, strategy-proofness, envy-freeness, Pareto efficiency. Theorem 9: no population monotonicity when a demand is zero |
+| §6.5 | No policy has sharing incentive, Pareto efficiency and resource monotonicity together |
 
-Contribution to sonnette: [dimensions.md](dimensions.md). Not in v0.1, but
-the v0.1 API leaves room for it.
+Contribution to sonnette: [dimensions.md](dimensions.md). It uses §6.1, not
+the task scheduler of §4.2.
 
 ## Paros and moonpool (how to build and test, not what to build)
 

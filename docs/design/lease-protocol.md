@@ -107,6 +107,11 @@ Entries are handled one after the other, so the result depends on the order
 of arrival. This is Doorman's behaviour: design.md:603 names rounds as an
 idea, and the code decides per request (server.go:794-811).
 
+For a resource in a group, step 1 cleans every resource of the group and step 2
+runs the algorithm of the group, on the wants of all the entries that the
+request has for the same tenant: [dimensions.md](dimensions.md), "In the
+allocator".
+
 ### Capacity that changes
 
 The program can replace the configuration of a resource at any time

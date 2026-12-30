@@ -73,6 +73,7 @@ the `testing` feature.
 | `Timestamp`, `Duration` | What time is for the caller | `u64` nanoseconds | D1: Doorman calls `time.Now()` | generic |
 | `Quantity` | What a capacity is measured in | `u64` | design.md:116: the unit is the caller's | generic |
 | `Algorithm` | How a capacity is split | None, Static, FairShare, ProportionalShare | doorman.proto:138-146 | trait object: the configuration of a resource picks one at run time |
+| `GroupAlgorithm` | How the capacities of a resource group are split | `Drf` | UCB/EECS-2011-18, §4 and §5 | trait object, as `Algorithm` |
 | `Weights` | How much each tenant counts | 1 for all | D13 | generic |
 | `LeaseStore` | Where the allocator keeps leases | in memory, a `BTreeMap` | store.go:68-103, and resource.go:138 asks for other stores | generic |
 | `FallbackPolicy` | What a client does when a lease expires | pessimistic, optimistic, safe capacity | design.md:283-291 | generic |
@@ -143,6 +144,29 @@ pub trait Algorithm<Q: Quantity>: Debug + Send + Sync {
 trait is object-safe. `Send + Sync` lets an allocator that holds a
 `Box<dyn Algorithm<Q>>` move between threads. `NoAlgorithm` and `Static`
 are the two that do not respect the capacity.
+
+### `GroupAlgorithm`
+
+Not built yet: #30 for the trait and `Drf`, #31 for the allocator.
+
+```rust
+/// What one participant wants on each resource of the group.
+pub struct GroupClaim<Q> { pub wants: Vec<Q>, pub weight: NonZeroU64 }
+
+pub trait GroupAlgorithm<Q: Quantity>: Debug + Send + Sync {
+    /// The shares of `claims[requester]`, one per resource, when `capacities`
+    /// are split between all `claims`. `wants` has the order of `capacities`.
+    /// On each resource, the shares of all claims add up to the capacity at
+    /// most. The position of a claim breaks ties. Pure: no state, no time.
+    fn shares(&self, capacities: &[Q], claims: &[GroupClaim<Q>], requester: usize) -> Vec<Q>;
+}
+
+pub struct Drf;
+```
+
+[dimensions.md](dimensions.md) has the algorithm. There is no
+`respects_capacity`: a group always does. The allocator calls it twice, between
+tenants and then between the clients of the tenant.
 
 ### `Weights`
 
@@ -279,6 +303,12 @@ impl Allocator {
     pub fn set_resource_with_store(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
                                    store: impl FnOnce() -> S);
     pub fn remove_resource(&mut self, resource: &R);
+    /// Decides these resources together (#31). A resource that was in another
+    /// group leaves it. One that is not configured does not count until it is.
+    pub fn set_group(&mut self, resources: impl IntoIterator<Item = R>,
+                     algorithm: Box<dyn GroupAlgorithm<Q>>);
+    /// Each resource of the group of `resource` is on its own again (#31).
+    pub fn remove_group(&mut self, resource: &R);
     /// Replaces the weights. They apply from the next decision.
     pub fn set_weights(&mut self, weights: W);
     pub fn on_request(&mut self, now: I, request: &Request) -> Response;
@@ -309,6 +339,12 @@ pub enum ConfigError { ZeroRefreshInterval, ZeroLeaseLength, LeaseShorterThanRef
 
 The fields of `ResourceConfig` are private and `new` validates them, so an
 invalid configuration does not exist and `set_resource` cannot fail.
+
+`set_group` cannot fail, and applies from the next decision, as `set_weights`.
+A group has no name: any of its resources stands for it. While a resource is in a
+group, the `Algorithm` of its configuration is not used; it applies again when
+the resource leaves. `remove_resource` also takes the resource out of its group
+(OQ-S33).
 
 Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
 190-204 for `status` (sum of has, sum of wants, count, capacity, in
@@ -397,6 +433,7 @@ a weight of zero.
 | `quantity` | Zero is neutral; `mul_ratio` rounds down and never exceeds the exact value; saturation |
 | `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
 | `algorithm` | The share never exceeds `wants`; for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only (at most as many units as there are claims); pure |
+| `group_algorithm` | One share per resource, never above the wants; on each resource the shares add up to the capacity at most; pure. It does not compare orders of the claims: one unit of a scarce resource can stand for many of another ([dimensions.md](dimensions.md), "In integers") |
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
 | `fallback_policy` | The same arguments give the same limit; for a policy that the caller of the suite declares bounded, the limit is a `Rate` that is never above `wants` |
 | `refresh_policy` | The next request is never before the last one; after a failure, the wait is never below the backoff that the caller of the suite declares, unless a resource was added; pure |
