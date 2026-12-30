@@ -49,7 +49,7 @@ pub enum Level {
     /// Datagrams that are lost, late, doubled, out of order or damaged, and
     /// splits between the allocator and some clients.
     Network,
-    /// Processes that crash, stop or freeze.
+    /// Processes that crash, stop or freeze, and a storage of leases that fails.
     Restarts,
     /// A clock for each process, which is up to 5 % too fast or too slow.
     Clocks,
@@ -78,7 +78,7 @@ impl Level {
         }
     }
 
-    fn has(self, family: Self) -> bool {
+    pub(crate) fn has(self, family: Self) -> bool {
         self == family || self == Self::Top
     }
 

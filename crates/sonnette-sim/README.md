@@ -3,10 +3,11 @@
 The simulation of sonnette under
 [moonpool](https://github.com/PierreZ/moonpool). Test only, never published.
 
-One allocator, a ring of two to four, or a tree of them, and three to eight clients run the
-code of `sonnette`, each in a process of its own. They talk by datagrams on a
-simulated network, on simulated clocks, all from one seed: the same seed gives
-the same run. The processes keep nothing on a disk.
+One allocator, a ring of two to four, or a tree of them, and three to eight
+clients run the code of `sonnette`, each in a process of its own. They talk by
+datagrams on a simulated network, on simulated clocks, all from one seed: the
+same seed gives the same run. On half of the seeds without a tree the allocators
+save their leases in a storage that outlives them, and that fails.
 
 The design is in `docs/design/simulation.md`, and the properties that a run
 must have are in `docs/design/invariants.md`.
@@ -51,7 +52,7 @@ A campaign also has a level of faults:
 - **Calm**: none.
 - **Network**: messages that are lost, late, doubled or out of order, and splits
   between the allocator and some clients, often for longer than a lease.
-- **Restarts**: processes that crash, stop or freeze. The allocator restarts on
+- **Restarts**: processes that crash, stop or freeze, and a storage that fails or is slow. The allocator restarts on
   most seeds, often again while it is in learning mode.
 - **Clocks**: each process has a clock that is up to 5 % wrong.
 - **Top**: all of these, and each seed draws its own part of them.
@@ -60,8 +61,8 @@ The faults last 300 s. Then come the last moves of the script, without a fault.
 
 A run goes like this:
 
-1. **Learning mode.** The allocator has just started, so it gives each client
-   what it says that it holds, which is nothing unless it lies.
+1. **Learning mode.** The allocator has just started, with an empty storage or none,
+   so it gives each client what it says that it holds, which is nothing unless it lies.
 2. **The script**, which may start in learning mode. The clients ask for leases
    and try to do the work that their tenants want, above their limits too.
    Then nothing changes until the resources are settled, and for four refresh
@@ -83,6 +84,9 @@ A run goes like this:
 | `move` | A list that travels fast enough puts nothing out twice, and costs no client its lease |
 | `above` | In a tree, no lease outlives the one above it, and each allocator above counts a lease in use |
 | `shortfall` | A node that got less is back within it when every child has asked, or after one lease |
+
+With stored leases these judges also check each load, and that no answer leaves
+before it is saved.
 
 The shares come from an oracle that computes them from the demand alone, with
 no code of `sonnette`. The report of a campaign prints numbers that no judge

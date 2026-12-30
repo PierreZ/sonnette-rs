@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{SimContext, SimTimeProvider, SimulationResult, StateHandle, TimeProvider};
-use sonnette::{FallbackPolicy, Optimistic, Pessimistic, Refusal, SafeCapacity};
+use sonnette::{FallbackPolicy, NanosDuration, Optimistic, Pessimistic, Refusal, SafeCapacity};
 
 use crate::script::Move;
+use crate::storage::Records;
 use crate::workload::{Plan, TenantWeights};
 
 /// The rank of a client in its group. It keeps it when it restarts. A node of a
@@ -97,6 +98,20 @@ impl From<Result<(), Refusal>> for Answer {
     }
 }
 
+/// What came of a save of stored leases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// Everything that the allocator had decided is saved.
+    Saved,
+    /// Another allocator has taken over some of the resources.
+    NotOwner,
+    /// An error. The allocator does not know if the changes were written.
+    Failed {
+        /// They were.
+        is_written: bool,
+    },
+}
+
 /// One thing that happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -165,7 +180,88 @@ pub enum What {
         /// How long learning mode lasts, on the clock of the allocator.
         learning_mode_duration: u64,
     },
-    /// The allocator granted a lease.
+    /// An allocator loaded a lease from the storage. All those of a resource
+    /// come before its [`ResourceLoaded`](Self::ResourceLoaded).
+    LeaseLoaded {
+        /// Which allocator.
+        allocator: AllocatorId,
+        /// Whose, and of what.
+        key: Key,
+        /// How much.
+        capacity: u64,
+    },
+    /// An allocator took over a resource with the saved leases that it has just
+    /// loaded, and counts them from now. Its configuration comes next. Before
+    /// that it grants nothing.
+    ResourceLoaded {
+        /// The allocator.
+        allocator: AllocatorId,
+        /// The resource.
+        resource: ResourceId,
+        /// The term that the storage gave it. The highest one is the owner: a load
+        /// can take over first and be over last.
+        term: u64,
+        /// The version of its list when the load started. Zero without a ring.
+        version: u64,
+        /// These are all the leases that can be out, so it has no learning mode.
+        complete: bool,
+    },
+    /// A load failed: the resources do not start yet.
+    LoadFailed {
+        /// Which allocator.
+        allocator: AllocatorId,
+    },
+    /// The storage refused a load, because another allocator has loaded with a
+    /// newer list.
+    LoadRefused {
+        /// Which allocator.
+        allocator: AllocatorId,
+        /// The version of its list.
+        version: u64,
+    },
+    /// An allocator began to save what it has decided.
+    SaveStarted {
+        /// Which allocator.
+        allocator: AllocatorId,
+    },
+    /// The save is over. A restart in the middle of one leaves this out.
+    SaveEnded {
+        /// Which allocator.
+        allocator: AllocatorId,
+        /// What came of it.
+        outcome: SaveOutcome,
+    },
+    /// With stored leases, a response left the allocator. Before that no client
+    /// can hold its grants. Without a storage a response leaves as soon as it is
+    /// decided, and no event says it.
+    ResponseSent {
+        /// Which allocator.
+        allocator: AllocatorId,
+        /// To whom.
+        client: ClientId,
+        /// The number of the request.
+        seq: u64,
+    },
+    /// With stored leases, a response never leaves, because its leases could not
+    /// be saved.
+    ResponseWithheld {
+        /// Which allocator.
+        allocator: AllocatorId,
+        /// From whom.
+        client: ClientId,
+        /// The number of the request.
+        seq: u64,
+    },
+    /// An allocator found out at a save that another one has this resource. It
+    /// forgets it, and its [`ResourceGivenUp`](Self::ResourceGivenUp) comes next.
+    ResourceLost {
+        /// The allocator.
+        allocator: AllocatorId,
+        /// The resource.
+        resource: ResourceId,
+    },
+    /// The allocator decided to grant a lease. With stored leases the client can
+    /// only get it with [`ResponseSent`](Self::ResponseSent).
     Granted {
         /// Which allocator.
         allocator: AllocatorId,
@@ -452,6 +548,20 @@ impl What {
             Self::ResourceGained { .. } => "resource gained",
             Self::ResourceGivenUp { .. } => "resource given up",
             Self::ResourceConfigured { .. } => "resource configured",
+            Self::LeaseLoaded { .. } => "lease loaded",
+            Self::ResourceLoaded { complete: true, .. } => "resource loaded, complete",
+            Self::ResourceLoaded { .. } => "resource loaded, not complete",
+            Self::LoadFailed { .. } => "load failed",
+            Self::LoadRefused { .. } => "load with an old list refused",
+            Self::SaveStarted { .. } => "save started",
+            Self::SaveEnded { outcome, .. } => match outcome {
+                SaveOutcome::Saved => "saved",
+                SaveOutcome::NotOwner => "save of another owner refused",
+                SaveOutcome::Failed { .. } => "save with an unknown outcome",
+            },
+            Self::ResponseSent { .. } => "response sent",
+            Self::ResponseWithheld { .. } => "response withheld",
+            Self::ResourceLost { .. } => "resource lost to another allocator",
             Self::Granted { learning: true, .. } => "granted in learning mode",
             Self::Granted { .. } => "granted",
             Self::Waited { .. } => "no grant without a lease",
@@ -549,6 +659,10 @@ struct Shared {
     published: Vec<u64>,
     /// The first `seq` that each client has not used yet.
     next_seq: BTreeMap<ClientId, u64>,
+    /// The storage of the leases, for the seeds that have one.
+    records: Records,
+    /// The faults are over.
+    is_quiet: bool,
     events: Vec<Event>,
 }
 
@@ -750,6 +864,24 @@ impl Registry {
         self.lock().next_seq.get(&client).copied().unwrap_or(0)
     }
 
+    /// What the storage holds.
+    pub(crate) fn records(&self) -> Records {
+        self.lock().records.clone()
+    }
+
+    /// Whether there can be faults now.
+    pub(crate) fn has_faults(&self) -> bool {
+        let shared = self.lock();
+        let has_some = shared.plan.as_ref().is_some_and(|it| !it.faults.is_zero());
+        has_some && !shared.is_quiet
+    }
+
+    /// The time since the start of the run.
+    pub(crate) fn ran(&self) -> NanosDuration {
+        let shared = self.lock();
+        NanosDuration(shared.now() - shared.started)
+    }
+
     /// Adds an event that happens now.
     ///
     /// # Panics
@@ -762,6 +894,7 @@ impl Registry {
             let next = shared.next_seq.entry(client).or_default();
             *next = (*next).max(seq + 1);
         }
+        shared.is_quiet |= what == What::FaultsEnded;
         shared.events.push(Event { at, what });
     }
 

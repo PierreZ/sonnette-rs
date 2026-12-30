@@ -187,7 +187,13 @@ fn every_kind(events: &[Event], plan: &Plan) -> Result<(), String> {
         possible.extend(["clock read", "work needs a resource"]);
         possible.extend(["usage measured", "usage given", "load reported"]);
     }
-    let expected = BTreeSet::from(expected);
+    let mut expected = BTreeSet::from(expected);
+    if plan.storage.is_some() {
+        // The storage is empty at the start, and without a fault nothing is loaded
+        // twice.
+        expected.extend(["resource loaded, not complete", "response sent"]);
+        expected.extend(["save started", "saved"]);
+    }
     let mut others = kinds.symmetric_difference(&expected);
     match others.find(|kind| !possible.contains(kind)) {
         Some(kind) => Err(format!("unexpected or missing: {kind}")),

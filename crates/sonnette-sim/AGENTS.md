@@ -12,6 +12,8 @@ it, and never make a judge less strict to pass.
 - `src/allocator.rs`: the process of the allocator. It takes the
   changes of its leases, so the stream has the books after each grant and each lease
   that is freed.
+- `src/storage.rs`: the storage of the leases, with its faults. The allocator process then has
+  a plain twin, because a `StoredAllocator` shows no decision whose save fails.
 - `src/node.rs`: the process of a node of a tree, on both its sides.
 - `src/client.rs`: the process of a client: ask, wait, apply, and do the work
   that the demand asks.
@@ -27,7 +29,8 @@ it, and never make a judge less strict to pass.
 - `src/judge.rs` and `src/judge/fair.rs`: one judge per invariant
   (`judge::ALL`), and the numbers of the report (`Measures`).
   `src/judge/ring.rs` has those of a ring, and which list each process has.
-  `src/judge/tree.rs` has those of a tree.
+  `src/judge/tree.rs` has those of a tree. `src/judge/stored.rs` follows what the
+  storage can have, for all of them.
 - `src/workload.rs`: the plan that the seed draws, and the driver of a run.
 - `src/script.rs`: the moves that change a run, and how a seed mixes them. A new
   move goes to `Move::ALL`, and then every mixed campaign must reach it.
@@ -41,7 +44,8 @@ it, and never make a judge less strict to pass.
 - `tests/judges.rs`: each rule of each judge, on histories written by hand.
   A new rule needs one that is accepted and one that is refused.
   `tests/ring_judges.rs` has those of a ring, and its moves. `tests/tree_judges.rs`
-  has those of a tree, with its oracle.
+  has those of a tree, with its oracle, and `tests/stored_judges.rs` those of stored leases.
+- `tests/storage.rs`: a storage that is broken on purpose.
 - `tests/moves.rs`: the same for `src/moves.rs`.
 - `tests/oracle.rs`: the oracle on the examples of the documentation, and
   against the algorithms of the core. `tests/groups.rs` does it for a group, and

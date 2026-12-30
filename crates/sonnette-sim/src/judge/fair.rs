@@ -327,7 +327,7 @@ impl<'a> Run<'a> {
             resources: Resources::default(),
             lists: Lists::new(plan),
             down: BTreeSet::new(),
-            grants: Grants::default(),
+            grants: Grants::new(plan),
             demand: BTreeMap::new(),
             delayed: BTreeMap::new(),
             booked: BTreeSet::new(),
@@ -479,6 +479,9 @@ impl<'a> Run<'a> {
                 let forgotten = (allocator, resource);
                 self.booked
                     .retain(|(it, key)| (*it, key.resource) != forgotten);
+            }
+            What::LeaseLoaded { allocator, key, .. } => {
+                self.booked.insert((allocator, key));
             }
             // The rounds start when everybody has the list.
             What::ListPublished { .. } | What::ListSeen { .. } => {
