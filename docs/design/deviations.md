@@ -2,8 +2,7 @@
 
 Each entry: what the source does, what sonnette does, and why. Departures
 for sans-IO, determinism or Rust idioms need no more reason than that.
-Departures in behaviour have one. An entry marked **pending** waits for an
-answer in [open-questions.md](open-questions.md).
+Departures in behaviour have one.
 
 When an implementation departs from a source in a way that is not here, it
 adds an entry in the same pull request.
@@ -15,8 +14,8 @@ adds an entry in the same pull request.
 | D3 | behaviour | The client counts the lease from its request and shortens it for clock drift |
 | D4 | behaviour | Requests and responses carry a sequence number |
 | D5 | determinism | Integer quantities, rounded down |
-| D6 | behaviour, **pending** OQ-P3 | FairShare is max-min fairness, not Doorman's two rounds |
-| D7 | behaviour, **pending** OQ-P4 | A tenant level above the clients |
+| D6 | behaviour, OQ-P3 | FairShare is max-min fairness, not Doorman's two rounds |
+| D7 | behaviour, OQ-P4 | A tenant level above the clients |
 | D8 | behaviour | A grant is never negative and never above `wants` |
 | D9 | Rust idiom | No resource templates, no globs |
 | D10 | behaviour | A token bucket that never blocks |
@@ -92,7 +91,7 @@ result on every machine, and rounding down keeps the sum of the shares
 within the capacity. The cost: up to one unit per claim is not handed out.
 A project that needs finer steps picks a smaller unit.
 
-## D6. FairShare is max-min fairness (pending OQ-P3)
+## D6. FairShare is max-min fairness (OQ-P3)
 
 **Source.** `FairShare` hands out the leftover in two rounds
 (algorithm.go:139-204). With three or more levels of demand the result is
@@ -107,7 +106,7 @@ agree with max-min (algorithm_test.go:109-153), and the brief asks for
 property tests against a reference implementation of max-min fairness,
 which Doorman's code would fail.
 
-## D7. A tenant level (pending OQ-P4)
+## D7. A tenant level (OQ-P4)
 
 **Source.** Doorman shares a resource between clients
 (algorithm.go:27-40). DynamoDB shares a table's capacity between request

@@ -20,7 +20,7 @@ Read in this order:
 | [hierarchy.md](hierarchy.md) | A tree or a ring of allocators. Not in v0.1 |
 | [dimensions.md](dimensions.md) | Several resources per tenant, and DRF. Planned as v0.2 |
 | [deviations.md](deviations.md) | Where sonnette departs from a source, and why |
-| [open-questions.md](open-questions.md) | Questions for Pierre, decisions taken here, and where the brief and the sources differ |
+| [open-questions.md](open-questions.md) | Questions that Pierre answered, decisions taken here, and where the brief and the sources differ |
 
 The sources are the specification. Each mechanism in these files cites its
 source, or an entry of deviations.md or open-questions.md.

@@ -57,7 +57,7 @@ Doorman shares a resource between clients. It has no tenants. sonnette adds
 one level: a resource is shared between **tenants**, and the share of a
 tenant is shared between the clients that work for it. With a single tenant
 the result is exactly Doorman's. This is the largest addition to the
-sources and it waits for Pierre's answer: OQ-P4, and
+sources and Pierre approved it: OQ-P4, and
 [algorithms.md](algorithms.md), "Two levels".
 
 ## The crates

@@ -90,8 +90,8 @@ one simulated run of a three-level tree with random failures
 (design.md:783-799). It measures shortfall between levels of the tree
 (design.md:793; algorithms.md:5), which v0.1 does not have. The simulation
 of sonnette therefore **checks I1 and I2 exactly, and reports** the largest
-`H(t) / C(t)` of each campaign as a number. Whether to also fail a run
-above a fixed ratio is OQ-P5.
+`H(t) / C(t)` of each campaign as a number. No run fails
+above a fixed ratio (OQ-P5).
 
 Work admitted under a fallback mode is not part of `H(t)`: the optimistic
 mode can exceed the capacity by design (design.md:288).

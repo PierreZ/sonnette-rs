@@ -148,8 +148,8 @@ by script. Doorman's own description asks for more: the leftover is shared
 "in an iterative way" (algorithm.go:86-94), "in successive rounds"
 (algorithms.md:69).
 
-The recommendation is to implement max-min as above and to keep Doorman's
-two test vectors, which both agree with it. Pierre decides: OQ-P3.
+sonnette implements max-min as above and keeps Doorman's two test vectors,
+which both agree with it. Pierre chose this: OQ-P3.
 
 ## ProportionalShare
 

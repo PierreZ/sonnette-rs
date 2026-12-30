@@ -2,8 +2,9 @@
 
 Three parts:
 
-1. **For Pierre**: five questions that change what is built. Each has a
-   recommendation, and the issues are written for the recommended answer.
+1. **Answered by Pierre**: five questions that change what is built. On
+   2026-12-30 Pierre approved the recommended answer of each one (option A
+   where there are options).
 2. **Settled here**: decisions taken while writing the design, where the
    sources are silent or unclear. Each can be reopened.
 3. **Where the brief and the sources differ.**
@@ -11,7 +12,7 @@ Three parts:
 An implementation that meets a new gap adds it to part 2 in its pull
 request, with the decision it took.
 
-## 1. For Pierre
+## 1. Answered by Pierre
 
 ### OQ-P1. What does the `sonnette` crate hold?
 
@@ -21,7 +22,7 @@ is the sans-IO core and `sonnette-sim` the simulation. It does not say what
 
 | Option | Content of `sonnette` |
 |---|---|
-| **A (recommended)** | A facade, as `paros` is over `paros-consensus`: it re-exports `sonnette-core`, gives type aliases with the default types filled in, passes the features through, and holds the examples and the user documentation. No IO in v0.1 |
+| **A (chosen)** | A facade, as `paros` is over `paros-consensus`: it re-exports `sonnette-core`, gives type aliases with the default types filled in, passes the features through, and holds the examples and the user documentation. No IO in v0.1 |
 | B | A runtime: async drivers that run a `Client` or an `Allocator` on a timer and a transport |
 | C | Nothing yet: only `sonnette-core` exists in v0.1 |
 
@@ -37,7 +38,7 @@ The brief says that only one crate is published. crates.io refuses a crate
 that depends on an unpublished one, so if `sonnette` depends on
 `sonnette-core`, both must be published.
 
-**Recommended:** publish `sonnette-core` and `sonnette`, at one version,
+**Chosen:** publish `sonnette-core` and `sonnette`, at one version,
 with one tag `v{version}` and one GitHub release on `sonnette`. This is
 what Paros does for `paros`, `paros-consensus` and `paros-controller`
 (`release-plz.toml`: one `version_group`, tag and release on `paros` only).
@@ -56,7 +57,7 @@ implementation of max-min fairness.
 
 | Option | `FairShare` is |
 |---|---|
-| **A (recommended)** | Max-min fairness, exact, with weights. Doorman's two test vectors pass. Recorded as D6 |
+| **A (chosen)** | Max-min fairness, exact, with weights. Doorman's two test vectors pass. Recorded as D6 |
 | B | A line-by-line port of Doorman's two rounds, and a second algorithm `MaxMin` beside it. The property tests against max-min then apply to `MaxMin` only |
 
 Reason for A: Doorman's own comments and documentation describe the
@@ -72,7 +73,7 @@ per tenant. No source has tenants: Doorman is fair between clients
 
 | Option | Fairness is between |
 |---|---|
-| **A (recommended)** | Tenants first, then the clients of each tenant ([algorithms.md](algorithms.md), "Two levels"). A request entry is (tenant, resource, wants, has). With `()` as the tenant type it is exactly Doorman. Recorded as D7 |
+| **A (chosen)** | Tenants first, then the clients of each tenant ([algorithms.md](algorithms.md), "Two levels"). A request entry is (tenant, resource, wants, has). With `()` as the tenant type it is exactly Doorman. Recorded as D7 |
 | B | Clients only, as Doorman. "Tenant" is then just a part of the resource identifier: each tenant has its own resource with its own capacity, as each table has in DynamoDB. No capacity moves between tenants |
 
 Reason for A: it is the stated purpose of the library, and B remains
@@ -97,7 +98,7 @@ that [invariants.md](invariants.md) names (learning mode, a lowered
 capacity, a shrink window), and the excess depends on the demand, not on a
 fixed ratio.
 
-**Recommended:** the simulation asserts the exact invariants (I1: the
+**Chosen:** the simulation asserts the exact invariants (I1: the
 allocator's books; I2: no client uses a lease that the allocator has
 freed) and **reports** the largest `held / capacity` of each campaign. It
 does not fail a run at 106 %.
@@ -109,7 +110,7 @@ A second part of the same question: Doorman frees the capacity of a
 lowered grant at once, which is what opens shrink windows. The safe way is
 to keep it reserved until the client confirms or the old lease expires.
 Doorman rejects that kind of change because it slows convergence
-(design.md:801). **Recommended:** as Doorman, in v0.1.
+(design.md:801). **Chosen:** as Doorman, in v0.1.
 
 ## 2. Settled here
 
