@@ -179,10 +179,12 @@ impl Member {
                     used.wants = wants;
                     self.client
                         .set_wants(now, &key.tenant, &key.resource, wants);
+                    self.registry.record(What::DemandSeen { key, wants });
                 }
                 continue;
             }
             self.client.add(now, key.tenant, key.resource, wants);
+            self.registry.record(What::DemandSeen { key, wants });
             let used = Use {
                 wants,
                 leased: None,

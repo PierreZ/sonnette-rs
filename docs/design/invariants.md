@@ -56,7 +56,11 @@ with this `seq`.
 
 The client drops the lease no later than the allocator can count it as
 free. With `g` the time when the allocator made the grant, no work is
-admitted on that lease after `g + L / (1 + ρ)`.
+admitted on that lease after `g + L / (1 + ρ)`. This must hold for every
+clock that the client can have. So when a client applies a lease at `a`, with
+a time `e` left on its own clock, `a + e / (1 − ρ)` is at most
+`g + L / (1 + ρ)`. The judge checks this too: a lease that is counted too long
+is then seen at once, and not only when it is used at its very end.
 
 Source: design.md:230, 281; D2, D3. This holds for any loss, delay,
 duplication or reordering of messages, and for any restart, as long as
@@ -130,6 +134,11 @@ limit changes in the interval, it is the largest of the bursts.
 Seen from the world, a clock that runs fast adds at most the factor
 `1 + ρ`.
 
+The judge checks this with a token bucket of its own, on the fastest clock.
+That is a little stricter, as is the default limiter
+([lease-protocol.md](lease-protocol.md), "How the client enforces a grant"): a
+new bucket is empty, and a lower limit drops the tokens above its size.
+
 Source: ATC'22 §4.2 (local token bucket); design.md:15 (the client is
 responsible for upholding its limit), 846.
 
@@ -153,10 +162,32 @@ refreshes at least once (two rounds if the allocator already knew the wants),
 each client holds its share ([algorithms.md](algorithms.md), "How fast the shares
 converge").
 
+The rounds are short, because each client asks in time
+([lease-protocol.md](lease-protocol.md), "When the client asks"). On its own
+clock:
+
+- after an answer, at the refresh interval or 5 s, whichever is longer;
+- when its wants changed a lot, 5 s after its last request;
+- for something new, at once;
+- without an answer, at the latest 65 s after the request: the timeout and the
+  longest wait after a failure.
+
+On the clock of the world each of these takes up to `1 / (1 − ρ)` times
+longer, which is a little more than `1 + ρ`. The judge counts the rounds in the
+event stream, and refuses a client that asks late. A round is over when each
+client has sent a request in it and applied the answer. While the allocator
+still counts a lease of a client that left, no round starts.
+
 In the simulation "holds its share" is judged against the oracle, which is
 written apart from the core. For FairShare the oracle is max-min fairness
 over tenants and then over the clients of each tenant. The difference
-allowed is the rounding: one unit per claim.
+allowed is the rounding ([algorithms.md](algorithms.md)):
+
+- Each of the two levels lowers a share by less than one unit (less than two
+  for ProportionalShare).
+- They raise it by less than one unit per claim, and never above the wants.
+- The total held is at most `min(C, total wants)`, and below it by fewer units
+  than there are clients.
 
 Consequences that the simulation also names, because the brief does:
 

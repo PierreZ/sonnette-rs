@@ -127,7 +127,10 @@ judged.
 ## Judges
 
 One per invariant of [invariants.md](invariants.md). Each is a pure
-function of the event stream.
+function of the event stream and the plan of the run. The stream is shared
+memory of the simulation, outside the processes: it has what the clients and
+the allocator did, in one order, so a judge can compare the two sides at every
+event. An error names the event and its time.
 
 | Judge | Invariant | A planted break that must turn it red |
 |---|---|---|
@@ -145,8 +148,9 @@ of a tenant (and the matching rule for ProportionalShare and Static). It
 is written in sonnette-sim with no code of sonnette-core.
 
 The report of a campaign prints the largest `held / capacity` seen
-(invariants.md, I3) and the longest time from the end of the faults to
-fair shares.
+(invariants.md, I3) and the longest time from the last change to fair shares.
+It also says if a run ended before `fair` had its three rounds: such a run
+proves nothing about I7.
 
 ## Moves that a campaign must reach
 
