@@ -39,7 +39,7 @@ use inner::Inner;
 /// and resources (`R`), the quantity (`Q`), the time (`I`), the fallback
 /// policy (`F`), the refresh policy (`P`) and the local limiter (`L`).
 ///
-/// Source: Doorman client.go:128-550 and design.md:256-291, 332-412;
+/// Source: Doorman client.go:128-545 and design.md:256-291, 332-412;
 /// `docs/design/lease-protocol.md`; `docs/design/deviations.md`, D1, D3, D4
 /// and D11.
 #[derive(Debug)]

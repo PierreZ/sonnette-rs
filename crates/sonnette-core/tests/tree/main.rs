@@ -129,11 +129,13 @@ fn a_leaf_that_never_comes_back_frees_its_part() {
     world.crash(LEAF_1);
     world.run(60 * SECOND);
     assert_eq!(world.all_held('x', DISK)[..2], [0, 0]);
-    assert_eq!(world.peak, 100);
     world.run(60 * SECOND + world.convergence(0));
     // The other two want 40 each, and Y has 30.
     assert_eq!(world.all_held('x', DISK), [0, 0, 35, 35, 0]);
-    assert_eq!(world.peak, 100);
+    assert_eq!(world.total_held(DISK), 100);
+    // A shortfall is possible on the way: the node above leaf 1 can give machine 2 the
+    // 40 that it wants from what is free, before the root lowers that node to 35.
+    assert!(world.peak <= 40 + 35 + 30, "{}", world.peak);
 }
 
 /// `docs/design/tree.md`, "Shortfall".

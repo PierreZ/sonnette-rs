@@ -226,7 +226,7 @@ than `wants`: the table does not cap it.
 pub struct RefreshState<I: Timestamp> {
     pub now: I,
     pub last_request: Option<I>, pub last_response: Option<I>,
-    /// The smallest one granted.
+    /// The smallest one granted. `None` also if something asked for has no lease.
     pub refresh_interval: Option<I::Duration>,
     /// In a row, and the time of the last one.
     pub failures: u32, pub last_failure: Option<I>,

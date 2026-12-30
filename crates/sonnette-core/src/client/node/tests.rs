@@ -1,7 +1,10 @@
 mod ring;
 
 use super::*;
-use crate::{Drf, Duration, EqualWeights, FairShare, Grant, Nanos, NanosDuration, ResourceRequest};
+use crate::{
+    Client, ClientConfig, Drf, Duration, EqualWeights, FairShare, Grant, Nanos, NanosDuration,
+    ResourceRequest,
+};
 use core::num::NonZeroU64;
 
 type TestNode = Node<&'static str, char, char, u64, Nanos>;
@@ -133,6 +136,51 @@ fn a_large_change_below_brings_the_request_forward() {
         entries,
         [('x', 'd', 60, Some(30), 3), ('y', 'd', 10, None, 1)]
     );
+}
+
+#[test]
+fn what_the_parent_does_not_grant_is_asked_for_again_soon() {
+    let mut node = node();
+    let wants = [('x', 'd', 30, None, 1), ('y', 'd', 10, None, 1)];
+    asks(&mut node, at(0), "a", &wants);
+    let (seq, _) = polled(&mut node, at(0));
+    answer(&mut node, at(0), seq, 60, &[('x', 'd', 30)]);
+    assert_eq!(node.next_poll(at(0)), Some(at(5)));
+    let (seq, _) = polled(&mut node, at(5));
+    answer(&mut node, at(5), seq, 60, &[('x', 'd', 30), ('y', 'd', 10)]);
+    assert_eq!(node.next_poll(at(5)), Some(at(25)));
+}
+
+/// The case of #128: a machine that serves one tenant gets a second one.
+#[test]
+fn a_tenant_that_is_new_on_a_busy_machine_gets_its_grant_soon() {
+    let mut node = node();
+    let mut client = Client::new("a", ClientConfig::default());
+    let mut root = Allocator::new(at(0), EqualWeights);
+    let no_learning = NanosDuration::from_secs(0);
+    root.set_resource(
+        at(0),
+        'd',
+        config().with_learning_mode_duration(no_learning),
+    );
+    let mut tenants = Vec::new();
+    client.add(at(0), 'x', 'd', 10);
+    for second in 0..=106 {
+        let now = at(second);
+        if second == 100 {
+            client.add(now, 'y', 'd', 10);
+        }
+        if let Some(request) = client.poll(now) {
+            let response = node.on_request(now, &request);
+            client.on_response(now, &response);
+            tenants.push((second, response.grants.len()));
+        }
+        if let Some(request) = node.poll(now) {
+            node.on_response(now, &root.on_request(now, &request));
+        }
+    }
+    let last = tenants.split_off(tenants.len() - 2);
+    assert_eq!(last, [(100, 1), (105, 2)]);
 }
 
 #[test]

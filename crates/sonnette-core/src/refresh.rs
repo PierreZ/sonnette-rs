@@ -18,8 +18,11 @@ pub struct RefreshState<I: Timestamp> {
     pub last_request: Option<I>,
     /// When the last response arrived, or nothing if none ever did.
     pub last_response: Option<I>,
-    /// The smallest refresh interval of the client's grants, or nothing if it
-    /// has no grant.
+    /// The smallest refresh interval of the client's grants when the last response
+    /// arrived. Nothing if it had none, or if something that it had asked for was
+    /// left without a grant and without a lease: that counts as an interval of zero.
+    ///
+    /// Source: Doorman client.go:380-395; doorman.pb.go:127-132.
     pub refresh_interval: Option<I::Duration>,
     /// The requests that failed in a row since the last response.
     pub failures: u32,
@@ -123,7 +126,8 @@ pub trait RefreshPolicy<I: Timestamp> {
 ///
 /// - Never asked, or a resource was added: now.
 /// - After a response: after the smallest refresh interval granted, but at
-///   least the minimum interval (5 s by default).
+///   least the minimum interval (5 s by default). Something without a grant
+///   counts as zero, so then it is the minimum interval.
 /// - After failures in a row: after 1 s, then 1.3 times longer each time, up
 ///   to 60 s by default.
 /// - `wants` changed by a factor of 2 (by default) since the last request: as

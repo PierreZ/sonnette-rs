@@ -227,12 +227,22 @@ struct Asker {
     answered: Option<u64>,
     /// The refresh interval of each lease that it holds.
     intervals: BTreeMap<Key, u64>,
-    /// The smallest one when it got the last answer. A lease that is given back
-    /// later does not change it.
+    /// The smallest one when it got the last answer, or zero if something that it
+    /// asked for had no lease then. A lease that ends or is given back later does not
+    /// change it.
     interval: u64,
 }
 
 impl Asker {
+    /// Doorman client.go:380-395: without a lease the interval is zero.
+    fn interval_now(&self) -> u64 {
+        let mut asked = self.asked.keys().filter(|key| self.told.contains_key(key));
+        if asked.any(|key| !self.intervals.contains_key(key)) {
+            return 0;
+        }
+        self.intervals.values().min().copied().unwrap_or(0)
+    }
+
     /// The latest time of the next request, on the slowest clock
     /// (`docs/design/lease-protocol.md`, "When the client asks").
     fn deadline(&self) -> Option<u64> {
@@ -736,7 +746,8 @@ impl<'a> Run<'a> {
                 if let Some(interval) = interval {
                     asker.intervals.insert(key, interval);
                 }
-                asker.interval = asker.intervals.values().min().copied().unwrap_or(0);
+                // The other grants of the same answer follow at the same time.
+                asker.interval = asker.interval_now();
             }
             What::LeaseDropped { key } => {
                 if let Some(asker) = self.asker(key) {

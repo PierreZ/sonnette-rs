@@ -399,6 +399,47 @@ fn the_next_request_follows_the_policy() {
     assert_eq!(request.resources[0].wants, 200);
 }
 
+/// Doorman client.go:380-395: no lease counts as an interval of zero.
+#[test]
+fn an_entry_without_a_grant_is_asked_for_again_after_the_minimum_interval() {
+    let mut client = granted(Pessimistic);
+    client.add(at(102), 'u', 'r', 10);
+    let seq = client.polls_at(at(102), at(102)).seq;
+    let of_t = |seq| answer(seq, 50);
+    client.on_response(at(103), &of_t(seq));
+    let seq = client.polls_at(at(103), at(108)).seq;
+    // For as long as there is none.
+    client.on_response(at(108), &of_t(seq));
+    let seq = client.polls_at(at(108), at(113)).seq;
+    let grants = vec![grant('t', 'r', 50), grant('u', 'r', 10)];
+    client.on_response(at(113), &Response { seq, grants });
+    let seq = client.polls_at(at(113), at(129)).seq;
+    // It has a lease now, which counts without a new grant.
+    client.on_response(at(129), &of_t(seq));
+    assert_eq!(client.next_poll(at(129)), Some(at(145)));
+}
+
+/// A lease that has ended is no lease, and a grant that comes too late is a grant.
+#[test]
+fn the_next_request_after_a_lease_that_is_over() {
+    let mut client = granted(Pessimistic);
+    client.add(at(102), 'u', 'r', 10);
+    let seq = client.poll(at(102)).unwrap().seq;
+    let mut short = grant('u', 'r', 10);
+    short.lease_length = secs(20);
+    let grants = vec![grant('t', 'r', 50), short.clone()];
+    client.on_response(at(102), &Response { seq, grants });
+    let seq = client.polls_at(at(102), at(118)).seq;
+    // That of `u` ended at 120.
+    client.on_response(at(121), &answer(seq, 50));
+    let seq = client.polls_at(at(121), at(126)).seq;
+    short.lease_length = secs(1);
+    let grants = vec![grant('t', 'r', 50), short];
+    client.on_response(at(130), &Response { seq, grants });
+    assert_eq!(client.lease(at(130), &'u', &'r'), None);
+    assert_eq!(client.next_poll(at(130)), Some(at(146)));
+}
+
 #[test]
 fn something_added_while_a_request_waits_is_asked_for_after_the_answer() {
     let mut client = client(Pessimistic);

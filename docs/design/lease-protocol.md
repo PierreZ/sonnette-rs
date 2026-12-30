@@ -146,7 +146,7 @@ trait decides ([api.md](api.md)); this is the default.
 | Event | Next request |
 |---|---|
 | A (tenant, resource) is added | At once, for all resources (client.go:231-237; design.md:389) |
-| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default. Without any grant, at `a + floor` (client.go:380-395; connection.go:78). An entry without a grant does not shorten the wait: D36 |
+| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default. Something that was asked for and has neither a grant in this response nor a lease counts as an interval of zero, so then it is `a + floor`, whatever else the client holds (client.go:380-395; doorman.pb.go:127-132; connection.go:78) |
 | A request fails for the `n`-th time in a row (`n` from 0) | After `min(1 s × 1.3ⁿ, 60 s)` (client.go:348; timeutil.go:19-36) |
 | `wants` changed a lot since the last request | At once, but never less than `floor` after the last request, and never before the end of the wait after a failure (design.md:386-391; OQ-S5 for "a lot", OQ-S25) |
 
@@ -161,6 +161,11 @@ arrives after the request timeout. What is added while a request waits is
 asked for as soon as that request is answered or has failed; a grant for it
 in the answer to the older request is ignored. A client that uses nothing
 sends no request.
+
+So a client that uses a resource which nobody configured asks every `floor` for as long as
+it uses it, as in Doorman. In return a tenant that is new below a node is asked for again after 5 s,
+and not after the interval of the other leases of its machine
+([tree.md](tree.md), "A node without a lease").
 
 Doorman's server is meant to ignore a second request for a resource within
 5 s (design.md:391, 516-518), but the Go server does not do it. sonnette
