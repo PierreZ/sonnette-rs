@@ -9,12 +9,13 @@
      puts the output of `cargo doc` in api/ next to it, so those links only work on the
      site. The code is the quick start of
      crates/sonnette/README.md: change it there first. -->
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔔</text></svg>">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <nav class="site" aria-label="Site"><b>sonnette</b><a href="api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="papers/index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
 <main>
-<h1>sonnette</h1>
+<h1>sonnette <span aria-hidden="true">🔔</span></h1>
 <p>A Rust library for quotas, when the work of each tenant is spread over many machines.</p>
 <p>sonnette is an open-source implementation, in Rust, of two designs: <a href="papers/doorman.html">Doorman</a>, the rate limiter that Google published with its Go code, and the <a href="papers/dynamodb.html">global admission control of DynamoDB</a>, which Amazon described in a paper.</p>
 <p>A central <b>allocator</b> splits a fixed capacity, for example 100 writes per second, between tenants. It hands out <b>leases</b>: a rate that one machine may use for a limited time. Each machine runs a <b>client</b> that enforces its lease locally, so admitting work costs no network call.</p>
