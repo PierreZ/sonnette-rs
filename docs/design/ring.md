@@ -1,8 +1,8 @@
 # A ring of allocators
 
-Planned for v0.1: which allocator owns a resource in #72, the client of several
-allocators in #73, an example in #74, the simulation in #75. This file is the
-design.
+Which allocator owns a resource is built: `Ring` in `sonnette-core` (#72). Planned
+for v0.1: the client of several allocators in #73, an example in #74, the simulation
+in #75. This file is the design of all of it.
 
 A ring spreads **many resources** over many allocators. It never splits one
 resource: each resource has one owner. One resource with too many clients for one
@@ -46,8 +46,9 @@ owner = the allocator of the first token at or after the position of the resourc
 - An allocator has **256 tokens for each unit of its weight**, `i` from 0. These are
   the virtual nodes of Dynamo §4.2.
 - **Weights.** §4.2 gives a larger machine more virtual nodes. The weight of an
-  allocator is a number above zero, 1 by default. A higher weight only adds tokens,
-  so only resources that this allocator gains move.
+  allocator is a whole number from 1 to 65 535. A higher weight only adds tokens,
+  so only resources that this allocator gains move. An allocator that is in the list
+  twice counts once, with its highest weight (OQ-S67).
 - If two allocators have a token at the same position, the lower identifier has it.
   The order of the list never matters.
 - An empty list has no owner for anything.
@@ -110,8 +111,8 @@ allocators of the same weight. Lists of made-up names, 256 tokens each:
 
 With 64 tokens the largest was 1.64 times the mean, and with one token 9.4 times.
 More tokens cost memory and time when the ring is built: 100 allocators are 25 600
-tokens. So the bound that #72 tests is **between 0.7 and 1.3 times the mean, for up
-to 100 allocators of the same weight**, on lists that are in the test. It is
+tokens of 32 bytes. So the bound that the tests check is **between 0.7 and 1.3 times
+the mean, for up to 100 allocators of the same weight**, on lists that are in the test. It is
 measured, not proved: a hash gives no certain bound.
 
 This counts resources, not load. A few resources add their own luck: ten resources
@@ -132,7 +133,8 @@ its own move. It takes from all the others, or gives to all of them. With 20 000
 resources: 3 allocators and one more, 26 % moved (1/4 would be exact); 10 and one
 more, 9.5 % (1/11).
 
-The first test vectors, with the names as strings and the weight 1:
+The first test vectors, with the names as strings and the weight 1 (the others are in
+`crates/sonnette-core/src/ring/tests.rs`):
 
 | Resource | a1, a2, a3 | with a4 | without a2 |
 |---|---|---|---|
