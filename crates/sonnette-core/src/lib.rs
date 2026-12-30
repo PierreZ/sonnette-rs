@@ -9,6 +9,7 @@
 
 mod algorithm;
 mod allocator;
+mod client;
 mod config;
 mod fallback;
 mod id;
@@ -25,6 +26,7 @@ mod weights;
 
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
 pub use allocator::{Allocator, ResourceStatus};
+pub use client::{Client, ClientConfig, Lease};
 pub use config::{ConfigError, ResourceConfig};
 pub use fallback::{Expired, FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
 pub use id::Id;

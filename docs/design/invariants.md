@@ -58,7 +58,10 @@ admitted on that lease after `g + L / (1 + ρ)`.
 
 Source: design.md:230, 281; D2, D3. This holds for any loss, delay,
 duplication or reordering of messages, and for any restart, as long as
-every clock stays within `ρ`.
+every clock stays within `ρ`, and the program does two things: a client that
+restarts under the same identifier starts from a new `seq` (OQ-S26), and a
+client does not use a (tenant, resource) again while a release of it can
+still arrive (OQ-S27).
 
 ## I3. What is really out, and the 106 % of the brief
 

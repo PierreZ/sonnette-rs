@@ -71,7 +71,7 @@ directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
 | Group | Count | What it runs |
 |---|---|---|
 | `allocator` | 1 | An `Allocator`, created new at each boot, so each boot starts in learning mode |
-| `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier |
+| `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier and a new first `seq` (OQ-S26) |
 
 Both hold nothing on disk, so the fault engine may take any of them at any
 time (`GroupFaults::Random`, `runner/shard.rs:51-56`).
