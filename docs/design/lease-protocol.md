@@ -25,6 +25,9 @@ Source: `GetCapacityRequest`, doorman.proto:30-43; design.md:332-359.
 A node of a tree sends the same request to its parent, with the number of clients
 that it speaks for in each entry: [tree.md](tree.md), planned.
 
+With a ring of allocators a client sends one request to each owner, with the
+resources of that owner: [ring.md](ring.md), planned.
+
 In Doorman `has` is a whole lease, with its expiry time. The server reads
 only its capacity (server.go:766). sonnette sends only the capacity (D2).
 

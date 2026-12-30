@@ -19,6 +19,7 @@ Read in this order:
 | [simulation.md](simulation.md) | The moonpool simulation: system, workloads, faults, judges |
 | [hierarchy.md](hierarchy.md) | A tree or a ring of allocators: when to use which. Planned, not built yet |
 | [tree.md](tree.md) | The tree in detail: an allocator whose capacity is a lease. Planned, not built yet |
+| [ring.md](ring.md) | The ring in detail: which allocator owns a resource, and what happens when it moves. Planned, not built yet |
 | [machine-limit.md](machine-limit.md) | A limit for the machine under the tenants' quotas, from a usage percentage. The machine alone is built |
 | [dimensions.md](dimensions.md) | Several resources per tenant, and DRF |
 | [deviations.md](deviations.md) | Where sonnette departs from a source, and why |

@@ -115,6 +115,14 @@ A client that gets no answer keeps its lease until it expires and then
 falls back. It needs no special handling for a change of allocator: its
 next request to the new one carries its `has`.
 
+## A resource that moves in a ring
+
+With several allocators in a ring, the new owner of a resource does for this
+resource what a new allocator does for all: empty books, and learning mode from
+that moment, for at least one lease length. The first duty above then holds per
+resource, and lists that differ can break it for a while: [ring.md](ring.md),
+"Two lists at once". Planned, not built yet.
+
 ## A node of a tree
 
 An allocator that gets its capacity from a parent listens for one refresh

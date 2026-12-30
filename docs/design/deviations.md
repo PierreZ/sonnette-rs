@@ -34,6 +34,9 @@ adds an entry in the same pull request.
 | D23 | behaviour | A node counts only the clients that want something |
 | D24 | behaviour | The end of a lease never goes back |
 | D25 | behaviour, OQ-S41 | The machine's limit follows a usage percentage, not a fixed rate |
+| D30 | determinism | The tokens of a ring are computed, not drawn |
+| D31 | behaviour | One owner per resource in a ring, no replicas |
+| D32 | behaviour | A client of a ring asks each owner on its own |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -375,3 +378,38 @@ each report that is still at the threshold, split between tenants with
 how busy its machine is and not how many units per second it can do. Refusing
 on that percentage, the halving and the split are additions. They were compared
 with refusing everybody and with a proportional controller.
+
+## D30. The tokens of a ring are computed
+
+**Source.** A node of Dynamo picks random positions on the ring, stores them, and
+the nodes tell each other by gossip (Dynamo §4.2, §4.8.1).
+
+**sonnette.** Token `i` of an allocator is the hash of its ring key and of `i`
+([ring.md](ring.md), "Which allocator owns a resource").
+
+**Why.** The core has no randomness and no messages between allocators. With
+computed tokens, two processes with the same list have the same ring.
+
+## D31. One owner, no replicas
+
+**Source.** Dynamo keeps each key on the first `N` nodes that follow it on the
+ring (Dynamo §4.3), and hands the data over when a node joins or leaves (§4.9).
+
+**sonnette.** The first allocator only. The new owner of a resource starts empty,
+in learning mode.
+
+**Why.** Two allocators that both grant would hand out the capacity twice. And the
+state needs no copy: it is computed from the requests of the clients (ATC'22
+§4.2; design.md:538).
+
+## D32. A client asks each owner on its own
+
+**Source.** A Doorman client has one server, and sends one request for all its
+resources (client.go:319-326). ATC'22 §4.2 does not say how a router asks for
+tables that are on different GAC servers.
+
+**sonnette.** One request at a time, one timer and one count of failures for each
+allocator that owns something the client uses ([ring.md](ring.md), "The client").
+With one allocator it is Doorman's client.
+
+**Why.** One slow or dead allocator must not hold back the resources of the others.
