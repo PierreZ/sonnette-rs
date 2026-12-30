@@ -101,9 +101,9 @@ algorithm names `f64` (D5).
 ### `Algorithm`
 
 ```rust
-pub struct Claim<Q> { pub wants: Q, pub weight: u64 }
+pub struct Claim<Q> { pub wants: Q, pub weight: NonZeroU64 }
 
-pub trait Algorithm<Q: Quantity> {
+pub trait Algorithm<Q: Quantity>: Debug + Send + Sync {
     /// The share of `claims[requester]` when `capacity` is split between
     /// all `claims`. The claims are in key order, and the position breaks
     /// ties, so that rounding never hands out the same unit twice.
@@ -116,13 +116,17 @@ pub trait Algorithm<Q: Quantity> {
 ```
 
 [algorithms.md](algorithms.md) has the contract and each algorithm. The
-trait is object-safe.
+trait is object-safe. `Send + Sync` lets an allocator that holds a
+`Box<dyn Algorithm<Q>>` move between threads. `NoAlgorithm` and `Static`
+are the two that do not respect the capacity.
 
 ### `Weights`
 
 ```rust
 pub trait Weights<T> { fn weight(&self, tenant: &T) -> NonZeroU64; }
 ```
+
+`EqualWeights` gives 1 to every tenant.
 
 ### `LeaseStore`
 
@@ -268,13 +272,14 @@ For each trait, a public function that takes an implementation (or a
 factory) and panics with a clear message when the implementation breaks
 the contract of the trait. The default implementations run them in their
 own tests. A project that writes its own store, limiter or algorithm calls
-the same functions.
+the same functions. `Weights` has no suite: its return type already refuses
+a weight of zero.
 
 | Suite | Checks |
 |---|---|
 | `quantity` | Zero is neutral; `mul_ratio` rounds down and never exceeds the exact value; saturation |
 | `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
-| `algorithm` | The share never exceeds `wants` (except by declaration for None); for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only; pure |
+| `algorithm` | The share never exceeds `wants`; for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only (at most as many units as there are claims); pure |
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
 | `fallback_policy` | A `Rate` is never above `wants` for a policy that declares itself bounded |
 | `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |

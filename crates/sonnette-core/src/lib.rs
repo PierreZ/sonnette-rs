@@ -7,12 +7,16 @@
 //! line at commit `e2b69e1`), the `DynamoDB` paper (ATC'22), or an entry of
 //! `docs/design/deviations.md` or `docs/design/open-questions.md`.
 
+mod algorithm;
 mod id;
 mod quantity;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod time;
+mod weights;
 
+pub use algorithm::{Algorithm, Claim, NoAlgorithm, Static};
 pub use id::Id;
 pub use quantity::Quantity;
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
+pub use weights::{EqualWeights, Weights};
