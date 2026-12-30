@@ -379,7 +379,7 @@ pub struct StoredAllocator<C, T, R, S, W = EqualWeights, Q = u64, I = Nanos> { â
 impl StoredAllocator {
     pub fn new(now: I, weights: W, storage: S) -> Self;
     pub fn ignoring_marks(self) -> Self;
-    /// The version of the list of allocators (ring.md). It only goes up.
+    /// The version of the list of allocators (ring.md). It only goes up. After `give_up`.
     pub fn set_list_version(&mut self, version: u64);
     // As `Allocator`: set_resource, remove_resource, set_group, remove_group,
     // set_weights, on_release. A resource is not served before its load.
@@ -494,8 +494,9 @@ impl<A: Id + RingKey> Ring<A> {
     /// `None` when the list is empty.
     pub fn owner<R: RingKey + ?Sized>(&self, resource: &R) -> Option<&A>;
     /// Of these resources, which ones `me` gains and gives up with `next`. `None` if
-    /// the version of `next` is not above this one.
-    pub fn moves<R: RingKey>(&self, next: &Self, me: &A, resources: impl IntoIterator<Item = R>)
+    /// the version of `next` is not above this one. If it is more than one above, a list
+    /// was missed: what `me` owns by both is in both.
+    pub fn moves<R: RingKey + Clone>(&self, next: &Self, me: &A, resources: impl IntoIterator<Item = R>)
         -> Option<Moves<R>>;
 }
 pub struct Moves<R> { pub gained: Vec<R>, pub given_up: Vec<R> }

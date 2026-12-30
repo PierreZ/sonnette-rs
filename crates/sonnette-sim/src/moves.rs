@@ -86,6 +86,8 @@ pub const MOVED: &str = "resource moved";
 pub const GROUP_MOVED: &str = "group moved";
 /// A process got a list without the one before.
 pub const SKIPPED: &str = "list skipped";
+/// An allocator missed a list, and started again a resource that it still owned.
+pub const STARTED_AGAIN: &str = "resource started again after a missed list";
 /// An allocator ran on with an old list until the end.
 pub const NEVER_TOLD: &str = "allocator without the newest list";
 /// A client asked an allocator that did not own the resource, or not yet.
@@ -103,13 +105,14 @@ pub const SAFE: &str = "list within the safe time";
 /// The same, to an allocator that started late.
 pub const SAFE_LATE: &str = "list within the safe time of a late start";
 /// What a campaign on a ring must do too.
-pub const RING: [&str; 13] = [
+pub const RING: [&str; 14] = [
     JOINED,
     LEFT,
     REWEIGHED,
     MOVED,
     GROUP_MOVED,
     SKIPPED,
+    STARTED_AGAIN,
     NEVER_TOLD,
     NOT_OWNER,
     NO_ANSWER,
@@ -172,6 +175,8 @@ struct Run {
     grants: BTreeSet<(AllocatorId, Key, u64)>,
     /// Who granted it, in any life.
     granters: BTreeMap<(Key, u64), AllocatorId>,
+    /// What each allocator gave up with the list that it got last.
+    given_up: BTreeSet<(AllocatorId, ResourceId)>,
     /// The list of each process that runs, and the newest one.
     lists: BTreeMap<Member, u64>,
     newest: u64,
@@ -298,15 +303,24 @@ impl Run {
                 if before.is_some_and(|before| before + 1 < version) {
                     self.reached.insert(SKIPPED);
                 }
+                self.given_up
+                    .retain(|(it, _)| Member::Allocator(*it) != member);
             }
             What::ResourceGivenUp {
                 allocator,
                 resource,
             } => {
-                self.books.remove(&(allocator, resource));
                 let forgotten = (allocator, resource);
+                self.books.remove(&forgotten);
+                self.given_up.insert(forgotten);
                 self.booked
                     .retain(|(it, key), _| (*it, key.resource) != forgotten);
+            }
+            What::ResourceGained {
+                allocator,
+                resource,
+            } if self.given_up.contains(&(allocator, resource)) => {
+                self.reached.insert(STARTED_AGAIN);
             }
             What::ResourceConfigured {
                 allocator,

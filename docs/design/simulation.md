@@ -156,8 +156,8 @@ of the mixed shape, on top of these (`ring.rs`):
   crashed up to 30 s before, or never hear that it is out and go on.
 
 The list and its way to the processes are the program's part (D12): shared memory, with
-the delays of the plan. A process that starts gets the newest list. An allocator goes through
-the lists that it missed (OQ-S71). There is no storage: stored leases on a ring come with
+the delays of the plan. A process that starts gets the newest list. An allocator that missed
+lists jumps to the one that it gets, and starts again what it still owns (OQ-S71). There is no storage: stored leases on a ring come with
 #104.
 
 The oracle has the owner of each resource by each list, with an MD5 that is not that of the
@@ -322,8 +322,8 @@ stop. The rest needs the faults, and the campaign at the level Top asks for all 
 - the network was split and healed, also after longer than a lease
 
 A campaign on a ring also asks for these: an allocator joined, left and got another weight;
-a resource moved, and a group; a process skipped a list; an allocator went on without the
-newest list; a client asked an allocator that does not own the resource, and one that is
+a resource moved, and a group; a process skipped a list; an allocator that skipped one started a
+resource again; an allocator went on without the newest list; a client asked an allocator that does not own the resource, and one that is
 down; a client kept its lease through a move; two owners at once; and a list within the safe
 time, also with an owner that started late. A capacity that was out twice is too rare to ask
 for, so the report only counts it.
