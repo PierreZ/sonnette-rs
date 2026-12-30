@@ -1,0 +1,339 @@
+//! The event stream of a run: what the allocator and each client did.
+//!
+//! The stream lives in the state of the iteration, outside the simulated
+//! processes, so it survives every crash. The time of an event is the time of
+//! the world: each process has a clock of its own, and a judge cannot compare
+//! two of them.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use moonpool_sim::{SimContext, SimTimeProvider, SimulationResult, StateHandle, TimeProvider};
+use sonnette::{FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
+
+use crate::workload::Plan;
+
+/// The rank of a client in its group. It keeps it when it restarts.
+pub type ClientId = u64;
+/// The number of a tenant.
+pub type TenantId = u64;
+/// The number of a resource.
+pub type ResourceId = u64;
+
+/// What a lease is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    /// Who holds the lease.
+    pub client: ClientId,
+    /// For whom.
+    pub tenant: TenantId,
+    /// Of what.
+    pub resource: ResourceId,
+}
+
+/// The fallback mode of a client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Admits nothing.
+    Pessimistic,
+    /// Admits what the client wants.
+    Optimistic,
+    /// Admits the safe capacity.
+    Safe,
+}
+
+impl FallbackPolicy<u64> for Mode {
+    fn limit(&self, expired: &sonnette::Expired<u64>) -> sonnette::Limit<u64> {
+        match self {
+            Self::Pessimistic => Pessimistic.limit(expired),
+            Self::Optimistic => Optimistic.limit(expired),
+            Self::Safe => SafeCapacity.limit(expired),
+        }
+    }
+}
+
+/// One thing that happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// When, in nanoseconds of the world.
+    pub at: u64,
+    /// What.
+    pub what: What,
+}
+
+/// What happened. A capacity is in units per second, and a length of time in
+/// nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    /// An allocator started, with no lease.
+    AllocatorBooted,
+    /// The allocator got the configuration of a resource.
+    ResourceConfigured {
+        /// The resource.
+        resource: ResourceId,
+        /// The capacity to share.
+        capacity: u64,
+        /// How long a lease lasts, on the clock of the allocator.
+        lease_length: u64,
+        /// How long a client waits before it asks again.
+        refresh_interval: u64,
+        /// How long learning mode lasts, on the clock of the allocator.
+        learning_mode_duration: u64,
+    },
+    /// The allocator granted a lease.
+    Granted {
+        /// To whom, and of what.
+        key: Key,
+        /// The number of the request.
+        seq: u64,
+        /// What the request asked for.
+        wants: u64,
+        /// What the client said that it holds.
+        has: Option<u64>,
+        /// What it got.
+        capacity: u64,
+        /// The safe capacity that the response names.
+        safe_capacity: Option<u64>,
+        /// Whether the resource was in learning mode.
+        learning: bool,
+        /// The sum of the leases of the resource right after this grant.
+        books: u128,
+    },
+    /// The allocator freed a lease.
+    Freed {
+        /// Whose, and of what.
+        key: Key,
+        /// Because the client gave it back. If not, it expired.
+        released: bool,
+        /// The sum of the leases of the resource once all those that expired
+        /// at the same time are gone too.
+        books: u128,
+    },
+    /// A client started, with no lease.
+    ClientBooted {
+        /// Which one.
+        client: ClientId,
+    },
+    /// A client sent a request.
+    RequestSent {
+        /// Which one.
+        client: ClientId,
+        /// The number of the request.
+        seq: u64,
+    },
+    /// A client took a grant of a response into use.
+    ResponseApplied {
+        /// Whose, and of what.
+        key: Key,
+        /// The number of the request that the response answers.
+        seq: u64,
+        /// What the client holds now.
+        capacity: u64,
+        /// The time left until the lease expires, on the clock of the client.
+        expires_in: u64,
+    },
+    /// The lease of a client expired on its own clock.
+    LeaseDropped {
+        /// Whose, and of what.
+        key: Key,
+    },
+    /// A client that has no lease works under its fallback mode: after an
+    /// expiry, or before its first lease.
+    FallbackEntered {
+        /// Whose, and of what.
+        key: Key,
+        /// The mode.
+        mode: Mode,
+        /// What it may admit, or `None` without a limit.
+        limit: Option<u64>,
+    },
+    /// A client stopped using a resource for a tenant, and sent a release.
+    ReleaseSent {
+        /// Whose, and of what.
+        key: Key,
+    },
+    /// A client admitted work.
+    Admitted {
+        /// For whom, and of what.
+        key: Key,
+        /// How much, over all the calls at this instant.
+        amount: u64,
+        /// Whether it held a lease. If not, the fallback allowed it.
+        leased: bool,
+    },
+    /// A client refused work.
+    Refused {
+        /// For whom, and of what.
+        key: Key,
+        /// How much, over all the calls at this instant.
+        amount: u64,
+        /// Whether it held a lease.
+        leased: bool,
+    },
+    /// The workload changed what a client wants, or `None` for nothing any
+    /// more. The client learns it a little later.
+    DemandChanged {
+        /// Whose demand, and of what.
+        key: Key,
+        /// The new demand.
+        wants: Option<u64>,
+    },
+    /// A move that no other event shows.
+    Count(&'static str),
+}
+
+/// The move of a client that got a response that it did not wait for.
+pub const IGNORED: &str = "response ignored";
+
+impl What {
+    /// The name of the kind of this event.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::AllocatorBooted => "allocator booted",
+            Self::ResourceConfigured { .. } => "resource configured",
+            Self::Granted { learning: true, .. } => "granted in learning mode",
+            Self::Granted { .. } => "granted",
+            Self::Freed { released: true, .. } => "lease released",
+            Self::Freed { .. } => "lease cleaned",
+            Self::ClientBooted { .. } => "client booted",
+            Self::RequestSent { .. } => "request sent",
+            Self::ResponseApplied { .. } => "response applied",
+            Self::LeaseDropped { .. } => "lease dropped",
+            Self::FallbackEntered { .. } => "fallback entered",
+            Self::ReleaseSent { .. } => "release sent",
+            Self::Admitted { leased: true, .. } => "admitted on a lease",
+            Self::Admitted { .. } => "admitted on a fallback",
+            Self::Refused { .. } => "refused",
+            Self::DemandChanged { .. } => "demand changed",
+            Self::Count(name) => name,
+        }
+    }
+}
+
+/// The key of the [`Registry`] in the state of the iteration.
+const REGISTRY: &str = "sonnette";
+
+/// How long a process waits before it looks again for the plan.
+const WAIT: Duration = Duration::from_millis(1);
+
+/// What the processes and the workload of one iteration share: the plan, the
+/// demand and the event stream. A clone is the same registry.
+#[derive(Clone, Default)]
+pub struct Registry(Arc<Mutex<Shared>>);
+
+#[derive(Default)]
+struct Shared {
+    /// The clock of the workload, which is that of the world.
+    world: Option<SimTimeProvider>,
+    plan: Option<Arc<Plan>>,
+    demand: BTreeMap<Key, u64>,
+    /// The first `seq` that each client has not used yet.
+    next_seq: BTreeMap<ClientId, u64>,
+    events: Vec<Event>,
+}
+
+impl Registry {
+    /// The registry of this iteration, created on the first call.
+    #[must_use]
+    pub fn of(state: &StateHandle) -> Self {
+        if let Some(registry) = state.get::<Self>(REGISTRY) {
+            return registry;
+        }
+        let registry = Self::default();
+        state.publish(REGISTRY, registry.clone());
+        registry
+    }
+
+    /// Starts the run: takes the clock of a workload as the time of the world,
+    /// and publishes the plan and its demand.
+    pub fn start(&self, world: SimTimeProvider, plan: Plan) {
+        let demand = plan.demand.clone();
+        let mut shared = self.lock();
+        shared.world = Some(world);
+        shared.plan = Some(Arc::new(plan));
+        drop(shared);
+        for (key, wants) in demand {
+            self.set_demand(key, Some(wants));
+        }
+    }
+
+    /// The registry with its plan, for a process. The processes boot before
+    /// the workload starts the run.
+    ///
+    /// # Errors
+    ///
+    /// When the simulation ends first.
+    pub async fn ready(ctx: &SimContext) -> SimulationResult<(Self, Arc<Plan>)> {
+        let registry = Self::of(ctx.state());
+        loop {
+            let plan = registry.lock().plan.clone();
+            if let Some(plan) = plan {
+                return Ok((registry, plan));
+            }
+            ctx.time()
+                .sleep(WAIT)
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+    }
+
+    /// Changes what a client wants. `None`: it stops using the resource for
+    /// this tenant.
+    pub fn set_demand(&self, key: Key, wants: Option<u64>) {
+        let mut shared = self.lock();
+        match wants {
+            Some(wants) => shared.demand.insert(key, wants),
+            None => shared.demand.remove(&key),
+        };
+        drop(shared);
+        self.record(What::DemandChanged { key, wants });
+    }
+
+    /// What `client` wants now.
+    #[must_use]
+    pub fn demand(&self, client: ClientId) -> BTreeMap<Key, u64> {
+        let shared = self.lock();
+        let own = shared.demand.iter().filter(|(key, _)| key.client == client);
+        own.map(|(key, wants)| (*key, *wants)).collect()
+    }
+
+    /// The first `seq` of a client that starts: above every one that it used
+    /// before (`docs/design/open-questions.md`, OQ-S26).
+    #[must_use]
+    pub fn first_seq(&self, client: ClientId) -> u64 {
+        self.lock().next_seq.get(&client).copied().unwrap_or(0)
+    }
+
+    /// Adds an event that happens now.
+    ///
+    /// # Panics
+    ///
+    /// Before [`start`](Self::start): nothing happens then.
+    pub fn record(&self, what: What) {
+        let mut shared = self.lock();
+        let world = shared.world.as_ref().expect("the workload started first");
+        let at = nanos(world.now());
+        if let What::RequestSent { client, seq } = what {
+            let next = shared.next_seq.entry(client).or_default();
+            *next = (*next).max(seq + 1);
+        }
+        shared.events.push(Event { at, what });
+    }
+
+    /// The stream so far.
+    #[must_use]
+    pub fn events(&self) -> Vec<Event> {
+        self.lock().events.clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The reading of a simulated clock in nanoseconds.
+pub(crate) fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).expect("a run lasts less than 584 years")
+}

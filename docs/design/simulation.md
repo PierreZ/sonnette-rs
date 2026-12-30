@@ -78,14 +78,17 @@ time (`GroupFaults::Random`, `runner/shard.rs:51-56`).
 
 Requests, responses and releases travel as datagrams on the simulated
 network, so that moonpool's own loss, duplication, reordering and delay
-apply to them. The encoding of a message is private to sonnette-sim. If
-datagrams turn out not to fit, the fallback is moonpool-rpc with a lossy
-line, as `election-sim/src/line/beats.rs` does; the issue that builds the
-system records the choice in open-questions.md.
+apply to them. The encoding of a message is private to sonnette-sim
+(OQ-S19).
 
 Each process drives its state machine with its own clock (`ctx.time()`):
 the client loop calls `poll`, sleeps until `next_poll`, applies responses,
 and calls `try_acquire` for the work that the workload asks.
+
+The allocator runs on a `LeaseStore` that also tells each lease that is
+assigned or freed, with the books after it. A response alone does not say
+which leases expired, nor what the books were between two of its grants, and
+I1 is about each grant.
 
 Resources per seed: one or two, each with a drawn capacity, algorithm
 (FairShare on most seeds, ProportionalShare and Static on some), `L` and

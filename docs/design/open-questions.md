@@ -134,7 +134,7 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S16 | The None algorithm | Included | It is in the brief's list of Phase 2 and it is Doorman's answer when an algorithm cannot be built (design.md:629) |
 | OQ-S17 | Priorities (design.md:279; doorman.proto:32) | Not ported | No Doorman algorithm reads them (algorithms.md:9, 15). Weights cover the need |
 | OQ-S18 | A safe capacity of −1 that turns limits off (configuration.md) | Not ported as a number. A custom `FallbackPolicy` can return `Unlimited` | An unsigned quantity has no −1 |
-| OQ-S19 | How do the simulated processes talk? | Datagrams of moonpool's simulated network | Loss, duplication, reordering and delay are then moonpool's own ([simulation.md](simulation.md)). Fallback: moonpool-rpc with a lossy line, as Paros's election-sim |
+| OQ-S19 | How do the simulated processes talk? | Datagrams of moonpool's simulated network, one message in each: JSON behind a checksum, so a damaged message is a lost one | Loss, duplication, reordering and delay are then moonpool's own ([simulation.md](simulation.md)). Datagrams fit, so moonpool-rpc with a lossy line, as in Paros's election-sim, is not needed |
 | OQ-S20 | Directory layout | `crates/sonnette-core`, `crates/sonnette`, `crates/sonnette-sim` | The brief's layout with the new names. Paros nests one level deeper because it has many crates |
 | OQ-S21 | `rust-version` | The pinned toolchain version | The brief says so |
 | OQ-S22 | Examples | Each published crate has at least one runnable example | Pierre asked for examples for both `sonnette-core` and `sonnette` (project chat) |

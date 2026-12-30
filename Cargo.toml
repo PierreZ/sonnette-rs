@@ -17,9 +17,25 @@ categories = ["algorithms", "network-programming"]
 sonnette-core = { path = "crates/sonnette-core", version = "0.1.0" }
 
 serde = { version = "1", features = ["derive"] }
-# Tests only.
+# Tests and the simulation only.
 proptest = "1"
 serde_json = "1"
+# The simulation only. No version: `sonnette-sim` is never published.
+sonnette = { path = "crates/sonnette" }
+moonpool-sim = "0.9.0"
+async-trait = "0.1"
+
+# moonpool is pinned to the commit of its main branch that Paros uses. Every
+# moonpool crate of the build comes from that one commit, so the parts of the
+# simulator agree. Only `sonnette-sim` depends on moonpool, so this patch never
+# reaches a published crate.
+[patch.crates-io]
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "00d8ccbafcc7f38fc06e9b615907e6502e1ab030" }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
