@@ -17,6 +17,8 @@ Read in this order:
 | [api.md](api.md) | The crates, the types, the traits and their conformance suites |
 | [invariants.md](invariants.md) | The properties that the simulation checks |
 | [simulation.md](simulation.md) | The moonpool simulation: system, workloads, faults, judges |
+| [hierarchy.md](hierarchy.md) | A tree or a ring of allocators: when to use which. Planned, not built yet |
+| [tree.md](tree.md) | The tree in detail: an allocator whose capacity is a lease. Planned, not built yet |
 | [machine-limit.md](machine-limit.md) | A limit for the machine under the tenants' quotas, from a usage percentage. Planned, not built yet |
 | [hierarchy.md](hierarchy.md) | A tree and a ring of allocators. Planned, not built yet |
 | [dimensions.md](dimensions.md) | Several resources per tenant, and DRF |

@@ -28,6 +28,11 @@ adds an entry in the same pull request.
 | D17 | behaviour | Learning mode includes its last instant |
 | D18 | behaviour, OQ-S31 | DRF runs between tenants, then between the clients of a tenant |
 | D19 | behaviour | One weight per tenant in DRF, not one per resource |
+| D20 | behaviour, OQ-P4 | A node of a tree asks per tenant |
+| D21 | behaviour | A node without a lease gives no grant, and listens before it asks |
+| D22 | Rust idiom | The algorithm of a node comes from its configuration, not from its parent |
+| D23 | behaviour | A node counts only the clients that want something |
+| D24 | behaviour | The end of a lease never goes back |
 | D25 | behaviour, OQ-S41 | The machine's limit follows a usage percentage, not a fixed rate |
 
 ## D1. No goroutines, no gRPC, no clock reads
@@ -210,7 +215,7 @@ store.go:34-35).
 `Weights` trait.
 
 **Why.** It is the same arithmetic. Subclients exist for the server tree,
-which is planned (#76); weights serve tenants now and the tree later.
+which is planned ([tree.md](tree.md)); weights serve tenants now and the tree later.
 
 ## D14. ProportionalShare tests the overload with the new `wants`
 
@@ -285,6 +290,73 @@ capacity while it is.
 **Why.** `Weights` has one weight per tenant for a resource alone too (D13),
  and the same tenants are weighted in both cases. Nobody asked for more, and a
  weight per resource can be added in the group algorithm later.
+
+## D20. A node asks per tenant (OQ-P4)
+
+**Source.** A server sends its parent one sum per resource and priority
+(server.go:236-256; doorman.proto:73-83).
+
+**sonnette.** One entry per (tenant, resource), as a client. The parent grants per
+tenant, and the node splits each grant between its clients ([tree.md](tree.md),
+"What a node asks").
+
+**Why.** With one sum the root cannot be fair between tenants, and a tenant on
+several leaves gets several shares. The cost is one entry per tenant and leaf at
+the parent instead of one per leaf.
+
+## D21. A node without a lease
+
+**Source.** A server without a lease of its own has a capacity of zero, and grants
+zero (design.md:530; resource.go:62-70). In learning mode it gives back what its
+clients have, before it has a lease itself (design.md:514;
+server_state_wrapper.py:130-136). It asks its parent as soon as it is elected
+(server.py:91-101).
+
+**sonnette.** Without a lease of its own a node gives no grant, in learning mode
+too. After a start it listens for one refresh interval before it asks its parent.
+It keeps its identifier when another process takes over
+([tree.md](tree.md), "A node without a lease" and "Restarts").
+
+**Why.** A grant of zero is a valid lease and would switch off the fallback of the
+client. A lease given in learning mode without one from the parent breaks the
+rule that no lease outlives the one above (design.md:622). And a node that asks
+before it has heard its children gives their capacity away: up to 122 % of the
+capacity was out in a prototype, and never more than 100 % with the listening.
+
+## D22. The algorithm of a node
+
+**Source.** The parent sends the algorithm, its parameters and the safe capacity
+with the grant (server.go:285-297, 879-889). design.md:420 has every server load
+the global configuration.
+
+**sonnette.** The program configures each node, as design.md says. The safe
+capacity comes with the grant, as for any client.
+
+**Why.** An algorithm is a Rust value (D9), so a message cannot carry it.
+
+## D23. Who counts in a node
+
+**Source.** Every client with a lease counts as a subclient of the server
+(server.go:250; resource.go:198).
+
+**sonnette.** Only those with `wants` above zero, and at least 1.
+
+**Why.** The parent sees one sum and one number. Ten idle clients would give the
+one busy client of a leaf eleven shares. With one flat allocator an idle client
+leaves its share to everybody.
+
+## D24. The end of a lease never goes back
+
+**Source.** Nothing. With clocks that agree and a lease of fixed length, a renewal
+always ends later.
+
+**sonnette.** A node keeps the later end of its old and its new lease, and an
+allocator that renews a lease records the later expiry.
+
+**Why.** In a tree the length of a grant changes at each refresh, and the child
+counts it from its request (D3). After a slow answer the new end can be a little
+before the old one, and the leases below could then outlive the lease of the node
+(T1 in [invariants.md](invariants.md)). Counting a lease longer is always safe.
 
 ## D25. The machine's limit follows a usage percentage
 

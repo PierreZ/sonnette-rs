@@ -44,7 +44,7 @@ algorithms, its lease store and its learning mode.
 | `go/timeutil/timeutil.go` | The backoff: 1.3 times longer at each retry (19-36) |
 | `go/ratelimiter/ratelimiter.go` | The local limiter: a rate spread over sub-intervals, no burst (80-115), negative capacity is unlimited and zero blocks (104-109), `Wait` (214-228) |
 | `go/ratelimiter/adaptive_ratelimiter.go` | A limiter that guesses `wants` from the calls to `Wait` over a 10 s window (53-77, 129-156) |
-| `simulation/` | The Python simulation that produced the numbers of design.md:767-805. Not read in detail |
+| `simulation/` | The Python simulation that produced the numbers of design.md:767-805, and the only code with a tree of three levels. `algorithm.py`: the refresh interval per level (91-99), a lease that never outlives the server's own (107-133). `server_state_wrapper.py`: the request to the parent (305-334). `scenario_five.py`, `scenario_seven.py`: the tree with 45 clients and its failures |
 
 Paths in the first brief that differ from the real ones: none. The files are
 where the brief says.
@@ -60,6 +60,7 @@ for these, and says so at each place (OQ-S1):
 | Early refresh when demand changes | 386-389 | `Ask` only stores the new `wants` (client.go:527-537). It goes out with the next refresh |
 | At most one request per resource per 5 s, enforced by the server | 391, 516-518 | Not in the server. The client has a 5 s floor on its refresh interval (connection.go:78, client.go:389-393) |
 | Priorities | 279, protocol field | No algorithm reads them (algorithms.md:9, 15) |
+| A tree of more than two levels, `has` in the request to the parent, a refresh interval per level | 96-108, 552-556, 623 | Not supported (server.go:18-20, 245; resource.go:101-102). `simulation/` has all three |
 | `has` checked against the server's record | 520 | `FairShare` logs a difference and uses the server's value (algorithm.go:104-110) |
 
 ## DynamoDB (Elhemali et al., USENIX ATC 2022)
