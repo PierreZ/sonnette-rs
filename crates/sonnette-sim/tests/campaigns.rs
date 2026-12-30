@@ -2,24 +2,33 @@
 //! must catch.
 
 use sonnette_sim::judge;
+use sonnette_sim::level::Level;
 use sonnette_sim::planted::Break;
 use sonnette_sim::system::{campaign_with, replay_with};
+use sonnette_sim::workload::Shape;
 
 /// How many seeds run before the test looks at them.
 const ROUND: usize = 5;
 
+/// The bug is caught in each of its campaigns.
+fn is_caught(planted: Break, bound: usize) {
+    for runs in planted.campaigns() {
+        is_caught_in(planted, *runs, bound);
+    }
+}
+
 /// Runs seeds with the bug, in rounds, until each of its judges has turned red, and
 /// fails if one of them did not within `bound` seeds. The first seed that a judge
 /// refused must be green without the bug.
-fn is_caught(planted: Break, bound: usize) {
+fn is_caught_in(planted: Break, runs: (Shape, Level), bound: usize) {
     let mut left = Vec::from(planted.judges());
     let mut ran = 0;
     while !left.is_empty() {
         assert!(
             ran < bound,
-            "{planted:?}: {ran} seeds, none red for {left:?}"
+            "{planted:?}, {runs:?}: {ran} seeds, none red for {left:?}"
         );
-        let report = campaign_with(planted, ROUND);
+        let report = campaign_with(planted, runs, ROUND);
         ran += report.seeds;
         left.retain(|judge| {
             let judge = format!("judge {judge}: ");
@@ -29,8 +38,8 @@ fn is_caught(planted: Break, bound: usize) {
             };
             let (_, why) = cause.split_once(&judge).expect("it is in there");
             let why = why.lines().next().unwrap_or_default();
-            println!("{planted:?}, at most {ran} seeds, {seed}: {judge}{why}");
-            let sound = replay_with(planted, false, *seed);
+            println!("{planted:?}, {runs:?}, at most {ran} seeds, {seed}: {judge}{why}");
+            let sound = replay_with(planted, runs, false, *seed);
             assert!(sound.is_green(), "without {planted:?}: {sound}");
             false
         });
@@ -82,6 +91,7 @@ caught! {
     a_client_with_an_old_list: UsesAListLate within 50;
     a_new_owner_that_does_not_learn: NewOwnerNeverLearns within 200;
     a_missed_list: IgnoresAMissedList within 100;
+    a_node_that_forgets_what_it_holds: ForgetsWhatItHolds within 50;
     a_node_that_outlives_its_lease: OutlivesItsLease within 50;
     a_node_that_keeps_its_capacity: KeepsItsCapacity within 50;
 }

@@ -544,16 +544,20 @@ x = floor × (1 + ρ)/(1 − ρ)    for one level of leaves
 ```
 
 with `R` of the roots. With `L` = 60 s and `R` = 10 s this is 27 s, in place of 32 s. With
-one more level below, `x` grows to `(floor + x) × (1 + ρ)/(1 − ρ)`; this is computed, not
-tested. A slower list still puts nothing out twice up to the 32 s: a machine only falls
+one more level below, `x` grows to `(floor + x) × (1 + ρ)/(1 − ρ)`. A slower list still puts nothing out twice up to the 32 s: a machine only falls
 back for a moment.
 
 Tested with no IO in `crates/sonnette-core/tests/ring_tree/`: four roots, two leaves and
 four machines on clocks that are up to 5 % wrong. In 2 000 runs with a list within the 27 s,
 no machine saw any change of its lease. In 2 000 others with lost and late messages, restarts
 of roots and leaves, and lists that overlap or never arrive, no lease outlived the
-one behind it, and the shares were those of a ring that never changed once it was over. The simulation
-of the two together is planned for v0.1 (#81).
+one behind it, and the shares were those of a ring that never changed once it was over.
+
+The simulation ([simulation.md](simulation.md), "The ring and the tree together") has them with
+messages that take time, and with one or two levels of nodes. In 2 700 runs without a
+fault and with every kind of fault, no list within the bound of a level cost a lease there.
+The fastest list that did took 1.28 times the bound below one node, and 1.52 times the one
+below two.
 
 ## Invariants of a ring
 

@@ -103,7 +103,7 @@ pub(crate) fn draw(plan: &mut Plan, allocators: AllocatorId, random: &impl Rando
     });
     let mut draw = Draw {
         random,
-        clients: plan.modes.len() as ClientId,
+        clients: plan.ring_clients(),
         known: (0..allocators).collect(),
         plan: RingPlan {
             keys: keys.collect(),
@@ -182,7 +182,8 @@ fn publish(now: u64) -> Step {
 
 struct Draw<'a, R> {
     random: &'a R,
-    clients: ClientId,
+    /// Those that ask the allocators of the ring.
+    clients: BTreeSet<ClientId>,
     known: BTreeSet<AllocatorId>,
     plan: RingPlan,
 }
@@ -190,7 +191,7 @@ struct Draw<'a, R> {
 impl<R: RandomProvider> Draw<'_, R> {
     fn members(&self) -> impl Iterator<Item = Member> + use<R> {
         let allocators = self.known.clone().into_iter().map(Member::Allocator);
-        allocators.chain((0..self.clients).map(Member::Client))
+        allocators.chain(self.clients.clone().into_iter().map(Member::Client))
     }
 
     fn one_of(&self, all: &[AllocatorId]) -> Option<AllocatorId> {
@@ -303,9 +304,17 @@ impl<R: RandomProvider> Draw<'_, R> {
 
         // Half of the lists travel as fast as the design asks for, on every
         // resource. The others take up to two leases.
+        // With a tree, some are safe for the machines at the bottom too, and some only
+        // for those that ask the ring.
+        let deepest = plan.tree.as_ref().map_or(0, |tree| tree.depth() - 1);
+        let nodes = if deepest > 0 && self.random.random_bool(0.7) {
+            deepest
+        } else {
+            0
+        };
         let safe = plan.resources.values().map(|it| {
             let (lease, refresh) = (it.lease_length.0, it.refresh_interval.0);
-            safe_spread(lease, refresh, is_late, plan.storage.is_some())
+            safe_spread(lease, refresh, is_late, plan.storage.is_some(), nodes)
         });
         let safe = safe.min().unwrap_or(0).saturating_sub(LOOK).max(1);
         let slowest = match self.random.random_range(0..10) {

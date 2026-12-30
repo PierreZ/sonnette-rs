@@ -81,6 +81,11 @@ pub struct Measures {
     pub slowest_safe: Option<u64>,
     /// The shortest one where that went wrong.
     pub fastest_unsafe: Option<u64>,
+    /// The same two for the machines below one node, and below two, next to the time
+    /// that is safe for them.
+    pub slowest_below: [Option<u64>; 2],
+    /// See [`slowest_below`](Self::slowest_below).
+    pub fastest_below: [Option<u64>; 2],
     /// The part of the capacity that was held on average, or of what was wanted if
     /// that is less, once the first resource was settled: in thousandths.
     pub used: Option<u64>,
@@ -107,14 +112,20 @@ impl Measures {
         let needed = run.needed;
         let mut shares = run.shares.values();
         let moves = moved(events, plan);
-        let of = |went_well: bool| {
-            let moves = moves.iter().filter(move |it| it.went_well() == went_well);
-            moves.map(Moved::permille)
+        let depth = plan.tree.as_ref().map_or(1, TreePlan::depth);
+        let of = |went_well: bool, nodes: u32| {
+            let place = nodes as usize;
+            let moves = moves
+                .iter()
+                .filter(move |it| nodes < depth && it.went_well(place) == went_well);
+            moves.filter_map(move |it| Moved::permille(it, place))
         };
         Self {
             two_owners: two_owners(events, plan),
-            slowest_safe: of(true).max(),
-            fastest_unsafe: of(false).min(),
+            slowest_safe: of(true, 0).max(),
+            fastest_unsafe: of(false, 0).min(),
+            slowest_below: [of(true, 1).max(), of(true, 2).max()],
+            fastest_below: [of(false, 1).min(), of(false, 2).min()],
             used: run.used.permille(),
             tree,
             peak: run.peak,
@@ -131,7 +142,12 @@ impl Measures {
     #[must_use]
     pub fn or_worse(self, other: Self) -> Self {
         let used = self.used.into_iter().chain(other.used);
+        let smaller = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
+        let ([a1, a2], [b1, b2]) = (self.slowest_below, other.slowest_below);
+        let ([c1, c2], [d1, d2]) = (self.fastest_below, other.fastest_below);
         Self {
+            slowest_below: [a1.max(b1), a2.max(b2)],
+            fastest_below: [smaller(c1, d1), smaller(c2, d2)],
             peak: larger(self.peak, other.peak),
             used: used.min(),
             tree: self.tree.or_worse(other.tree),
@@ -141,11 +157,7 @@ impl Measures {
             judged: self.judged && other.judged,
             two_owners: self.two_owners.max(other.two_owners),
             slowest_safe: self.slowest_safe.max(other.slowest_safe),
-            fastest_unsafe: self
-                .fastest_unsafe
-                .into_iter()
-                .chain(other.fastest_unsafe)
-                .min(),
+            fastest_unsafe: smaller(self.fastest_unsafe, other.fastest_unsafe),
         }
     }
 }
@@ -293,8 +305,8 @@ struct Run<'a> {
     /// The latest time at which each of these leases is in use. A frozen client
     /// drops it later.
     in_use: BTreeMap<Key, u64>,
-    /// The place in the stream of each request.
-    sent: BTreeMap<(ClientId, u64), usize>,
+    /// The place in the stream of each request, and who was asked.
+    sent: BTreeMap<(ClientId, u64), (usize, AllocatorId)>,
     /// Of each client, by the allocator that it asks.
     askers: BTreeMap<(ClientId, AllocatorId), Asker>,
     /// By resource, and for a group by its first one: see [`Self::place_of`].
@@ -542,15 +554,22 @@ impl<'a> Run<'a> {
     /// Whether a configuration of `allocator` says how much there is: not that of a
     /// node of a tree.
     fn is_configured_by(&self, allocator: AllocatorId) -> bool {
-        self.plan.tree.is_none() || allocator == ROOT
+        !self.plan.is_node(allocator)
     }
 
     /// Whether `allocator` serves the client of `key`, by the newest list.
     fn is_server(&self, allocator: AllocatorId, key: Key) -> bool {
-        match &self.plan.tree {
-            Some(tree) => tree.server_of(key.client) == Some(allocator),
-            None => self.lists.newest_owner(key.resource) == Some(allocator),
+        match self.server_of(key.client) {
+            ROOT => self.lists.newest_owner(key.resource) == Some(allocator),
+            node => node == allocator,
         }
+    }
+
+    /// Whom a client asks. [`ROOT`] is the one that owns the resource by a list, also
+    /// without a tree.
+    fn server_of(&self, client: ClientId) -> AllocatorId {
+        let tree = self.plan.tree.as_ref();
+        tree.and_then(|it| it.server_of(client)).unwrap_or(ROOT)
     }
 
     /// What the machines below `node` want of what `key` names, together.
@@ -592,8 +611,11 @@ impl<'a> Run<'a> {
         } else {
             self.booked.remove(&booked);
         }
-        let last = self.sent.range((key.client, 0)..=(key.client, u64::MAX));
-        let is_late = last.last().is_some_and(|((_, last), _)| *last > seq);
+        // On a ring it has a request of its own for each root.
+        let mut later = self
+            .sent
+            .range((key.client, seq + 1)..=(key.client, u64::MAX));
+        let is_late = later.any(|(_, (_, asked))| *asked == booked.0);
         if is_late && self.wanted_below(node, key) != Some(wants) {
             self.restart(place, event, key.resource);
         }
@@ -684,7 +706,7 @@ impl<'a> Run<'a> {
                 seq,
                 allocator,
             } => {
-                self.sent.insert((client, seq), place);
+                self.sent.insert((client, seq), (place, allocator));
                 let asker = self.askers.entry((client, allocator)).or_default();
                 let told = asker.told.iter();
                 asker.asked = told.map(|(key, (wants, _))| (*key, *wants)).collect();
@@ -744,7 +766,7 @@ impl<'a> Run<'a> {
     /// A child of `allocator` has left its books. A node with no other one asks
     /// for nothing more.
     fn forget_unused(&mut self, allocator: AllocatorId, key: Key) {
-        if allocator == ROOT || self.is_used_below(allocator, key) {
+        if !self.plan.is_node(allocator) || self.is_used_below(allocator, key) {
             return;
         }
         let entry = own_entry(allocator, key);
@@ -757,11 +779,10 @@ impl<'a> Run<'a> {
     /// The requests of the client of `key` to the owner of its resource, by the
     /// list of the client.
     fn asker(&mut self, key: Key) -> Option<&mut Asker> {
-        let owner = match &self.plan.tree {
-            Some(tree) => tree.server_of(key.client)?,
-            None => self
-                .lists
-                .owner_by(Member::Client(key.client), key.resource)?,
+        let member = Member::Client(key.client);
+        let owner = match self.server_of(key.client) {
+            ROOT => self.lists.owner_by(member, key.resource)?,
+            node => node,
         };
         Some(self.askers.entry((key.client, owner)).or_default())
     }
@@ -891,10 +912,10 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Whether the owner of a resource has stopped, or any allocator of a tree.
+    /// Whether the owner of a resource has stopped, or any node of a tree.
     fn is_down(&self, owner: Option<AllocatorId>) -> bool {
-        if self.plan.tree.is_some() {
-            return !self.down.is_empty();
+        if self.down.iter().any(|it| self.plan.is_node(*it)) {
+            return true;
         }
         owner.is_some_and(|owner| self.down.contains(&owner))
     }
@@ -905,10 +926,9 @@ impl<'a> Run<'a> {
             let known = self.resources.known.get(&(allocator, resource));
             !self.down.contains(&allocator) && known.is_some_and(|it| it.settled <= at)
         };
-        match &self.plan.tree {
-            Some(tree) => tree.parents.keys().chain([&ROOT]).all(|it| is_settled(*it)),
-            None => self.current(resource).is_some_and(|it| it.settled <= at),
-        }
+        let tree = self.plan.tree.as_ref();
+        let mut nodes = tree.into_iter().flat_map(|tree| tree.parents.keys());
+        nodes.all(|it| is_settled(*it)) && self.current(resource).is_some_and(|it| it.settled <= at)
     }
 
     /// No round starts before every client has the newest list and the resource is
@@ -928,7 +948,7 @@ impl<'a> Run<'a> {
                     Some(node) => self.wanted_below(node, *key).is_some(),
                     None => self.demand.contains_key(key),
                 };
-                let is_here = self.plan.tree.is_some() || Some(*by) == owner;
+                let is_here = self.plan.is_node(*by) || Some(*by) == owner;
                 is_here && key.resource == **resource && !is_wanted
             };
             !agree || !self.is_settled(**resource, event.at) || booked.any(gone)
@@ -947,7 +967,8 @@ impl<'a> Run<'a> {
             return;
         };
         let sent = self.sent.get(&(key.client, seq));
-        let is_new = self.quiet_since.is_some() && sent.is_some_and(|sent| *sent >= shares.from);
+        let is_new =
+            self.quiet_since.is_some() && sent.is_some_and(|(sent, _)| *sent >= shares.from);
         if is_new && shares.waiting.remove(&key) {
             if !shares.waiting.is_empty() {
                 return;

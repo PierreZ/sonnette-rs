@@ -183,6 +183,12 @@ algorithm.go:297-302):
    complete, there is no learning mode. A load is complete only if a learning mode was over
    before it.
 
+5. The `has` of a request is what its client holds when it sends it, or nothing if it holds
+   nothing. So a client keeps its lease through a restart of the allocator or a move on a
+   ring. A node without a lease says what is claimed below it ([tree.md](tree.md),
+   "Restarts"). The simulation judges this one in `claim`, for all but the claims that the
+   workload forges.
+
 ## I7. Fair shares, soon
 
 If, for a resource, the wants, the set of live clients, the capacity and
@@ -343,8 +349,8 @@ For the nodes of [tree.md](tree.md). T1, T2.1 to T2.3 and T3 are tested in the c
 and on a tree of two levels with clocks that drift. T2.4, T4 and the shares are tested there on
 trees of two and three levels with clocks that agree. With the roots on a ring, T1 and T3 are
 tested in the core too. The simulation judges T1 and T3 in `above`, T2.1 in `books` (T2.2 and
-T2.3 follow from it), and T2.4 and the end of T4 in `shortfall`. The two together, on a ring, come
-with #81. In a node, `cap(t)` is
+T2.3 follow from it), and T2.4 and the end of T4 in `shortfall`, also with the roots on a ring.
+There T3 is about the root that granted the lease, until that one gives the resource up. In a node, `cap(t)` is
 the capacity of its lease for one tenant and resource, and zero without a valid
 lease. The books `B(t)` are those of this tenant and resource. The root is an
 allocator with a capacity from its configuration, and I1 to I9 hold for it as they
@@ -427,7 +433,8 @@ the newest list, or every client has it. After `T + L / (1 − ρ)`:
 If every process had the list before, the lists differ for no longer than the bound of
 [ring.md](ring.md), "The safe case", and no message is lost, moving the resource puts
 nothing out twice at any time: what is out is at most the capacity plus the shrink windows,
-if that was so before.
+if that was so before. No client loses its lease. The machines below a node have a shorter
+bound for theirs ([ring.md](ring.md), "With a tree").
 
 A resource is settled only if it also did not move, and no other allocator granted any of it, in
 the time that the definition of "settled" names. The simulation reports the longest time with

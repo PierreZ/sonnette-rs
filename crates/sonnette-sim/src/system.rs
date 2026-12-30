@@ -92,24 +92,24 @@ pub fn replay(shape: Shape, level: Level, seed: u64, more: &'static [Judge]) -> 
 
 /// Runs `seeds` new seeds with a bug, which its judges must catch.
 #[must_use]
-pub fn campaign_with(planted: Break, seeds: usize) -> Report {
-    broken(planted, true, |builder| builder.set_iterations(seeds))
+pub fn campaign_with(planted: Break, runs: (Shape, Level), seeds: usize) -> Report {
+    broken(planted, runs, true, |builder| builder.set_iterations(seeds))
 }
 
 /// Runs only `seed` of [`campaign_with`], without the bug if not `is_there`.
 #[must_use]
-pub fn replay_with(planted: Break, is_there: bool, seed: u64) -> Report {
-    broken(planted, is_there, |builder| {
+pub fn replay_with(planted: Break, runs: (Shape, Level), is_there: bool, seed: u64) -> Report {
+    broken(planted, runs, is_there, |builder| {
         builder.set_debug_seeds(vec![seed]).set_iterations(1)
     })
 }
 
 fn broken(
     planted: Break,
+    (shape, level): (Shape, Level),
     is_there: bool,
     seeds: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
 ) -> Report {
-    let (shape, level) = planted.campaign();
     let findings = Findings::default();
     let each = findings.clone();
     let driver = move || Driver::new(shape, level, &[], &each).with_break(planted, is_there);
@@ -229,7 +229,15 @@ impl fmt::Display for Report {
             ("slowest list that did no harm", self.measures.slowest_safe),
             ("fastest list that did", self.measures.fastest_unsafe),
         ];
-        for (name, permille) in spreads {
+        let [below, lower] = self.measures.slowest_below;
+        let [harmful, harmful_lower] = self.measures.fastest_below;
+        let below = [
+            ("slowest list that did no harm below a node", below),
+            ("fastest list that did", harmful),
+            ("slowest list that did no harm below two nodes", lower),
+            ("fastest list that did", harmful_lower),
+        ];
+        for (name, permille) in spreads.into_iter().chain(below) {
             let Some(permille) = permille else { continue };
             write!(f, "\n{name}: {}.{} % of the ", permille / 10, permille % 10)?;
             write!(f, "safe time")?;

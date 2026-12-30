@@ -25,6 +25,49 @@ impl RingKey for Placed {
     }
 }
 
+/// Every resource with its place, or with one of its own without a ring.
+pub(crate) fn placed_in(ring: Option<&RingPlan>, resource: ResourceId) -> Placed {
+    let key = resource;
+    ring.map_or(Placed { resource, key }, |ring| ring.placed(resource))
+}
+
+/// What crosses the network has no place in it.
+pub(crate) fn plain_request(
+    request: Request<ClientId, TenantId, Placed>,
+) -> Request<ClientId, TenantId, ResourceId> {
+    let resources = request.resources.into_iter();
+    let resources = resources.map(|entry| sonnette::ResourceRequest {
+        tenant: entry.tenant,
+        resource: entry.resource.resource,
+        wants: entry.wants,
+        has: entry.has,
+        clients: entry.clients,
+    });
+    Request {
+        client: request.client,
+        seq: request.seq,
+        resources: resources.collect(),
+    }
+}
+
+pub(crate) fn placed_response(
+    ring: Option<&RingPlan>,
+    response: &Response<TenantId, ResourceId>,
+) -> Response<TenantId, Placed> {
+    let grants = response.grants.iter().map(|grant| sonnette::Grant {
+        tenant: grant.tenant,
+        resource: placed_in(ring, grant.resource),
+        capacity: grant.capacity,
+        lease_length: grant.lease_length,
+        refresh_interval: grant.refresh_interval,
+        safe_capacity: grant.safe_capacity,
+    });
+    Response {
+        seq: response.seq,
+        grants: grants.collect(),
+    }
+}
+
 /// What a client sends to whom.
 pub(crate) type Sent<M> = (AllocatorId, M);
 
@@ -117,20 +160,7 @@ impl Quotas {
             Self::One(allocator, client) => Some((*allocator, client.poll(now)?)),
             Self::Ring(_, client) => {
                 let (to, request) = client.poll(now)?;
-                let resources = request.resources.into_iter();
-                let resources = resources.map(|entry| sonnette::ResourceRequest {
-                    tenant: entry.tenant,
-                    resource: entry.resource.resource,
-                    wants: entry.wants,
-                    has: entry.has,
-                    clients: entry.clients,
-                });
-                let request = Request {
-                    client: request.client,
-                    seq: request.seq,
-                    resources: resources.collect(),
-                };
-                Some((to, request))
+                Some((to, plain_request(request)))
             }
         }
     }
@@ -146,19 +176,7 @@ impl Quotas {
         match self {
             Self::One(_, client) => client.on_response(now, response),
             Self::Ring(plan, client) => {
-                let grants = response.grants.iter().map(|grant| sonnette::Grant {
-                    tenant: grant.tenant,
-                    resource: plan.placed(grant.resource),
-                    capacity: grant.capacity,
-                    lease_length: grant.lease_length,
-                    refresh_interval: grant.refresh_interval,
-                    safe_capacity: grant.safe_capacity,
-                });
-                let response = Response {
-                    seq: response.seq,
-                    grants: grants.collect(),
-                };
-                client.on_response(now, &response);
+                client.on_response(now, &placed_response(Some(&**plan), response));
             }
         }
     }

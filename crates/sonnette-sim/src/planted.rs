@@ -66,6 +66,8 @@ pub enum Break {
     NewOwnerNeverLearns,
     /// An allocator that missed a list goes on with the books that it has.
     IgnoresAMissedList,
+    /// A node does not tell a root what it holds from another one.
+    ForgetsWhatItHolds,
     /// A node grants for the configured length, whatever is left of its own lease.
     OutlivesItsLease,
     /// A node goes on with the capacity that it had when its parent gives it less.
@@ -85,7 +87,7 @@ pub(crate) enum Needs {
 
 impl Break {
     /// Every one.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::NoBound,
         Self::NoDriftMargin,
         Self::CountsFromArrival,
@@ -106,6 +108,7 @@ impl Break {
         Self::UsesAListLate,
         Self::NewOwnerNeverLearns,
         Self::IgnoresAMissedList,
+        Self::ForgetsWhatItHolds,
         Self::OutlivesItsLease,
         Self::KeepsItsCapacity,
     ];
@@ -127,26 +130,31 @@ impl Break {
             Self::HalvesOnce => &["relief"],
             Self::UsesAListLate | Self::IgnoresAMissedList => &["owner"],
             Self::NewOwnerNeverLearns => &["move"],
+            Self::ForgetsWhatItHolds => &["claim"],
             Self::OutlivesItsLease => &["above"],
             Self::KeepsItsCapacity => &["shortfall"],
         }
     }
 
-    /// The runs in which it shows, with as few faults as it takes.
+    /// The runs in which it shows, with as few faults as it takes. Its judges must turn
+    /// red in each of them.
     #[must_use]
-    pub fn campaign(self) -> (Shape, Level) {
+    pub fn campaigns(self) -> &'static [(Shape, Level)] {
         match self {
             // A lease has to expire on a client that runs.
-            Self::KeepsItsLimit | Self::PessimisticIsSafe => (Shape::Mixed, Level::Network),
+            Self::KeepsItsLimit | Self::PessimisticIsSafe => &[(Shape::Mixed, Level::Network)],
             // An allocator has to load what an earlier one saved.
             Self::AnswersBeforeTheSave | Self::ForgetsAFailedSave | Self::LosesALease => {
-                (Shape::Mixed, Level::Restarts)
+                &[(Shape::Mixed, Level::Restarts)]
             }
             Self::UsesAListLate | Self::NewOwnerNeverLearns | Self::IgnoresAMissedList => {
-                (Shape::Ring, Level::Calm)
+                &[(Shape::Ring, Level::Calm), (Shape::RingTree, Level::Calm)]
             }
-            Self::OutlivesItsLease | Self::KeepsItsCapacity => (Shape::Tree, Level::Calm),
-            _ => (Shape::Mixed, Level::Calm),
+            Self::ForgetsWhatItHolds => &[(Shape::RingTree, Level::Calm)],
+            Self::OutlivesItsLease | Self::KeepsItsCapacity => {
+                &[(Shape::Tree, Level::Calm), (Shape::RingTree, Level::Calm)]
+            }
+            _ => &[(Shape::Mixed, Level::Calm)],
         }
     }
 

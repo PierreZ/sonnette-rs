@@ -166,13 +166,14 @@ impl Program {
         let mode = plan.modes[&id];
         let config = planted::client_config(plan.planted, mode, registry.first_seq(id));
         let member = Member::Client(id);
-        let version = registry.list(member, None);
+        let asks = plan.tree.as_ref().and_then(|tree| tree.server_of(id));
+        let asks = asks.unwrap_or(ROOT);
+        let version = registry.list(member, None).filter(|_| asks == ROOT);
         let client = if let Some((ring, version)) = plan.ring.as_ref().zip(version) {
             registry.record(What::ListSeen { member, version });
             Quotas::ring(id, config, Arc::new(ring.clone()), version)
         } else {
-            let server = plan.tree.as_ref().and_then(|tree| tree.server_of(id));
-            Quotas::one(id, config, server.unwrap_or(ROOT))
+            Quotas::one(id, config, asks)
         };
         Self {
             id,
