@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dynamo: protect users from background work</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Dynamo is the key-value store that Amazon described in 2007. Section 6.5 of the paper shows how a node keeps its own maintenance from slowing its users down.">
+<!-- The numbers and the claims come from docs/design: change them there first. -->
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="site" aria-label="Site"><b><a href="../index.html">sonnette</a></b><a href="../api/sonnette/index.html">API docs</a><a href="https://github.com/PierreZ/sonnette-rs/tree/main/crates/sonnette/examples">Examples</a><a href="index.html">Papers</a><a href="https://github.com/PierreZ/sonnette-rs">GitHub</a></nav>
+<nav class="sub" aria-label="Papers"><a href="index.html">Overview</a><a href="dynamo.html" aria-current="page">Dynamo</a><a href="dynamodb.html">DynamoDB</a><a href="doorman.html">Doorman</a><a href="sonnette.html">sonnette</a></nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--ink)"/></marker>
+<marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--main)"/></marker>
+</defs></svg>
+<main>
+<h1>Dynamo: protect users from background work</h1>
+<p>Dynamo is the key-value store that Amazon described in 2007. Section 6.5 of the paper shows how a node keeps its own maintenance from slowing its users down.</p>
+<section id="background">
+<h2>In Dynamo, the noisy neighbour was the node itself</h2>
+<div class="cols">
+<div>
+<p>Dynamo is a key-value store built to stay writable when machines fail. Each key has several copies, usually three. A read or a write waits for two of them.</p>
+<p>Keeping the copies equal takes work in the background:</p>
+<ul>
+<li><b>Replica synchronization</b> repairs copies that differ.</li>
+<li><b>Data handoff</b> moves data to its right owner, after a failure or when a node joins or leaves.</li>
+</ul>
+<p>That work uses the same disks as the <code>get</code> and <code>put</code> of users. In early production it slowed them down.</p>
+</div>
+<div class="fig"><svg viewBox="0 0 540 360" role="img" aria-label="Foreground gets and puts and background tasks compete for the same disk">
+<rect class="zn" x="0" y="0" width="540" height="360"/><text class="s" x="20" y="32">One Dynamo node</text>
+<rect class="fa" x="30" y="60" width="210" height="84"/><text class="w m h" x="135" y="96">Foreground</text><text class="w m" x="135" y="122">get, put</text>
+<rect class="fb" x="300" y="60" width="210" height="84"/><text class="w m h" x="405" y="96">Background</text><text class="w m" x="405" y="122">sync, handoff</text>
+<path class="ln" marker-end="url(#ar)" d="M135 144L215 236"/><path class="ln" marker-end="url(#ar)" d="M405 144L325 236"/>
+<rect x="150" y="240" width="240" height="84" style="fill:var(--box)"/><text class="w m h" x="270" y="276">Local database</text><text class="w m" x="270" y="302">limited disk time</text>
+</svg></div>
+</div>
+<p class="key">The question of section 6.5: how much background work can run without hurting users?</p>
+<p class="src">Source: SOSP 2007 §6.5</p>
+</section>
+<section id="loop">
+<h2>Measure what users feel, then give the background what is left</h2>
+<div class="fig"><svg viewBox="0 0 1168 285" role="img" aria-label="Feedback loop: foreground work is measured, a percentile is compared with a threshold, the controller sets the number of slices for background tasks, which share the disk with foreground work">
+<g><rect class="fa" x="0" y="40" width="230" height="100"/><rect class="bx" x="313" y="40" width="230" height="100"/><rect class="bx" x="626" y="40" width="230" height="100"/><rect class="fb" x="939" y="40" width="229" height="100"/></g>
+<g class="m"><text class="w h m" x="115" y="84">Foreground work</text><text class="w m" x="115" y="110">runs on the disk</text>
+<text class="h m" x="428" y="84">Monitor</text><text class="m" x="428" y="110">last 60 s, p99 read</text>
+<text class="h m" x="741" y="84">Controller</text><text class="m" x="741" y="110">compare with 50 ms</text>
+<text class="w h m" x="1053" y="84">Background tasks</text><text class="w m" x="1053" y="110">reserve time slices</text></g>
+<path class="lm" marker-end="url(#am)" d="M230 90H309"/><path class="lm" marker-end="url(#am)" d="M543 90H622"/><path class="lm" marker-end="url(#am)" d="M856 90H935"/>
+<path class="lm" marker-end="url(#am)" d="M1053 140V220H115V146"/>
+<text class="m" x="584" y="250">Fewer or more slices change the load on the disk, so the next measure changes too</text>
+<text class="s m" x="584" y="24">60 s, the 99th percentile and 50 ms are the example of the paper</text>
+</svg></div>
+<p>The paper gives the principle, and not the exact rule. This animation uses a simple rule of ours: one slice less when the latency is above the threshold, one more when it is below.</p>
+<div class="live" id="loop-live"></div>
+<div class="cols three">
+<div><h3>What is watched</h3><p>Disk latency, failed database accesses, and time spent waiting in queues.</p></div>
+<div><h3>What is controlled</h3><p>Only the number of slices for background tasks. User requests are never refused by this loop.</p></div>
+<div><h3>What to remember</h3><p>No capacity number is configured. The node finds its limit by watching latency.</p></div>
+</div>
+<p class="note">sonnette does not use this in v0.1. It is the model for a later local guard based on latency.</p>
+<p class="src">Source: SOSP 2007 §6.5</p>
+</section>
+</main>
+<nav class="next" aria-label="Previous and next"><a href="index.html">← Overview</a><a href="dynamodb.html">DynamoDB →</a></nav>
+<footer><a href="https://github.com/PierreZ/sonnette-rs/blob/main/LICENSE">Apache-2.0</a>. sonnette ports algorithms from Doorman: see <a href="https://github.com/PierreZ/sonnette-rs/blob/main/NOTICE">NOTICE</a>.</footer>
+<script src="papers.js"></script>
+</body>
+</html>

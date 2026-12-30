@@ -1,5 +1,5 @@
-# Publishes https://pierrez.github.io/sonnette-rs/: the home page (docs/site),
-# the slides (docs/slides) in slides/, and the output of `cargo doc` in api/.
+# Publishes https://pierrez.github.io/sonnette-rs/: docs/site, and the output
+# of `cargo doc` in api/.
 #
 # Needs the repository setting Settings > Pages > Source: "GitHub Actions".
 name: Pages
@@ -9,7 +9,6 @@ on:
     branches: [main]
     paths:
       - docs/site/**
-      - docs/slides/**
       - crates/sonnette/**
       - crates/sonnette-core/**
       - Cargo.toml
@@ -49,9 +48,7 @@ jobs:
         run: nix develop --command env RUSTDOCFLAGS="-D warnings" cargo doc -p sonnette -p sonnette-core --no-deps --all-features
       - name: Put the site together
         run: |
-          mkdir site
-          cp docs/site/index.html site/
-          cp -r docs/slides site/slides
+          cp -r docs/site site
           cp -r target/doc site/api
           rm -f site/api/.lock
       - name: Upload the site
