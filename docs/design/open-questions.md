@@ -1,0 +1,165 @@
+# Open questions
+
+Three parts:
+
+1. **Answered by Pierre**: five questions that change what is built. On
+   2026-12-30 Pierre approved the recommended answer of each one (option A
+   where there are options).
+2. **Settled here**: decisions taken while writing the design, where the
+   sources are silent or unclear. Each can be reopened.
+3. **Where the brief and the sources differ.**
+
+An implementation that meets a new gap adds it to part 2 in its pull
+request, with the decision it took.
+
+## 1. Answered by Pierre
+
+### OQ-P1. What does the `sonnette` crate hold?
+
+The brief names three crates and says what two of them are: `sonnette-core`
+is the sans-IO core and `sonnette-sim` the simulation. It does not say what
+`sonnette`, "the lib", adds to the core.
+
+| Option | Content of `sonnette` |
+|---|---|
+| **A (chosen)** | A facade, as `paros` is over `paros-consensus`: it re-exports `sonnette-core`, gives type aliases with the default types filled in, passes the features through, and holds the examples and the user documentation. No IO in v0.1 |
+| B | A runtime: async drivers that run a `Client` or an `Allocator` on a timer and a transport |
+| C | Nothing yet: only `sonnette-core` exists in v0.1 |
+
+Reason for A: the brief says that the core must be glued to moonpool "in
+this crate only" (the simulation crate) and that the library has no async
+and no network. So v0.1 has nothing to put in a runtime crate. A facade
+gives users one stable name to depend on, and a place for B later without
+renaming anything.
+
+### OQ-P2. Which crates are published?
+
+The brief says that only one crate is published. crates.io refuses a crate
+that depends on an unpublished one, so if `sonnette` depends on
+`sonnette-core`, both must be published.
+
+**Chosen:** publish `sonnette-core` and `sonnette`, at one version,
+with one tag `v{version}` and one GitHub release on `sonnette`. This is
+what Paros does for `paros`, `paros-consensus` and `paros-controller`
+(`release-plz.toml`: one `version_group`, tag and release on `paros` only).
+`sonnette-sim` has `publish = false` and `release = false`.
+
+The other way to keep one published crate is option C of OQ-P1.
+
+### OQ-P3. FairShare: Doorman's code, or max-min fairness?
+
+Doorman's `FairShare` function is not max-min fairness. It redistributes
+the leftover in two rounds only, and its last branch can grant more than a
+client wants (algorithm.go:139-204). [algorithms.md](algorithms.md) has an
+example where the two differ. The brief asks for both things at once: to
+behave as the sources, and to pass property tests against a reference
+implementation of max-min fairness.
+
+| Option | `FairShare` is |
+|---|---|
+| **A (chosen)** | Max-min fairness, exact, with weights. Doorman's two test vectors pass. Recorded as D6 |
+| B | A line-by-line port of Doorman's two rounds, and a second algorithm `MaxMin` beside it. The property tests against max-min then apply to `MaxMin` only |
+
+Reason for A: Doorman's own comments and documentation describe the
+iterative result; the code is a shortcut. One algorithm is easier to
+explain than two that differ in rare cases.
+
+### OQ-P4. Is there a tenant level?
+
+The brief says that the allocator "splits a fixed capacity between tenants
+spread over many machines", lists a tenant identifier, and asks for weights
+per tenant. No source has tenants: Doorman is fair between clients
+(machines), so a tenant on ten machines gets ten shares.
+
+| Option | Fairness is between |
+|---|---|
+| **A (chosen)** | Tenants first, then the clients of each tenant ([algorithms.md](algorithms.md), "Two levels"). A request entry is (tenant, resource, wants, has). With `()` as the tenant type it is exactly Doorman. Recorded as D7 |
+| B | Clients only, as Doorman. "Tenant" is then just a part of the resource identifier: each tenant has its own resource with its own capacity, as each table has in DynamoDB. No capacity moves between tenants |
+
+Reason for A: it is the stated purpose of the library, and B remains
+available inside A (use `()` as tenant and one resource per tenant). The
+cost is one mechanism that no source describes. It is isolated: one step
+in the allocator and one section of the oracle.
+
+### OQ-P5. What bound does the simulation assert on over-commitment?
+
+The brief says that during learning mode and shrink windows the sum of
+unexpired leases "stays within a stated bound (Doorman measured a 106 %
+worst case)".
+
+What the source says: 106.05 % is the largest value seen in one simulated
+run of a three-level server tree with random failures
+(design.md:783-799). It is not a bound, it was not measured in production,
+and it comes from shortfall between the levels of a tree
+(design.md:793; algorithms.md:5), which v0.1 does not have.
+
+In v0.1, what is really out can exceed the capacity only in the windows
+that [invariants.md](invariants.md) names (learning mode, a lowered
+capacity, a shrink window), and the excess depends on the demand, not on a
+fixed ratio.
+
+**Chosen:** the simulation asserts the exact invariants (I1: the
+allocator's books; I2: no client uses a lease that the allocator has
+freed) and **reports** the largest `held / capacity` of each campaign. It
+does not fail a run at 106 %.
+
+Alternative: also fail above a ratio that Pierre picks. Any ratio is a
+guess until the first campaigns have run; it can be added then.
+
+A second part of the same question: Doorman frees the capacity of a
+lowered grant at once, which is what opens shrink windows. The safe way is
+to keep it reserved until the client confirms or the old lease expires.
+Doorman rejects that kind of change because it slows convergence
+(design.md:801). **Chosen:** as Doorman, in v0.1.
+
+## 2. Settled here
+
+| # | Question | Decision | Reason |
+|---|---|---|---|
+| OQ-S1 | design.md describes three fallback modes, early refresh and a per-resource 5 s rule; the Go code implements none of them fully ([sources.md](sources.md)). Which one is the specification? | design.md, for the fallback modes and the early refresh. The Go code, for the 5 s rule (OQ-S6) | The brief asks for the three modes and the early refresh by name |
+| OQ-S2 | How long is learning mode? The brief says one maximum lease duration | The lease length of the resource by default; configurable; zero turns it off | resource.go:142-166; server.go:172-180 |
+| OQ-S3 | The sources say nothing about clocks that drift. What is `max_clock_drift` by default? | 5 % | It is the largest rate error that moonpool's clock model draws (`ClockModel::MAX_RATE_ERROR_PPM`), so the default is safe under the simulator. It shortens a client's lease by about 10 %, which costs little because the refresh interval is much shorter than the lease |
+| OQ-S4 | "A client never admits work after its lease expires" against the optimistic and safe modes, which admit work after expiry | The lease is never used after its expiry; what is admitted afterwards comes from the fallback policy (I4) | Both lines of the brief hold when read this way |
+| OQ-S5 | "The capacity needed has changed significantly" (design.md:388): how much is that? | `wants` at least doubled or at most halved since the last request, or changed from or to zero. A parameter of the default `RefreshPolicy` | The sources give no number. A factor of two is simple to explain and cannot fire on small noise |
+| OQ-S6 | Should the allocator ignore a second request within 5 s (design.md:391, 516-518)? | No. The client keeps a floor of 5 s on its refresh interval, except for a newly added resource | The Go server does not do it; ignoring a request would leave a restarted client without a grant |
+| OQ-S7 | When the capacity is lowered, the first client to refresh can drop to zero for one refresh interval ([algorithms.md](algorithms.md)) | Keep Doorman's arithmetic | It is the source's behaviour and it never over-commits. A smoother rule would be an invented mechanism |
+| OQ-S8 | How large is the token bucket? DynamoDB does not say | One second of the granted rate; a parameter of the default limiter | design.md:846 |
+| OQ-S9 | Gauge resources (a count of work in flight, design.md:73, 849-894) | Not in v0.1. `LocalLimiter` is for rates | The brief asks for a token bucket; a gauge needs a "done" call and its own invariants |
+| OQ-S10 | Who computes `wants`? | The program, with `set_wants`. No estimator in v0.1 | Doorman's estimator (adaptive_ratelimiter.go:129-156) divides by a count that looks wrong (line 155) and is not in the brief |
+| OQ-S11 | Tree or ring, when one allocator is not enough? | Neither in v0.1. A ring can be built outside the library on v0.1; a tree comes later in the library | [hierarchy.md](hierarchy.md) |
+| OQ-S12 | What if the caller passes a time that goes backwards? | The core uses the latest time it has seen | A state machine must not panic on its input. Sources: nothing |
+| OQ-S13 | How long does a client wait for a response before it counts a failure? | The request timeout, a parameter; 5 s by default | Sources: nothing (gRPC decides in Doorman). 5 s is the value of Doorman's minimum refresh interval (connection.go:78) |
+| OQ-S14 | A request that arrives twice or late at the allocator | Handled as any request. The client ignores the answer by its `seq` | Doorman has no rule. Remembering the last `seq` per client would lock out a client that restarts and counts from zero again |
+| OQ-S15 | The dynamic safe capacity divides the capacity by "the number of clients" (resource.go:91-92). With tenants, what is counted? | The leases in the store of the resource, that is the (tenant, client) pairs | It is the closest reading of `store.Count()` |
+| OQ-S16 | The None algorithm | Included | It is in the brief's list of Phase 2 and it is Doorman's answer when an algorithm cannot be built (design.md:629) |
+| OQ-S17 | Priorities (design.md:279; doorman.proto:32) | Not ported | No Doorman algorithm reads them (algorithms.md:9, 15). Weights cover the need |
+| OQ-S18 | A safe capacity of −1 that turns limits off (configuration.md) | Not ported as a number. A custom `FallbackPolicy` can return `Unlimited` | An unsigned quantity has no −1 |
+| OQ-S19 | How do the simulated processes talk? | Datagrams of moonpool's simulated network | Loss, duplication, reordering and delay are then moonpool's own ([simulation.md](simulation.md)). Fallback: moonpool-rpc with a lossy line, as Paros's election-sim |
+| OQ-S20 | Directory layout | `crates/sonnette-core`, `crates/sonnette`, `crates/sonnette-sim` | The brief's layout with the new names. Paros nests one level deeper because it has many crates |
+| OQ-S21 | `rust-version` | The pinned toolchain version | The brief says so |
+| OQ-S22 | Examples | Each published crate has at least one runnable example | Pierre asked for examples for both `sonnette-core` and `sonnette` (project chat) |
+
+### Not confirmed in a source
+
+| Claim | Status |
+|---|---|
+| Bouncer was published at SIGMOD 2024 | The arXiv text does not name the venue |
+| The DRF citations | Section numbers are those of the technical report UCB/EECS-2011-18, not of the NSDI 2011 paper |
+| How DynamoDB uses the hash ring of GAC servers | The paper only says that the servers are part of an independent hash ring |
+| How DynamoDB computes a router's share, how long a token lives, what a router does without GAC | Not in §4.2. sonnette takes these from Doorman |
+
+## 3. Where the brief and the sources differ
+
+| The brief says | The sources say | What was done |
+|---|---|---|
+| "Doorman measured a 106 % worst case" as a bound for learning mode and shrink windows | A value seen in one simulated run of a three-level tree; shortfall belongs to the tree (design.md:783-799; algorithms.md:5) | OQ-P5 |
+| Property tests of the algorithms against a reference implementation of max-min fairness | Doorman's `FairShare` code is not max-min (algorithm.go:139-204) | OQ-P3 |
+| `client.go`: refresh timing and the fallback modes | client.go has the refresh timing. The fallback modes are in design.md:283-291 only; the Go client always falls back to zero (client.go:340-347) | OQ-S1 |
+| `RefreshPolicy` default: Doorman's refresh interval, plus early renewal when demand changes a lot | Early renewal is allowed by design.md:386-389 and not implemented in client.go:527-537 | OQ-S1, OQ-S5 |
+| The local limiter of Doorman, with a token bucket as the default | Doorman's limiter is not a token bucket (ratelimiter.go:80-115). The token bucket is DynamoDB's (ATC'22 §4.2) | D10 |
+| Learning mode lasts one maximum lease duration | The default is the lease length; the duration can be configured shorter, longer or zero (doorman.proto:157-165; server.go:172-177) | OQ-S2 |
+| GAC servers with in-memory state | The state is ephemeral and computed from client requests (ATC'22 §4.2, by paraphrase) | Same meaning for sonnette |
+| A client never admits work after its lease expires | The optimistic and safe modes admit work after expiry (design.md:288-289) | OQ-S4 |
+| Tenants | Doorman has clients and resources only | OQ-P4 |
+| Only one crate is published | crates.io needs every dependency of a published crate to be published | OQ-P2 |
+| `Lease { resource, capacity, expiry, refresh_interval }` in the messages | An expiry time needs synchronized clocks (doorman.proto:20-26) | D2, D3 |

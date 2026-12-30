@@ -1,0 +1,222 @@
+# Deviations from the sources
+
+Each entry: what the source does, what sonnette does, and why. Departures
+for sans-IO, determinism or Rust idioms need no more reason than that.
+Departures in behaviour have one.
+
+When an implementation departs from a source in a way that is not here, it
+adds an entry in the same pull request.
+
+| # | Kind | Subject |
+|---|---|---|
+| D1 | sans-IO | No goroutines, no gRPC, no clock reads |
+| D2 | behaviour | A grant carries durations, not an expiry time; `has` is a capacity |
+| D3 | behaviour | The client counts the lease from its request and shortens it for clock drift |
+| D4 | behaviour | Requests and responses carry a sequence number |
+| D5 | determinism | Integer quantities, rounded down |
+| D6 | behaviour, OQ-P3 | FairShare is max-min fairness, not Doorman's two rounds |
+| D7 | behaviour, OQ-P4 | A tenant level above the clients |
+| D8 | behaviour | A grant is never negative and never above `wants` |
+| D9 | Rust idiom | No resource templates, no globs |
+| D10 | behaviour | A token bucket that never blocks |
+| D11 | sans-IO | The client finds failures and expiries by itself |
+| D12 | sans-IO | No election and no discovery in the core |
+| D13 | Rust idiom | Weights instead of subclients |
+| D14 | behaviour | ProportionalShare tests the overload with the new `wants` |
+| D15 | Rust idiom | Time is not in whole seconds |
+
+## D1. No goroutines, no gRPC, no clock reads
+
+**Source.** The Doorman server and client are goroutines that call
+`time.Now()`, hold locks and talk gRPC (server.go:590-609, 726-811;
+client.go:216-278; store.go:161, 170).
+
+**sonnette.** `Allocator` and `Client` are plain values. Each method takes
+the time as an argument and returns its outputs. The algorithm is a pure
+function that returns a share; the allocator bounds it by what is available
+([algorithms.md](algorithms.md), "The contract"). In Doorman each algorithm
+does both and writes to the store itself.
+
+**Why.** The brief fixes sans-IO. Splitting the share from the bound makes
+an algorithm testable against a reference without a store.
+
+## D2. A grant carries durations
+
+**Source.** A lease has an `expiry_time` in seconds since the epoch
+(doorman.proto:20-26). The request sends back the whole lease as `has`
+(doorman.proto:33).
+
+**sonnette.** A grant has a `lease_length`. Each side computes an expiry on
+its own clock. `has` is only the capacity.
+
+**Why.** An expiry time means something only if the allocator and every
+client agree on the time. The brief asks for clocks that run at different
+speeds, and the simulator gives every process its own clock with its own
+origin ([simulation.md](simulation.md)). The server reads only the
+capacity of `has` (server.go:766), so nothing is lost.
+
+## D3. The client counts from its request and shortens the lease
+
+**Source.** Nothing. Doorman trusts synchronized wall clocks.
+
+**sonnette.** The client's lease starts when it produced the request, not
+when the response arrived, and lasts `L × (1 − ρ) / (1 + ρ)`, where `ρ` is
+`max_clock_drift` ([lease-protocol.md](lease-protocol.md), "Time").
+
+**Why.** It is the only way to keep "a client never uses a lease that the
+allocator has freed" (I2) with a slow network and drifting clocks. Counting
+from the arrival of the response would add the whole network delay to the
+client's lease.
+
+## D4. Sequence numbers
+
+**Source.** Doorman pairs a response with its request through gRPC.
+
+**sonnette.** A request has a `seq` that the response repeats. The client
+applies only the response to its latest request.
+
+**Why.** With plain messages that can be lost, doubled or reordered, the
+client must know which request a response answers: D3 needs the send time
+of that request, and an old response must not replace a newer grant.
+
+## D5. Integer quantities, rounded down
+
+**Source.** Capacities are `float64` (doorman.proto:25, 34; algorithm.go).
+
+**sonnette.** Algorithms use the `Quantity` trait, `u64` by default, and
+round every division down.
+
+**Why.** The brief forbids `f64` in the algorithms. Integers give the same
+result on every machine, and rounding down keeps the sum of the shares
+within the capacity. The cost: up to one unit per claim is not handed out.
+A project that needs finer steps picks a smaller unit.
+
+## D6. FairShare is max-min fairness (OQ-P3)
+
+**Source.** `FairShare` hands out the leftover in two rounds
+(algorithm.go:139-204). With three or more levels of demand the result is
+not max-min, and a client can get more than it wants
+([algorithms.md](algorithms.md), "Where Doorman's code is not max-min").
+
+**sonnette.** `FairShare` computes max-min fairness exactly.
+
+**Why.** Doorman's comments and documentation describe the iterative
+result (algorithm.go:86-94; algorithms.md:59, 69), its two test vectors
+agree with max-min (algorithm_test.go:109-153), and the brief asks for
+property tests against a reference implementation of max-min fairness,
+which Doorman's code would fail.
+
+## D7. A tenant level (OQ-P4)
+
+**Source.** Doorman shares a resource between clients
+(algorithm.go:27-40). DynamoDB shares a table's capacity between request
+routers (ATC'22 §4.2). Neither shares one capacity between tenants that
+each have several clients.
+
+**sonnette.** The algorithm runs between tenants, then between the clients
+of each tenant ([algorithms.md](algorithms.md), "Two levels"). With one
+tenant it is Doorman.
+
+**Why.** The brief's goal is to split a capacity "between tenants spread
+over many machines", with weights per tenant. Without this level a tenant
+gets more by using more machines.
+
+## D8. A grant is never negative and never above `wants`
+
+**Source.** `min(x, available)` with no lower bound (algorithm.go:132, 180,
+204, 247, 291): when the others hold more than the capacity, the result is
+negative. The last branch of `FairShare` can return more than `wants`
+(algorithm.go:204).
+
+**sonnette.** The grant is at least zero and, for an algorithm that
+respects the capacity, at most `wants`.
+
+**Why.** A negative capacity has no meaning for an unsigned quantity or for
+a token bucket (ratelimiter.go:105-106 would read it as "unlimited"). More
+than `wants` wastes capacity.
+
+## D9. No resource templates, no globs
+
+**Source.** A resource is matched to a template by name or by glob, with a
+`*` template for the rest (design.md:189-200; server.go:616-643).
+
+**sonnette.** Each resource is configured by its identifier. A request for
+a resource that is not configured gets no grant for it (design.md:382
+describes this case for the client).
+
+**Why.** Identifiers are generic types, not strings. A project that wants
+templates builds the configuration from them.
+
+## D10. A token bucket that never blocks
+
+**Source.** Doorman's limiter blocks the caller in `Wait` and releases
+callers at even steps, with no burst (ratelimiter.go:80-115, 214-228).
+
+**sonnette.** The default `LocalLimiter` is a token bucket that holds one
+second of capacity, with `try_acquire` that answers at once and
+`next_available` for a caller that wants to wait.
+
+**Why.** The brief names the token bucket as the default, and DynamoDB's
+request routers use one (ATC'22 §4.2). The core cannot block (D1). One
+second of burst is design.md:846: the budget of a second is usable at any
+time within that second.
+
+## D11. The client finds failures and expiries by itself
+
+**Source.** The Go client learns that a request failed from gRPC, and
+checks the expiry of its leases only then (client.go:334-349).
+
+**sonnette.** A request fails when the program says so or when no response
+arrives within the request timeout. The client checks the expiry of a lease
+on every call that takes the time.
+
+**Why.** Sans-IO: there is no RPC library to report a failure. Checking at
+every call is what design.md:393-395 asks for; the Go code is looser than
+its design.
+
+## D12. No election and no discovery
+
+**Source.** Servers elect a master; a server that is not the master answers
+with the master's address (design.md:293-330, 426-437; server.go:437-482,
+741-750).
+
+**sonnette.** None of it. The program decides which allocator is active
+and creates a new `Allocator` for each term ([failover.md](failover.md)).
+
+**Why.** Election needs a lock service and a network. The duty that
+matters to the core, an empty state at the start of a term, is kept.
+
+## D13. Weights instead of subclients
+
+**Source.** A lease has a number of subclients, and a client with `n`
+subclients gets `n` equal shares (algorithm.go:38-39, 112-126, 227-233;
+store.go:34-35).
+
+**sonnette.** A claim has a weight. The weight of a tenant comes from the
+`Weights` trait.
+
+**Why.** It is the same arithmetic. Subclients exist for the server tree,
+which is not in v0.1; weights serve tenants now and the tree later.
+
+## D14. ProportionalShare tests the overload with the new `wants`
+
+**Source.** `store.SumWants() <= capacity` (algorithm.go:245) reads the
+store before it holds the requester's new `wants`.
+
+**sonnette.** The sum includes the new `wants`.
+
+**Why.** The algorithm is a pure function of the current claims (D1). With
+the old value, a client that raises its wants so that the total passes the
+capacity gets all the capacity that is free, whatever its share, for one
+refresh.
+
+## D15. Time is not in whole seconds
+
+**Source.** All times and durations are whole seconds
+(doorman.proto:18). Cleaning is done once per second (design.md:513).
+
+**sonnette.** Time is the caller's `Timestamp`, nanoseconds by default.
+The store is cleaned at each request.
+
+**Why.** Generic time. DynamoDB refreshes every few seconds (ATC'22 §4.2),
+and tests and simulations want shorter leases than one second allows.
