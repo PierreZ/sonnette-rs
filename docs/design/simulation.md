@@ -90,10 +90,15 @@ assigned or freed, with the books after it. A response alone does not say
 which leases expired, nor what the books were between two of its grants, and
 I1 is about each grant.
 
-Resources per seed: one to three, each with a drawn capacity, algorithm
+Resources per seed: one to three (two or three on most seeds), each with a drawn capacity, algorithm
 (FairShare on most seeds, ProportionalShare and Static on some), `L` and
 `R`. Three to five tenants with drawn weights. Each client works for one or
 more tenants, and uses every resource.
+
+One piece of the work of a tenant costs a drawn amount of each resource, such as
+writes and bytes, and each client has its own rate of pieces. So the wants of a
+tenant move together, and the heaviest resource differs between tenants. The
+resources are independent: each one is shared and judged alone.
 
 ## Workloads
 
@@ -111,7 +116,7 @@ Doorman's own simulation has random demand and spikes (design.md:767-787).
 
 | Kind | Move | What it does |
 |---|---|---|
-| Normal | Spike | One tenant multiplies its wants by 2 to 20 for a while, of one resource or of all |
+| Normal | Spike | One tenant multiplies all its wants by 2 to 20 for a while |
 | | Arrival | A tenant starts in the middle of the run |
 | | Leave with release, leave without release | A tenant stops; without a release, its leases have to expire |
 | | Wake-up | A tenant wants zero for three lease lengths, then more than its share |
@@ -130,9 +135,12 @@ largest weight is 1,000, so that the exact fractions of the oracle fit in 128
 bits. Without it they are the largest `u64` and 2^40.
 
 The demand is published in the state of the iteration, and the client processes
-read it. So are the capacities and the weights, which the allocator reads
-before each decision. A client tries to do all the work that its tenants want,
-above its limit too.
+read it. A client tries to do all the work that its tenants want, above its
+limit too. Most of the time a piece of work takes all its resources or none
+(`try_acquire_all`), and otherwise each resource has work of its own.
+
+The capacities and the weights are published too, and the allocator reads them
+before each decision.
 
 A run ends with a stable period: two lease lengths, in which the resources
 settle and what was left silently expires, and then four refresh intervals.
@@ -185,8 +193,9 @@ proves nothing about I7.
 
 A judge that never sees a situation proves nothing about it. A campaign
 fails if no seed did one of these. The mixed campaign without a fault asks for
-each move of "Workloads", an early refresh and a claim that was forged; the
-rest needs the faults.
+each move of "Workloads", an early refresh, a claim that was forged, runs with
+one, two and three resources, work admitted on several at once, and tenants
+whose heaviest resource differs. The rest needs the faults.
 
 - the allocator restarted; a grant was given back in learning mode; a new
   client got zero in learning mode; learning mode ended with the books

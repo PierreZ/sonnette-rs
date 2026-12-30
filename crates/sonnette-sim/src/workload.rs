@@ -5,7 +5,7 @@
 //! and mixed, where the moves of a [`script`] change the demand,
 //! the capacities and the weights.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::time::Duration;
 
@@ -19,7 +19,9 @@ use sonnette::{
 };
 
 use crate::client;
-use crate::event::{ClientId, Event, Key, Mode, Registry, ResourceId, TenantId, What};
+use crate::event::{
+    ClientId, Event, HEAVIEST_DIFFERS, Key, Mode, RESOURCES, Registry, ResourceId, TenantId, What,
+};
 use crate::judge::{self, Measures, slowest};
 use crate::oracle::Rule;
 use crate::script::{self, Step};
@@ -143,18 +145,28 @@ impl Plan {
             let served = (0..tenants).filter(|tenant| *tenant == one || random.random_bool(0.3));
             works_for.extend(served.map(|tenant| (client, tenant)));
         }
+        // One piece of the work of a tenant costs so much of each resource, and
+        // each client has its own rate of pieces. So what a tenant wants of
+        // its resources has the same proportions on every client.
+        let works_for: Vec<_> = works_for
+            .into_iter()
+            .map(|(client, tenant)| (client, tenant, random.random_range(1..10_u64)))
+            .collect();
         let mut demand = BTreeMap::new();
         for (&resource, planned) in &resources {
+            let costs: Vec<u64> = (0..tenants).map(|_| random.random_range(1..10)).collect();
+            let cost = |tenant| costs[usize::try_from(tenant).expect("a few tenants")];
             // All that the clients want together, in percent of the capacity.
             let load = random.random_range(25..300_u64);
-            let each = planned.capacity * load / 100 / works_for.len() as u64;
-            for &(client, tenant) in &works_for {
+            let all: u64 = works_for.iter().map(|(_, it, rate)| rate * cost(*it)).sum();
+            for &(client, tenant, rate) in &works_for {
                 let key = Key {
                     client,
                     tenant,
                     resource,
                 };
-                demand.insert(key, random.random_range(1..2 * each + 2));
+                let wants = planned.capacity * load * rate * cost(tenant) / (100 * all);
+                demand.insert(key, wants.max(1));
             }
         }
         let mut plan = Self {
@@ -168,6 +180,25 @@ impl Plan {
             plan.script = script::draw(&mut plan, random);
         }
         plan
+    }
+
+    /// The heaviest resource of each tenant at the start: the one of whose
+    /// capacity it wants the largest part.
+    fn heaviest(&self) -> BTreeSet<ResourceId> {
+        let mut wants: BTreeMap<TenantId, BTreeMap<ResourceId, u64>> = BTreeMap::new();
+        for (key, units) in &self.demand {
+            let tenant = wants.entry(key.tenant).or_default();
+            *tenant.entry(key.resource).or_default() += units;
+        }
+        let capacity = |resource| u128::from(self.resources[resource].capacity);
+        let heaviest = wants.values().filter_map(|wants| {
+            let heaviest = wants.iter().max_by(|(a, wants_a), (b, wants_b)| {
+                let left = u128::from(**wants_a) * capacity(b);
+                left.cmp(&(u128::from(**wants_b) * capacity(a)))
+            });
+            heaviest.map(|(resource, _)| *resource)
+        });
+        heaviest.collect()
     }
 
     /// How long nothing changes at the end of the run: until the resources are
@@ -219,7 +250,14 @@ impl Workload for Driver {
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let clients = ctx.topology().ips_in_group(client::GROUP).len();
         let plan = Plan::draw(self.shape, clients as ClientId, ctx.random());
-        Registry::of(ctx.state()).start(ctx.time().clone(), plan);
+        let kind = RESOURCES[plan.resources.len() - 1];
+        let differs = plan.heaviest().len() > 1;
+        let registry = Registry::of(ctx.state());
+        registry.start(ctx.time().clone(), plan);
+        registry.record(What::Count(kind));
+        if differs {
+            registry.record(What::Count(HEAVIEST_DIFFERS));
+        }
         Ok(())
     }
 
