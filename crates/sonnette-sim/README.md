@@ -20,7 +20,7 @@ three times the capacity. A piece of work costs some of each resource, so what a
 tenant wants of them moves together, and the heaviest one differs between
 tenants.
 
-There are two shapes of run, and no fault yet:
+There are two shapes of run:
 
 - **Steady**: every resource is shared by `FairShare`, and each client wants the
   same until the end.
@@ -31,6 +31,18 @@ There are two shapes of run, and no fault yet:
   false claims, an extreme weight), and those of a nemesis (new weights, all
   clients at once, a tenant that leaves and comes back at one instant). Over a
   campaign, some seed must have made each of them.
+
+A campaign also has a level of faults:
+
+- **Calm**: none.
+- **Network**: messages that are lost, late, doubled or out of order, and splits
+  between the allocator and some clients, often for longer than a lease.
+- **Restarts**: processes that crash, stop or freeze. The allocator restarts on
+  most seeds, often again while it is in learning mode.
+- **Clocks**: each process has a clock that is up to 5 % wrong.
+- **Top**: all of these, and each seed draws its own part of them.
+
+The faults last 300 s. Then come the last moves of the script, without a fault.
 
 A run goes like this:
 
@@ -50,14 +62,12 @@ A run goes like this:
 | `expiry` | Without a lease, only the fallback of the configured mode admits work |
 | `limit` | A client admits no more than its limit and one burst |
 | `learning` | Learning mode gives back what clients hold, and lasts as long as configured |
-| `fair` | Clients ask in time, and hold their shares after three rounds |
+| `fair` | Once the faults are over, clients ask in time, and hold their shares after three rounds |
 
 The shares come from an oracle that computes them from the demand alone, with
 no code of `sonnette`. The report of a campaign prints numbers that no judge
 refuses: the largest part of a capacity that was held, and the longest time from
 the last change to fair shares. It also counts the seeds that made each move.
-
-Faults come with issues #23 and #24.
 
 ## Run it
 

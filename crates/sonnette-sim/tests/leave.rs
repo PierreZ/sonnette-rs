@@ -6,7 +6,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationResult, TimeProvider, Workload};
 use sonnette_sim::event::{Event, Registry, What};
-use sonnette_sim::system::{Findings, Judge, processes, run};
+use sonnette_sim::level::Level;
+use sonnette_sim::system::{Findings, Judge, run};
 use sonnette_sim::workload::{Driver, Plan, Shape};
 
 /// The client that stops.
@@ -77,8 +78,16 @@ const JUDGES: &[Judge] = &[Judge {
 fn a_client_that_stops_gives_its_leases_back() {
     let findings = Findings::default();
     let each = findings.clone();
-    let builder = processes()
-        .workload_factory(move || Box::new(Leave(Driver::new(Shape::Steady, JUDGES, &each))))
+    let builder = Level::Calm
+        .processes()
+        .workload_factory(move || {
+            Box::new(Leave(Driver::new(
+                Shape::Steady,
+                Level::Calm,
+                JUDGES,
+                &each,
+            )))
+        })
         .set_iterations(5);
     let report = run(builder, &findings);
     assert!(report.is_green(), "{report}");

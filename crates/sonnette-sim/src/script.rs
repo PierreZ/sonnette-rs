@@ -14,7 +14,7 @@ use std::ops::Range;
 use moonpool_sim::RandomProvider;
 use sonnette::NanosDuration;
 
-use crate::event::{Claim, ClientId, Key, Registry, ResourceId, TenantId};
+use crate::event::{Claim, ClientId, Key, Registry, ResourceId, TenantId, nanos};
 use crate::judge::slowest;
 use crate::oracle::Rule;
 use crate::workload::Plan;
@@ -200,7 +200,13 @@ pub(crate) fn draw(plan: &mut Plan, random: &impl RandomProvider) -> Vec<Step> {
     };
     // In learning mode or after it.
     draw.now = draw.within(0..2 * draw.lease);
-    for one in moves {
+    // The last third comes after the faults.
+    let after = moves.len() - moves.len() / 3;
+    let faults = nanos(plan.faults);
+    for (place, one) in moves.into_iter().enumerate() {
+        if place == after {
+            draw.now = draw.now.max(faults);
+        }
         draw.make(one);
         // Often on top of the last one, and sometimes after a quiet moment.
         let gap = if random.random_bool(0.3) {

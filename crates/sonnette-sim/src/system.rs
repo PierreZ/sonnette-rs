@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use moonpool_sim::SimulationBuilder;
 
-use crate::allocator::AllocatorProcess;
-use crate::client::ClientProcess;
-use crate::event::{Event, What};
+use crate::event::Event;
 use crate::judge::Measures;
+use crate::level::Level;
+use crate::moves::reached;
 use crate::workload::{Driver, Plan, Shape};
 
 /// How many clients a seed may run.
-const CLIENTS: RangeInclusive<usize> = 3..=8;
+pub(crate) const CLIENTS: RangeInclusive<usize> = 3..=8;
 
 /// A rule about a whole run: a pure function of its event stream and its plan.
 #[derive(Clone, Copy, Debug)]
@@ -23,14 +23,6 @@ pub struct Judge {
     pub name: &'static str,
     /// Returns why the run breaks the rule.
     pub check: fn(&[Event], &Plan) -> Result<(), String>,
-}
-
-/// One allocator and three to eight clients, with no fault and no workload.
-#[must_use]
-pub fn processes() -> SimulationBuilder {
-    SimulationBuilder::new()
-        .processes(1, || Box::new(AllocatorProcess))
-        .processes(CLIENTS, || Box::new(ClientProcess))
 }
 
 /// What the runs of a campaign showed. A clone is the same collection.
@@ -47,12 +39,8 @@ struct Seen {
 
 impl Findings {
     /// Adds what one run measured, and the moves of its stream.
-    pub fn add(&self, measures: Measures, events: &[Event]) {
-        let moves = events.iter().filter_map(|event| match event.what {
-            What::Moved(_) | What::ClaimForged { .. } | What::Count(_) => Some(event.what.kind()),
-            _ => None,
-        });
-        let moves = moves.collect();
+    pub fn add(&self, measures: Measures, events: &[Event], plan: &Plan) {
+        let moves = reached(events, plan);
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.push(Seen { measures, moves });
     }
@@ -76,39 +64,44 @@ impl Findings {
     }
 }
 
-/// Runs the workload of `shape` on `seeds` new seeds, each under every judge of
+/// Runs the workload of `shape` with the faults of `level` on `seeds` new seeds,
+/// each under every judge of
 /// [`judge::ALL`](crate::judge::ALL) and under `more`.
 #[must_use]
-pub fn campaign(shape: Shape, seeds: usize, more: &'static [Judge]) -> Report {
-    driven(shape, more, |builder| builder.set_iterations(seeds))
+pub fn campaign(shape: Shape, level: Level, seeds: usize, more: &'static [Judge]) -> Report {
+    driven(shape, level, more, |builder| builder.set_iterations(seeds))
 }
 
 /// As [`campaign`], with each seed run twice: a seed whose two runs differ is
 /// red.
 #[must_use]
-pub fn campaign_twice(shape: Shape, seeds: usize, more: &'static [Judge]) -> Report {
-    driven(shape, more, |builder| {
+pub fn campaign_twice(shape: Shape, level: Level, seeds: usize, more: &'static [Judge]) -> Report {
+    driven(shape, level, more, |builder| {
         builder.set_iterations(seeds).check_determinism()
     })
 }
 
 /// Runs only `seed`, to debug a red seed that a report named.
 #[must_use]
-pub fn replay(shape: Shape, seed: u64, more: &'static [Judge]) -> Report {
-    driven(shape, more, |builder| {
+pub fn replay(shape: Shape, level: Level, seed: u64, more: &'static [Judge]) -> Report {
+    driven(shape, level, more, |builder| {
         builder.set_debug_seeds(vec![seed]).set_iterations(1)
     })
 }
 
 fn driven(
     shape: Shape,
+    level: Level,
     more: &'static [Judge],
     seeds: impl FnOnce(SimulationBuilder) -> SimulationBuilder,
 ) -> Report {
     let findings = Findings::default();
     let each = findings.clone();
-    let workload = move || Box::new(Driver::new(shape, more, &each)) as _;
-    run(seeds(processes().workload_factory(workload)), &findings)
+    let workload = move || Box::new(Driver::new(shape, level, more, &each)) as _;
+    run(
+        seeds(level.processes().workload_factory(workload)),
+        &findings,
+    )
 }
 
 /// Runs what `builder` describes, whose workloads add to `findings`.
