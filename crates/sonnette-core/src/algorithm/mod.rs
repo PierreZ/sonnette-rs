@@ -1,5 +1,9 @@
 //! How the capacity of one resource is split.
 
+mod fair_share;
+
+pub use fair_share::FairShare;
+
 use crate::Quantity;
 use core::fmt::Debug;
 use core::num::NonZeroU64;

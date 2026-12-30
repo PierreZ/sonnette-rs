@@ -109,6 +109,11 @@ remaining_weight = remaining_weight − weight
 starting with `remaining = capacity` and `remaining_weight` = the sum of
 all weights. The share of the requester is the value at its own turn.
 
+Each division rounds down, and the units it drops stay in `remaining` for
+the claims that come later. So a share is never more than one unit below
+the exact value, and it is above it by less than one unit per claim. Three
+equal claims on a capacity of 11 get 3, 4 and 4.
+
 ### Examples
 
 Doorman's two test vectors, capacity 120:

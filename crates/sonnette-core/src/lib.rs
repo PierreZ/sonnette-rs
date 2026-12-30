@@ -19,7 +19,7 @@ pub mod testing;
 mod time;
 mod weights;
 
-pub use algorithm::{Algorithm, Claim, NoAlgorithm, Static};
+pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, Static};
 pub use config::{ConfigError, ResourceConfig};
 pub use id::Id;
 pub use limit::Limit;
