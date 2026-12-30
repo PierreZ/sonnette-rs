@@ -518,9 +518,10 @@ runs the algorithm.
 
 ## With a tree
 
-The two combine (#81): the ring picks the **root** of each resource, and the leaves below
+The two combine: the ring picks the **root** of each resource, and the leaves below
 share that resource out. A leaf asks several roots, as a client does here, with `clients`
-in its entries. When a resource moves to another root:
+in its entries. It is a `RingNode`. A node that is lower in the tree has one parent and
+stays a `Node`. When a resource moves to another root:
 
 - The leaf keeps its lease and says to the new root what it has. The new root learns, and
   gives it back. The machines below notice nothing.
@@ -531,6 +532,28 @@ in its entries. When a resource moves to another root:
 
 It needs nothing that is not in the two designs. A resource of a tree has the same nodes
 below it before and after, so only its root is chosen by the ring.
+
+**The machines need the list to travel a little faster.** A leaf that has not reached the
+new root yet has a lease that gets shorter, and so have the machines below. To keep theirs,
+they must ask the leaf once more after it has renewed its own, before theirs ends, and they
+ask every 5 s at the shortest. So "The safe case" holds for the machines with
+
+```text
+W ≤ (L × (1 − ρ)/(1 + ρ) − R − max(R, floor) − x) / (1 + ρ)
+x = floor × (1 + ρ)/(1 − ρ)    for one level of leaves
+```
+
+with `R` of the roots. With `L` = 60 s and `R` = 10 s this is 27 s, in place of 32 s. With
+one more level below, `x` grows to `(floor + x) × (1 + ρ)/(1 − ρ)`; this is computed, not
+tested. A slower list still puts nothing out twice up to the 32 s: a machine only falls
+back for a moment.
+
+Tested with no IO in `crates/sonnette-core/tests/ring_tree/`: four roots, two leaves and
+four machines on clocks that are up to 5 % wrong. In 2 000 runs with a list within the 27 s,
+no machine saw any change of its lease. In 2 000 others with lost and late messages, restarts
+of roots and leaves, and lists that overlap or never arrive, no lease outlived the
+one behind it, and the shares were those of a ring that never changed once it was over. The simulation
+of the two together is planned for v0.1 (#81).
 
 ## Invariants of a ring
 

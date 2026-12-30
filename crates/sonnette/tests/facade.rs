@@ -160,6 +160,8 @@ fn the_state_machines_are_send() {
     check::<Client<u64, u64, u64>>();
     check::<sonnette::Machine<u64>>();
     check::<sonnette::Ring<String>>();
+    check::<sonnette::Node<u64, u64, u64>>();
+    check::<sonnette::RingNode<u64, u64, u64, u64>>();
     check::<Client<u64, u64, u64, Optimistic>>();
     check::<Client<u64, u64, u64, Pessimistic>>();
     check::<sonnette::core::Allocator<String, String, String, u32, std::time::Duration>>();

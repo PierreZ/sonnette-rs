@@ -88,7 +88,16 @@ pub type ParentLease = core::ParentLease<u64, Nanos>;
 /// Source: Doorman design.md:96-108, 418-426; `docs/design/tree.md`.
 pub type Node<C, T, R> = core::Node<C, T, R, u64, Nanos>;
 
-/// How a [`Node`] asks the allocator above it.
+/// A [`Node`] below the allocators of a [`Ring`](crate::Ring), each the root of some of
+/// the resources.
+///
+/// The parameters are the identifiers of the roots (`A`), and those of [`Node`].
+/// [`core::RingNode`] is the generic type.
+///
+/// Source: `docs/design/ring.md`, "With a tree".
+pub type RingNode<A, C, T, R> = core::RingNode<A, C, T, R, u64, Nanos>;
+
+/// How a [`Node`] or a [`RingNode`] asks the allocator above it.
 ///
 /// Source: Doorman client.go:103-126; `docs/design/tree.md`, "When a node asks".
 pub type NodeConfig = core::NodeConfig<NanosDuration, DoormanRefresh<NanosDuration>>;

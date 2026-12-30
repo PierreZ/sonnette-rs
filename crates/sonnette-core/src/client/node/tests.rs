@@ -1,5 +1,8 @@
+mod ring;
+
 use super::*;
-use crate::{Drf, EqualWeights, FairShare, Grant, Nanos, NanosDuration, ResourceRequest};
+use crate::{Drf, Duration, EqualWeights, FairShare, Grant, Nanos, NanosDuration, ResourceRequest};
+use core::num::NonZeroU64;
 
 type TestNode = Node<&'static str, char, char, u64, Nanos>;
 /// Tenant, resource, wants, has, clients.

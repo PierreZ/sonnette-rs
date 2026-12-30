@@ -1,17 +1,17 @@
 //! An allocator that gets its capacity from another one.
 
 mod config;
+mod ring;
+mod tier;
 
 pub use config::NodeConfig;
+pub use ring::RingNode;
 
-use super::inner::Inner;
 use crate::{
-    Allocator, DoormanRefresh, Duration, GroupAlgorithm, Id, ParentLease, Pessimistic, Quantity,
-    RefreshPolicy, Release, Request, ResourceConfig, Response, Timestamp,
+    Allocator, DoormanRefresh, GroupAlgorithm, Id, Quantity, RefreshPolicy, Release, Request,
+    ResourceConfig, Response, Timestamp,
 };
-use config::NoWork;
-use core::num::NonZeroU64;
-use std::collections::{BTreeMap, BTreeSet};
+use tier::{OneParent, Tier};
 
 /// An allocator of a tree that is not its root: an [`Allocator`] for what is below,
 /// and a client of its parent, the allocator above.
@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// [`on_request`](Self::on_request) and sends the answers, as for an [`Allocator`]. It
 /// sends what [`poll`](Self::poll) returns to the parent and passes the answer to
 /// [`on_response`](Self::on_response), as for a [`Client`](crate::Client). The parent
-/// is an [`Allocator`] or another node. Every method takes the time on the program's
+/// is an [`Allocator`] or another node; when the roots are on a [`Ring`](crate::Ring),
+/// use a [`RingNode`]. Every method takes the time on the program's
 /// clock (`docs/design/open-questions.md`, OQ-S12).
 ///
 /// For each tenant and resource, the node asks for the sum of the wants below, and the
@@ -81,16 +82,7 @@ where
     Q: Quantity,
     I: Timestamp,
 {
-    below: Allocator<C, T, R, Q, I>,
-    /// There is one parent, and it has no name. For each (tenant, resource) it has
-    /// what [`sum_up`](Self::sum_up) saw last.
-    above: Inner<(), C, T, R, Q, I, Pessimistic, P, NoWork>,
-    started: I,
-    /// The latest time seen.
-    now: I,
-    /// The resources that the parent is not asked for yet, and the time from which
-    /// on it can be.
-    listening: BTreeMap<R, I>,
+    tier: Tier<OneParent, (), C, T, R, Q, I, P>,
 }
 
 impl<C, T, R, Q, I, P> Node<C, T, R, Q, I, P>
@@ -115,11 +107,7 @@ where
     #[must_use]
     pub fn new(now: I, id: C, config: NodeConfig<I::Duration, P>) -> Self {
         Self {
-            below: Allocator::new(now, crate::EqualWeights),
-            above: Inner::new(id, config.0),
-            started: now,
-            now,
-            listening: BTreeMap::new(),
+            tier: Tier::new(now, id, OneParent, config),
         }
     }
 
@@ -138,17 +126,7 @@ where
     /// Source: Doorman design.md:420; `docs/design/tree.md`, "Restarts";
     /// `docs/design/deviations.md`, D21 and D22.
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, I::Duration>) {
-        let now = self.advance(now);
-        if !self.below.has_resource(&resource) {
-            let learning = config.learning_mode_duration();
-            let listening = config.refresh_interval().min(learning);
-            if listening > I::Duration::ZERO {
-                let until = self.started.saturating_add(listening);
-                self.listening.insert(resource.clone(), until);
-            }
-        }
-        let config = config.with_capacity_from_parent();
-        self.below.set_resource(now, resource, config);
+        self.tier.set_resource(now, resource, config);
     }
 
     /// Forgets a resource, as [`Allocator::remove_resource`]. The node does not ask
@@ -157,9 +135,7 @@ where
     /// Source: `docs/design/deviations.md`, D9; `docs/design/tree.md`, "When a node
     /// asks".
     pub fn remove_resource(&mut self, resource: &R) {
-        self.below.remove_resource(resource);
-        self.above.forget_resource(resource);
-        self.listening.remove(resource);
+        self.tier.remove_resource(resource);
     }
 
     /// Decides these resources together, as [`Allocator::set_group`]. The root and
@@ -172,14 +148,14 @@ where
         resources: impl IntoIterator<Item = R>,
         algorithm: Box<dyn GroupAlgorithm<Q>>,
     ) {
-        self.below.set_group(resources, algorithm);
+        self.tier.set_group(resources, algorithm);
     }
 
     /// Ends the group that `resource` is in, as [`Allocator::remove_group`].
     ///
     /// Source: `docs/design/dimensions.md`, "In the allocator".
     pub fn remove_group(&mut self, resource: &R) {
-        self.below.remove_group(resource);
+        self.tier.remove_group(resource);
     }
 
     /// Answers a client or a node below, as [`Allocator::on_request`]. What changed
@@ -193,13 +169,7 @@ where
         now: I,
         request: &Request<C, T, R, Q>,
     ) -> Response<T, R, Q, I::Duration> {
-        let now = self.advance(now);
-        let response = self.below.on_request(now, request);
-        let asked: BTreeSet<&R> = request.resources.iter().map(|it| &it.resource).collect();
-        for resource in asked {
-            self.sum_up(now, resource);
-        }
-        response
+        self.tier.on_request(now, request)
     }
 
     /// Forgets the leases that a client or a node below gives back, as
@@ -207,12 +177,7 @@ where
     ///
     /// Source: Doorman server.go:663-708.
     pub fn on_release(&mut self, now: I, release: &Release<C, T, R>) {
-        let now = self.advance(now);
-        self.below.on_release(now, release);
-        let released: BTreeSet<&R> = release.resources.iter().map(|it| &it.1).collect();
-        for resource in released {
-            self.sum_up(now, resource);
-        }
+        self.tier.on_release(now, release);
     }
 
     /// Removes the expired leases of every resource. It is optional: a request to the
@@ -221,9 +186,7 @@ where
     ///
     /// Source: Doorman design.md:513; `docs/design/deviations.md`, D15.
     pub fn on_tick(&mut self, now: I) {
-        let now = self.advance(now);
-        self.below.on_tick(now);
-        self.sum_up_all(now);
+        self.tier.on_tick(now);
     }
 
     /// The request to send to the parent now, if one is due, as
@@ -237,13 +200,7 @@ where
     /// doorman.proto:73-83; design.md:548-576; `docs/design/tree.md`, "What a node
     /// asks" and "When a node asks"; `docs/design/deviations.md`, D20 and D23.
     pub fn poll(&mut self, now: I) -> Option<Request<C, T, R, Q>> {
-        let now = self.advance(now);
-        if self.next_poll(now)? > now {
-            return None;
-        }
-        self.sum_up_all(now);
-        let ((), mut request) = self.above.poll(now)?;
-        self.speak_for_all(now, &mut request);
+        let ((), request) = self.tier.poll(now)?;
         Some(request)
     }
 
@@ -258,16 +215,7 @@ where
     /// listening).
     #[must_use]
     pub fn next_poll(&self, now: I) -> Option<I> {
-        let now = self.now.max(now);
-        let used = |resource: &R| {
-            let status = self.below.status(now, resource);
-            status.is_some_and(|status| status.leases > 0)
-        };
-        let listening = self.listening.iter().filter(|(resource, _)| used(resource));
-        // What was not asked for yet goes out as soon as no request waits.
-        let free = self.above.waits_until(&()).map_or(now, |at| at.max(now));
-        let heard = listening.map(|(_, until)| free.max(*until)).min();
-        self.above.next_poll(now).into_iter().chain(heard).min()
+        self.tier.next_poll(now)
     }
 
     /// Applies the answer of the parent. It counts under the rules of
@@ -277,19 +225,7 @@ where
     /// Source: Doorman server.go:277-324; `docs/design/tree.md`, "The lease of a
     /// node"; `docs/design/deviations.md`, D3, D4 and D24.
     pub fn on_response(&mut self, now: I, response: &Response<T, R, Q, I::Duration>) {
-        let now = self.advance(now);
-        let below = &mut self.below;
-        let counts = self.above.on_response(now, response, |grant, expiry| {
-            let lease = ParentLease {
-                capacity: grant.capacity,
-                expiry,
-                safe_capacity: grant.safe_capacity,
-            };
-            below.set_parent_lease(now, grant.tenant.clone(), &grant.resource, lease);
-        });
-        if counts {
-            self.leave_out_unused(now);
-        }
+        self.tier.on_response(now, response);
     }
 
     /// Tells the node that a request to the parent could not be sent, as
@@ -297,8 +233,7 @@ where
     ///
     /// Source: Doorman client.go:334-349; `docs/design/deviations.md`, D11.
     pub fn on_send_failed(&mut self, now: I, seq: u64) {
-        let now = self.advance(now);
-        self.above.on_send_failed(now, seq);
+        self.tier.on_send_failed(now, seq);
     }
 
     /// The allocator for what is below, to read its status, its leases, and the leases
@@ -306,135 +241,7 @@ where
     ///
     /// Source: Doorman server.go:930-945 (`Status`).
     pub fn allocator(&self) -> &Allocator<C, T, R, Q, I> {
-        &self.below
-    }
-
-    /// Takes the wants below of one resource as the demand at the parent. Not while the
-    /// node listens: it has not heard everybody.
-    ///
-    /// Source: Doorman server.go:236-256; `docs/design/tree.md`, "What a node asks".
-    fn sum_up(&mut self, now: I, resource: &R) {
-        if let Some(until) = self.listening.get(resource) {
-            if now < *until {
-                return;
-            }
-            self.listening.remove(resource);
-        }
-        let mut sums = BTreeMap::new();
-        self.below
-            .for_each_lease(now, resource, |tenant, _, lease| {
-                add(&mut sums, tenant, u128::from(lease.wants.to_units()));
-            });
-        let sums = sums.into_iter();
-        let wants = sums
-            .map(|(tenant, sum)| (tenant, Q::from_units_saturating(sum)))
-            .collect();
-        self.above.replace_wants(now, Some(&()), resource, &wants);
-    }
-
-    fn sum_up_all(&mut self, now: I) {
-        let resources: Vec<R> = self.below.resources().cloned().collect();
-        for resource in &resources {
-            self.sum_up(now, resource);
-        }
-    }
-
-    /// Completes a request with what a client does not have: how many clients each
-    /// entry stands for, and as `has` the lease of the node, or what is claimed below
-    /// if it has none.
-    ///
-    /// Source: Doorman doorman.proto:73-83; simulation/server_state_wrapper.py:305-334;
-    /// `docs/design/tree.md`, "What a node asks" and "Restarts".
-    fn speak_for_all(&self, now: I, request: &mut Request<C, T, R, Q>) {
-        let mut claimed: BTreeMap<R, BTreeMap<T, u128>> = BTreeMap::new();
-        let mut clients: BTreeMap<R, BTreeMap<T, u128>> = BTreeMap::new();
-        for entry in &mut request.resources {
-            let (tenant, resource) = (&entry.tenant, &entry.resource);
-            if !clients.contains_key(resource) {
-                let group = self.below.group(resource);
-                let counts = self.clients_of(now, &group);
-                clients.extend(group.into_iter().map(|member| (member, counts.clone())));
-            }
-            let count = clients.get(resource).and_then(|it| it.get(tenant));
-            let count = count.map_or(0, |count| u64::try_from(*count).unwrap_or(u64::MAX));
-            entry.clients = NonZeroU64::new(count).unwrap_or(NonZeroU64::MIN);
-
-            let own = self.below.parent_lease(now, tenant, resource);
-            entry.has = own.map(|lease| lease.capacity).or_else(|| {
-                if !claimed.contains_key(resource) {
-                    let mut sums = BTreeMap::new();
-                    self.below
-                        .for_each_lease(now, resource, |tenant, _, lease| {
-                            add(&mut sums, tenant, u128::from(lease.has.to_units()));
-                        });
-                    claimed.insert(resource.clone(), sums);
-                }
-                let sum = *claimed.get(resource)?.get(tenant)?;
-                (sum > 0).then(|| Q::from_units_saturating(sum))
-            });
-        }
-    }
-
-    /// How many clients of each tenant want something of any resource of a group. A
-    /// node below counts for the largest number that it gave, as in the split.
-    ///
-    /// Source: Doorman doorman.proto:75 (`num_clients`);
-    /// `docs/design/deviations.md`, D23; `docs/design/open-questions.md`, OQ-S39.
-    fn clients_of(&self, now: I, group: &[R]) -> BTreeMap<T, u128> {
-        let mut children: BTreeMap<(T, C), (bool, NonZeroU64)> = BTreeMap::new();
-        for resource in group {
-            self.below
-                .for_each_lease(now, resource, |tenant, child, lease| {
-                    let known = children
-                        .entry((tenant.clone(), child.clone()))
-                        .or_insert((false, lease.clients));
-                    known.0 |= lease.wants > Q::ZERO;
-                    known.1 = known.1.max(lease.clients);
-                });
-        }
-        let mut counts = BTreeMap::new();
-        for ((tenant, _), (wants, clients)) in &children {
-            if *wants {
-                add(&mut counts, tenant, u128::from(clients.get()));
-            }
-        }
-        counts
-    }
-
-    /// The parent knows that nothing is wanted of these entries, and nothing below has
-    /// them: it forgets them when they expire.
-    ///
-    /// Source: `docs/design/tree.md`, "When a node asks";
-    /// `docs/design/open-questions.md`, OQ-S27 (no release).
-    fn leave_out_unused(&mut self, now: I) {
-        let mut idle: BTreeMap<R, BTreeSet<T>> = BTreeMap::new();
-        for (tenant, resource) in self.above.asked_zero() {
-            let tenants = idle.entry(resource.clone()).or_default();
-            tenants.insert(tenant.clone());
-        }
-        for (resource, mut tenants) in idle {
-            self.below.for_each_lease(now, &resource, |tenant, _, _| {
-                tenants.remove(tenant);
-            });
-            for tenant in tenants {
-                self.above.remove(now, &tenant, &resource);
-            }
-        }
-    }
-
-    /// The latest time seen, `now` included (OQ-S12).
-    fn advance(&mut self, now: I) -> I {
-        self.now = self.now.max(now);
-        self.now
-    }
-}
-
-/// Adds to the sum of a tenant, and clones its identifier only for the first part.
-fn add<T: Id>(sums: &mut BTreeMap<T, u128>, tenant: &T, part: u128) {
-    if let Some(sum) = sums.get_mut(tenant) {
-        *sum += part;
-    } else {
-        sums.insert(tenant.clone(), part);
+        self.tier.allocator()
     }
 }
 
