@@ -49,7 +49,9 @@ Doorman's algorithms know one kind of weight: a server that asks for a
 group of clients counts for that many "subclients" and gets that many equal
 shares (algorithm.go:38-39, 112-126, 227-233). sonnette uses the same
 arithmetic with a weight per claim (D13). In v0.1 the weight of a tenant
-comes from the `Weights` trait, and each client inside a tenant weighs 1.
+comes from the `Weights` trait. A client inside a tenant weighs the number of
+clients that it stands for, the `clients` of its request: 1 for a machine, more
+for a node of a tree (D13, D23).
 The default gives every tenant the weight 1.
 
 ### Rounding
@@ -216,7 +218,7 @@ twice:
 1. Between **tenants**: each tenant claims the sum of the wants of its
    clients, with the tenant's weight. The result is the tenant's share.
 2. Inside the **tenant**: its clients share the tenant's share, each with
-   weight 1.
+   the weight of the clients that it stands for: 1 for a machine (D13).
 
 The allocator then bounds the share of the client by what is available, as
 above. The bound is on the whole resource, not on the tenant.

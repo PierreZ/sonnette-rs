@@ -22,6 +22,7 @@ Read in this order:
 | [ring.md](ring.md) | The ring in detail: which allocator owns a resource, and what happens when it moves. |
 | [machine-limit.md](machine-limit.md) | A limit for the machine under the tenants' quotas, from a usage percentage |
 | [dimensions.md](dimensions.md) | Several resources per tenant, and DRF |
+| [paper-review.md](paper-review.md) | A review of the code against the sources, in both directions, with its findings |
 | [deviations.md](deviations.md) | Where sonnette departs from a source, and why |
 | [open-questions.md](open-questions.md) | Questions that Pierre answered, decisions taken here, and where the brief and the sources differ |
 

@@ -104,8 +104,8 @@ of the request:
    capacity.
 
 The **safe capacity** is the configured one, or, if none is configured, the
-capacity of the resource divided by the number of leases in the store
-(design.md:289; resource.go:81-96).
+capacity of the resource divided by the number of clients that the leases in the
+store stand for (design.md:289; resource.go:81-96; OQ-S15).
 
 The allocator does not check `has` against its own record outside learning
 mode. Its record wins (algorithm.go:104-110).
@@ -146,7 +146,7 @@ trait decides ([api.md](api.md)); this is the default.
 | Event | Next request |
 |---|---|
 | A (tenant, resource) is added | At once, for all resources (client.go:231-237; design.md:389) |
-| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default. Without any grant, at `a + floor` (client.go:380-395; connection.go:78) |
+| A response arrives at time `a` | At `a + max(R_min, floor)`, where `R_min` is the smallest refresh interval of the client's grants and `floor` is the minimum refresh interval, 5 s by default. Without any grant, at `a + floor` (client.go:380-395; connection.go:78). An entry without a grant does not shorten the wait: D36 |
 | A request fails for the `n`-th time in a row (`n` from 0) | After `min(1 s × 1.3ⁿ, 60 s)` (client.go:348; timeutil.go:19-36) |
 | `wants` changed a lot since the last request | At once, but never less than `floor` after the last request, and never before the end of the wait after a failure (design.md:386-391; OQ-S5 for "a lot", OQ-S25) |
 

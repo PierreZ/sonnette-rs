@@ -38,6 +38,9 @@ adds an entry in the same pull request.
 | D31 | behaviour | One owner per resource in a ring, no replicas |
 | D32 | behaviour | A client of a ring asks each owner on its own |
 | D33 | behaviour, optional | Leases can be saved, in a storage that the program implements |
+| D34 | behaviour | A grant is a rate, and an empty bucket asks for nothing |
+| D35 | behaviour | Capacity that was not used is lost after one second |
+| D36 | behaviour, to be decided in #128 | What has no grant yet waits for the refresh interval of the leases held |
 
 ## D1. No goroutines, no gRPC, no clock reads
 
@@ -161,13 +164,17 @@ than `wants` wastes capacity.
 
 **sonnette.** Each resource is configured by its identifier. A request for
 a resource that is not configured gets no grant for it (design.md:382
-describes this case for the client). An algorithm is a value that carries
-its own parameters, where Doorman has a kind and a list of named parameters
-(doorman.proto:131-155). There is no description (doorman.proto:188-189).
+describes this case for the client). design.md:200 says the opposite: a request
+that matches no template is honored as it is. The Go server cannot meet that
+case, because it refuses a configuration without a `*` template
+(server.go:430-432). An algorithm is a value that carries its own parameters,
+where Doorman has a kind and a list of named parameters (doorman.proto:131-155). There is no description (doorman.proto:188-189).
 
 **Why.** Identifiers are generic types, not strings. A project that wants
 templates builds the configuration from them. Named parameters stand for
-types that the protocol buffer cannot express.
+types that the protocol buffer cannot express. To honor any request for an unknown
+resource would leave it without a limit because of a mistake in a name. A program that
+wants this configures the resource with `NoAlgorithm`.
 
 ## D10. A token bucket that never blocks
 
@@ -225,14 +232,19 @@ stands for, the `clients` of its request.
 ## D14. ProportionalShare tests the overload with the new `wants`
 
 **Source.** `store.SumWants() <= capacity` (algorithm.go:245) reads the
-store before it holds the requester's new `wants`.
+store before it holds the requester's new `wants`. For the same reason, a client that is
+new does not count in the excess need of all (`store.Map`, algorithm.go:259-282), and one
+that changes its number of subclients counts in the equal share with the old number
+(algorithm.go:216-224).
 
-**sonnette.** The sum includes the new `wants`.
+**sonnette.** All three include the requester as it is now.
 
 **Why.** The algorithm is a pure function of the current claims (D1). With
 the old value, a client that raises its wants so that the total passes the
 capacity gets all the capacity that is free, whatever its share, for one
-refresh.
+refresh. The top-up of a new client is too large in the same way: with a capacity of
+120, where a wants 130 and has 20, and b wants 10 and has 10, a new c that wants 1000 gets
+90 from Doorman's code, and 67 at its next refresh. sonnette gives 67 at once.
 
 ## D15. Time is not in whole seconds
 
@@ -434,3 +446,47 @@ master takes everything.
 no new client gets anything. A synchronous store does not fit in front of a remote
 database, so the dependency is inverted. The terms, the check before each answer and the
 outcomes are additions that no paper has. They exist only with a storage.
+
+## D34. A grant is a rate, and an empty bucket asks for nothing
+
+**Source.** GAC gives a router an amount of tokens for the next period. The router asks
+for more every few seconds, and also when it has no tokens left, because it used them or
+because they expired (ATC'22 §4.2).
+
+**sonnette.** A grant is a rate, as in Doorman (design.md:242-254). The client asks at the
+refresh interval, when something is added, and when `wants` changes a lot
+([lease-protocol.md](lease-protocol.md), "When the client asks"). A bucket that is empty
+does not cause a request.
+
+**Why.** With a rate, the bucket fills up again by itself. That it is empty only says that
+the demand is above the rate, and `wants` has told the allocator that already. A client that
+is short all the time would ask every 5 s and get the same answer. What does change the
+answer is a new `wants`, and that causes an early request. The program has to keep `wants`
+true (OQ-S10): if it does not, a client that runs out waits for its refresh, where a router of
+GAC would ask at once.
+
+## D35. Capacity that was not used is lost after one second
+
+**Source.** A partition keeps the capacity that it did not use for up to 300 s, and may
+spend it if its node has room (ATC'22 §4.1.1, "Bursting").
+
+**sonnette.** The bucket holds one second of the rate (OQ-S8). What does not fit is lost.
+
+**Why.** Doorman's grants are rates that nobody saves. The clients of a resource
+are many, so 300 s kept by each of them could come out at the same moment, at many times the
+capacity. DynamoDB can allow it because the bucket of the node is behind it. A program that
+wants longer bursts gives the client `TokenBucket::with_window`.
+
+## D36. What has no grant yet waits for the refresh interval of the leases held
+
+**Source.** The client asks again after the smallest interval of all its resources. One
+without a lease counts as zero, so the wait is the minimum of 5 s (client.go:380-395;
+doorman.pb.go:127-132).
+
+**sonnette.** Only the grants and the leases held count. A client that holds one lease and
+has no grant for something else waits for the interval of that lease. Without any lease it
+waits 5 s, as in Doorman.
+
+**Why.** For a resource that has moved in a ring it is a decision (OQ-S72). For something that never
+had a grant, such as a tenant that is new in a leaf of a tree, nobody decided it: the review of the
+papers found it ([paper-review.md](paper-review.md)). Issue #128 decides whether it stays.
