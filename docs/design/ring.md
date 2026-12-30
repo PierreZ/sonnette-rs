@@ -186,7 +186,7 @@ granted in between.
 
 It adds the resource with its configuration, empty books, and **learning mode counted
 from this moment**, for the learning mode duration of the configuration and at least
-one lease length ([failover.md](failover.md)). #66 builds this. For the resource it
+one lease length ([failover.md](failover.md)). `Allocator::take_over` does this. For the resource it
 is the restart of an allocator: clients get back what they say they have, and new
 clients get zero.
 
@@ -362,8 +362,7 @@ runs); with 45 s it happened in 4 runs of 500, and with 55 s in 53.
 
 ## With stored leases
 
-[#66](https://github.com/PierreZ/sonnette-rs/issues/66) adds a storage that the program
-implements. With it the window closes:
+A program can bring a storage ([failover.md](failover.md), "Stored leases"). With it the window closes:
 
 - The new owner **loads** the resource. This takes it over: a later save by the old owner
   fails, and the old owner checks before each answer. What it answered before was saved,
@@ -489,7 +488,7 @@ below it before and after, so only its root is chosen by the ring.
 - **Replicas** of the leases on the next allocators of the ring: D31.
 - **Moving the leases from the old owner to the new one.** Dynamo transfers its data (§4.9).
   ATC'22 §4.2 computes the state from the requests of the clients, and so does learning
-  mode. The storage of #66 is the way to have both.
+  mode. Stored leases are the way to have both.
 - **Moving a resource because it is busy.** The ring counts resources. Weights are for
   allocators of different sizes.
 - **A resource on two allocators**: a tree.

@@ -480,7 +480,7 @@ its lease first, and must not claim it. Leaf 2 in learning mode would give back
 what leaf 1 has granted, and the capacity would be out twice. The program starts
 a new `Client` for the new leaf (OQ-S38).
 
-**With stored leases (#66)** a node that loads complete books needs neither the
+**With stored leases** ([failover.md](failover.md)) a node that loads complete books needs neither the
 listening nor learning mode. Its own lease is not in those books: it asks its
 parent at once, with the loaded wants, and grants again when the answer is there.
 A stored lease needs its `clients` as well, and a change of that number alone is a

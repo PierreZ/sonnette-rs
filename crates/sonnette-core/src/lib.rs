@@ -9,6 +9,7 @@
 
 mod algorithm;
 mod allocator;
+mod books;
 mod client;
 mod config;
 mod fallback;
@@ -21,7 +22,7 @@ mod message;
 mod quantity;
 mod refresh;
 mod refusal;
-mod store;
+mod saved;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod time;
@@ -29,6 +30,7 @@ mod weights;
 
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
 pub use allocator::{Allocator, ResourceStatus};
+pub use books::StoredLease;
 pub use client::{Client, ClientConfig, Lease};
 pub use config::{ConfigError, ResourceConfig};
 pub use fallback::{Expired, FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
@@ -41,6 +43,6 @@ pub use message::{Grant, Release, Request, ResourceRequest, Response};
 pub use quantity::Quantity;
 pub use refresh::{DemandChange, DoormanRefresh, RefreshPolicy, RefreshState};
 pub use refusal::Refusal;
-pub use store::{LeaseStore, MemoryStore, StoredLease};
+pub use saved::{LeaseChange, SavedLease, SavedResource};
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
 pub use weights::{EqualWeights, Weights};

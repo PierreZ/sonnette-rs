@@ -13,7 +13,7 @@ Read in this order:
 | [sources.md](sources.md) | What each source contributes, and how citations are written |
 | [lease-protocol.md](lease-protocol.md) | Requests, grants, time, refresh, expiry, fallback, the local limiter |
 | [algorithms.md](algorithms.md) | None, Static, FairShare, ProportionalShare, the tenant level, convergence |
-| [failover.md](failover.md) | In-memory state, learning mode, which allocator is active |
+| [failover.md](failover.md) | In-memory state, learning mode, which allocator is active, stored leases |
 | [api.md](api.md) | The crates, the types, the traits and their conformance suites |
 | [invariants.md](invariants.md) | The properties that the simulation checks |
 | [simulation.md](simulation.md) | The moonpool simulation: system, workloads, faults, judges |

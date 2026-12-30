@@ -9,8 +9,8 @@ it, and never make a judge less strict to pass.
   also has the plan, the demand that the clients read, the capacities and the
   weights that the allocator reads, and the first `seq` of a client that starts
   again (OQ-S26).
-- `src/allocator.rs`: the process of the allocator. Its lease store tells
-  what changes, so the stream has the books after each grant and each lease
+- `src/allocator.rs`: the process of the allocator. It takes the
+  changes of its leases, so the stream has the books after each grant and each lease
   that is freed.
 - `src/client.rs`: the process of a client: ask, wait, apply, and do the work
   that the demand asks.

@@ -1,6 +1,6 @@
 //! The types of the core with the default types filled in.
 //!
-//! An alias has no parameter for the store, the limiter or the refresh policy:
+//! An alias has no parameter for the limiter or the refresh policy:
 //! Rust does not use the default of a parameter to infer a type, so
 //! `Allocator::new` would then need an annotation.
 
@@ -10,7 +10,8 @@ use crate::{DoormanRefresh, EqualWeights, Nanos, NanosDuration, SafeCapacity, To
 ///
 /// The parameters are the identifiers of clients (`C`), tenants (`T`) and
 /// resources (`R`), and the weights of the tenants (`W`). It keeps its leases
-/// in a [`MemoryStore`](crate::MemoryStore). [`core::Allocator`] is the
+/// in memory: see [`StoredAllocator`](crate::StoredAllocator) for the other way.
+/// [`core::Allocator`] is the
 /// generic type.
 ///
 /// Source: Doorman server.go:726-811; `docs/design/api.md`, "The allocator".
@@ -102,3 +103,20 @@ pub type Response<T, R> = core::Response<T, R, u64, NanosDuration>;
 /// Source: Doorman doorman.proto:47-51; `docs/design/lease-protocol.md`,
 /// "Messages".
 pub type Grant<T, R> = core::Grant<T, R, u64, NanosDuration>;
+
+/// One change of what is saved of an allocator. A [`LeaseStorage`] gets them.
+///
+/// Source: `docs/design/deviations.md`, D33.
+///
+/// [`LeaseStorage`]: crate::LeaseStorage
+pub type LeaseChange<C, T, R> = core::LeaseChange<C, T, R, u64, NanosDuration>;
+
+/// What is saved of the lease of one (tenant, client) on a resource.
+///
+/// Source: `docs/design/deviations.md`, D33.
+pub type SavedLease<C, T> = core::SavedLease<C, T, u64, NanosDuration>;
+
+/// What an allocator that takes over a resource knows of it.
+///
+/// Source: `docs/design/deviations.md`, D33.
+pub type SavedResource<C, T> = core::SavedResource<C, T, u64, NanosDuration>;

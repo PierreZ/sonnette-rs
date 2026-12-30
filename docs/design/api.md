@@ -23,12 +23,12 @@ crates/
 
 `sonnette` (OQ-P1) depends on `sonnette-core` only. It re-exports all of
 it, passes the `serde` and `testing` features through, has a `prelude`, and
-holds the examples that a new user reads first. Later it is the place for
-anything that needs more than the core.
+holds the examples that a new user reads first. It is the place for
+what needs more than the core: the allocator with stored leases.
 
 In `sonnette`, the types that a program holds and sends are aliases with the
-default types filled in (`u64` nanoseconds, `u64` quantity, `MemoryStore`,
-`TokenBucket`, `DoormanRefresh`):
+default types filled in (`u64` nanoseconds, `u64` quantity, `TokenBucket`,
+`DoormanRefresh`):
 
 ```rust
 pub type Allocator<C, T, R, W = EqualWeights> = …;
@@ -39,7 +39,7 @@ pub type ResourceConfig = …;
 ```
 
 The fallback mode is a parameter, not one alias per mode:
-`ClientConfig::default().with_fallback(Pessimistic)` picks it. The store, the
+`ClientConfig::default().with_fallback(Pessimistic)` picks it. The
 limiter and the refresh policy are not parameters, because Rust does not use
 the default of a parameter to infer a type: `Allocator::new` would need an
 annotation. A program that replaces one of them, the quantity or the time
@@ -75,7 +75,7 @@ the `testing` feature.
 | `Algorithm` | How a capacity is split | None, Static, FairShare, ProportionalShare | doorman.proto:138-146 | trait object: the configuration of a resource picks one at run time |
 | `GroupAlgorithm` | How the capacities of a resource group are split | `Drf` | UCB/EECS-2011-18, §4 and §5 | trait object, as `Algorithm` |
 | `Weights` | How much each tenant counts | 1 for all | D13 | generic |
-| `LeaseStore` | Where the allocator keeps leases | in memory, a `BTreeMap` | store.go:68-103, and resource.go:138 asks for other stores | generic |
+| `LeaseStorage` (in `sonnette`) | Where leases are saved, and what a failure means | none: the leases are in memory only. `MemoryStorage` for tests | D33; resource.go:138 asks for other stores | generic |
 | `FallbackPolicy` | What a client does when a lease expires | pessimistic, optimistic, safe capacity | design.md:283-291 | generic |
 | `RefreshPolicy` | When a client asks again | Doorman's timing | client.go:380-395; design.md:386-391 | generic |
 | `LocalLimiter` | How a client enforces a grant | token bucket | ATC'22 §4.2; ratelimiter.go is another one | generic (hot path) |
@@ -176,40 +176,35 @@ pub trait Weights<T> { fn weight(&self, tenant: &T) -> NonZeroU64; }
 
 `EqualWeights` gives 1 to every tenant.
 
-### `LeaseStore`
+### `LeaseStorage`
 
-One store per resource. The key is (tenant, client).
+In `sonnette`, because it is asynchronous. Optional: only `StoredAllocator` uses it.
 
 ```rust
-pub struct StoredLease<Q, I: Timestamp> {
-    pub has: Q, pub wants: Q, pub expiry: I, pub refresh_interval: I::Duration,
+pub trait LeaseStorage<C, T, R, Q = u64, D = NanosDuration> {
+    type Error;
+    /// Takes over a resource, or all the resources of a group. An error: not yet.
+    fn load(&self, resources: &[R], version: u64)
+        -> impl Future<Output = Result<Loaded<C, T, R, Q, D>, Self::Error>>;
+    /// Checks the terms, and saves. An error: the allocator does not answer.
+    fn save(&self, owned: &[Owned<R>], changes: &[LeaseChange<C, T, R, Q, D>])
+        -> impl Future<Output = Result<Saved<R>, Self::Error>>;
 }
-pub trait LeaseStore<K, Q, I: Timestamp> {
-    fn get(&self, key: &K) -> Option<&StoredLease<Q, I>>;
-    fn assign(&mut self, key: K, lease: StoredLease<Q, I>);
-    fn release(&mut self, key: &K);
-    /// Removes the leases that expired before `now`. Returns how many.
-    fn clean(&mut self, now: I) -> usize;
-    /// In units (`Quantity::to_units`), so the sum is exact.
-    fn sum_has(&self) -> u128;
-    fn sum_wants(&self) -> u128;
-    fn len(&self) -> usize;
-    // Provided: is_empty.
-    /// In key order.
-    fn for_each(&self, f: &mut dyn FnMut(&K, &StoredLease<Q, I>));
+pub struct Owned<R> { pub resource: R, pub term: u64 }
+pub enum Loaded<C, T, R, Q, D> {
+    Leases { term: u64, leases: Vec<(R, SavedLease<C, T, Q, D>)>, complete: bool },
+    StartEmpty { term: Option<u64> },
+    NotYet,
 }
+pub enum Saved<R> { Done, AnswerAnyway, NotOwner(Vec<R>) }
 ```
 
-The sums are a `u128` count of units, not a `Q`: a sum that saturated in a
-narrow type would no longer match the content after a `release`.
-`MemoryStore`, the default, implements `Default`. The trait does not say how
-a store is created, so one that needs arguments can take them.
+An implementation writes `async fn`. The futures need not be `Send`; when they are, so
+are those of `StoredAllocator`. `MemoryStorage` is for tests and examples. A `&S`, an
+`Arc<S>` and an `Rc<S>` are storages too.
 
-Source: store.go:68-103. `Subclients` and `Count` become `len` and the
-weights (D13); `HasClient` is `get`; `Map` becomes `for_each`, in key order
-(D16). The trait is synchronous: a store that persists must do it inside
-these calls or outside the library. The allocator's state "lives in memory
-only" stays true for the default.
+[failover.md](failover.md), "Stored leases", has the rules. The leases in memory have no
+trait (D33).
 
 ### `FallbackPolicy`
 
@@ -290,18 +285,22 @@ means.
 ## The allocator
 
 ```rust
-pub struct Allocator<C, T, R, Q, I, W = EqualWeights, S = MemoryStore<(T, C), Q, I>> { … }
+pub struct Allocator<C, T, R, Q, I, W = EqualWeights> { … }
 
 impl Allocator {
     /// A new allocator. Every resource is in learning mode, counted from `now`.
     pub fn new(now: I, weights: W) -> Self;
     /// Adds or replaces the configuration of a resource. The end of learning
     /// mode is fixed when the resource is added.
-    /// Keeps the leases of a resource that exists. For a store with `Default`.
+    /// Keeps the leases of a resource that exists.
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>);
-    /// The same for any store. `store` is called only for a new resource.
-    pub fn set_resource_with_store(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
-                                   store: impl FnOnce() -> S);
+    /// Takes a resource over from another allocator, with what is known of its
+    /// leases. Learning mode counts from `now`, unless `saved` is complete.
+    pub fn take_over(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>,
+                     saved: SavedResource<C, T, Q, D>);
+    /// Stops serving it, for another allocator. Its leases are still out.
+    pub fn give_up(&mut self, resource: &R) -> Option<ResourceConfig<Q, D>>;
+    /// Forgets it: its leases count no more.
     pub fn remove_resource(&mut self, resource: &R);
     /// Decides these resources together. A resource that was in another
     /// group leaves it. One that is not configured does not count until it is.
@@ -309,6 +308,11 @@ impl Allocator {
                      algorithm: Box<dyn GroupAlgorithm<Q>>);
     /// Each resource of the group of `resource` is on its own again.
     pub fn remove_group(&mut self, resource: &R);
+    /// `resource` and those that are decided together with it.
+    pub fn group(&self, resource: &R) -> Vec<R>;
+    /// Off by default. Then `take_changes` has what a program saves.
+    pub fn record_changes(&mut self);
+    pub fn take_changes(&mut self) -> Vec<LeaseChange<C, T, R, Q, D>>;
     /// Replaces the weights. They apply from the next decision.
     pub fn set_weights(&mut self, weights: W);
     pub fn on_request(&mut self, now: I, request: &Request) -> Response;
@@ -323,7 +327,19 @@ impl Allocator {
     pub fn for_each_lease(&self, now: I, resource: &R, f: impl FnMut(&T, &C, &StoredLease<Q, I>));
 }
 
-/// The sums are in units, as in `LeaseStore`. Expired leases do not count.
+pub struct StoredLease<Q, I> { pub has: Q, pub wants: Q, pub clients: NonZeroU64, pub expiry: I,
+                               pub refresh_interval: D }
+/// What is saved: no time.
+pub struct SavedLease<C, T, Q, D> { pub tenant: T, pub client: C, pub has: Q, pub wants: Q,
+                                    pub clients: NonZeroU64, pub lease_length: D }
+pub struct SavedResource<C, T, Q, D> { pub leases: Vec<SavedLease<C, T, Q, D>>, pub complete: bool }
+pub enum LeaseChange<C, T, R, Q, D> {
+    Set { resource: R, lease: SavedLease<C, T, Q, D> },
+    Gone { resource: R, tenant: T, client: C },
+    Cleared { resource: R }, Learning { resource: R }, Learned { resource: R },
+}
+
+/// The sums are in units (`Quantity::to_units`), so they are exact. Expired leases do not count.
 pub struct ResourceStatus<Q> { pub sum_has: u128, pub sum_wants: u128, pub leases: usize,
                                pub capacity: Q, pub in_learning_mode: bool }
 
@@ -350,6 +366,45 @@ Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
 190-204 for `status` (sum of has, sum of wants, count, capacity, in
 learning mode), 205-210 for `for_each_lease`; server.go:188-219 for
 `set_weights` and 930-945 for `resources`.
+
+### With stored leases
+
+In `sonnette`. An `Allocator` that saves before it answers.
+
+```rust
+pub struct StoredAllocator<C, T, R, S, W = EqualWeights, Q = u64, I = Nanos> { … }
+
+impl StoredAllocator {
+    pub fn new(now: I, weights: W, storage: S) -> Self;
+    pub fn ignoring_marks(self) -> Self;
+    /// The version of the list of allocators (ring.md). It only goes up.
+    pub fn set_list_version(&mut self, version: u64);
+    // As `Allocator`: set_resource, remove_resource, set_group, remove_group,
+    // set_weights, on_release. A resource is not served before its load.
+    pub fn give_up(&mut self, resource: &R);
+
+    pub async fn load(&mut self, clock: impl Fn() -> I, resource: &R) -> Result<bool, S::Error>;
+    /// The same in three steps, to answer for other resources during the load.
+    pub fn begin_load(&self, resource: &R) -> Option<Load<R>>;
+    pub fn finish_load(&mut self, now: I, load: &Load<R>, loaded: Loaded) -> bool;
+    /// The loads that are due.
+    pub fn loads(&self) -> Vec<Load<R>>;
+    pub fn is_served(&self, resource: &R) -> bool;
+
+    /// On an error, send no response.
+    pub async fn on_request(&mut self, now: I, request: &Request) -> Result<Response, S::Error>;
+    pub async fn on_requests(&mut self, now: I, requests: impl IntoIterator<Item = &Request>)
+        -> Result<Vec<Response>, S::Error>;
+    pub async fn on_tick(&mut self, now: I) -> Result<(), S::Error>;
+    /// To read the status and the leases.
+    pub fn allocator(&self) -> &Allocator<C, T, R, Q, I, W>;
+    pub fn storage(&self) -> &S;
+}
+pub struct Load<R> { pub resources: Vec<R>, pub version: u64 }
+```
+
+The time of a load is read after it, because the leases count from then. A load does
+not borrow the allocator between its two halves, so no response waits for one.
 
 ## A node of a tree (planned: #77, #78)
 
@@ -424,8 +479,8 @@ impl RingClient {
 `RingKey` is a trait because `std::hash::Hash` may give other values on another
 platform or in another version. The hash itself is not a choice: every process must
 have the same one. An allocator needs no type of its own for a ring: the program calls
-`moves` when it has a new list, and adds and gives up resources with the methods of
-#66.
+`moves` when it has a new list, and adds and gives up resources with `take_over` and
+`give_up`.
 
 `Client` does not change. One way to build `RingClient` is a `Client` per allocator, which
 gives up an entry with its lease and its limiter to another one, where it counts as
@@ -560,7 +615,7 @@ rule, and the sources have no other to choose from. The split is that of
 For each trait, a public function that takes an implementation (or a
 factory) and panics with a clear message when the implementation breaks
 the contract of the trait. The default implementations run them in their
-own tests. A project that writes its own store, limiter or algorithm calls
+own tests. A project that writes its own storage, limiter or algorithm calls
 the same functions. `Weights` has no suite: its return type already refuses
 a weight of zero.
 
@@ -570,7 +625,7 @@ a weight of zero.
 | `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
 | `algorithm` | The share never exceeds `wants`; for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only (at most as many units as there are claims); pure |
 | `group_algorithm` | One share per resource, never above the wants; on each resource the shares add up to the capacity at most; pure. It does not compare orders of the claims: one unit of a scarce resource can stand for many of another ([dimensions.md](dimensions.md), "In integers") |
-| `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
+| `lease_storage` (in `sonnette`, asynchronous) | A load gives exactly what was saved; it takes over, and an earlier owner cannot save any more, also without a change; a load with an older list is refused and changes nothing; a group is loaded as a whole; a save that was dropped is not written after a newer one |
 | `fallback_policy` | The same arguments give the same limit; for a policy that the caller of the suite declares bounded, the limit is a `Rate` that is never above `wants` |
 | `refresh_policy` | The next request is never before the last one; after a failure, the wait is never below the backoff that the caller of the suite declares, unless a resource was added; pure |
 | `local_limiter` | Over any interval, the admitted amount is at most the largest burst plus the integral of the rate; a rate of zero admits nothing; a refused call takes nothing; `next_available` is consistent with `try_acquire`; a time that goes back adds nothing |

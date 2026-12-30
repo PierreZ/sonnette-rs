@@ -121,7 +121,7 @@ if machine.should_rebalance() {
 <tr><td><a href="api/sonnette/trait.FallbackPolicy.html"><code>FallbackPolicy</code></a></td><td>What a client does without a lease</td><td><code>SafeCapacity</code> (default), <code>Pessimistic</code>, <code>Optimistic</code></td></tr>
 <tr><td><a href="api/sonnette/trait.RefreshPolicy.html"><code>RefreshPolicy</code></a></td><td>When a client asks again</td><td><code>DoormanRefresh</code></td></tr>
 <tr><td><a href="api/sonnette/trait.LocalLimiter.html"><code>LocalLimiter</code></a></td><td>How a client enforces its rate</td><td><code>TokenBucket</code></td></tr>
-<tr><td><a href="api/sonnette/trait.LeaseStore.html"><code>LeaseStore</code></a></td><td>Where the allocator keeps leases</td><td><code>MemoryStore</code></td></tr>
+<tr><td><a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a></td><td>Where leases are saved, to survive a restart</td><td>None: memory only</td></tr>
 <tr><td><a href="api/sonnette/trait.Quantity.html"><code>Quantity</code></a>, <a href="api/sonnette/trait.Timestamp.html"><code>Timestamp</code></a></td><td>What a capacity and a time are</td><td><code>u64</code>, <code>Nanos</code></td></tr>
 </tbody></table></div>
 

@@ -71,10 +71,11 @@ fn a_learned_lease_is_recorded_as_any_other() {
     let lease = StoredLease {
         has: 20,
         wants: 30,
+        clients: NonZeroU64::MIN,
         expiry: Nanos(5 + LEASE),
         refresh_interval: NanosDuration(REFRESH),
     };
-    assert_eq!(allocator.resources[&'r'].store.get(&((), 0)), Some(&lease));
+    assert_eq!(allocator.resources[&'r'].books.get(&((), 0)), Some(&lease));
 }
 
 /// `docs/design/deviations.md`, D17.
@@ -178,7 +179,7 @@ fn a_restart_gives_back_the_leases_then_the_shares() {
 }
 
 #[test]
-fn an_over_full_store_shrinks_to_the_capacity() {
+fn over_full_books_shrinks_to_the_capacity() {
     let mut allocator = restarted(0, 100);
     for client in 0..4 {
         assert_eq!(allocator.claim(LEASE, (), client, 100, Some(50)), 50);

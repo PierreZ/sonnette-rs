@@ -110,7 +110,7 @@ It reserves nothing, so call `try_acquire` again at that time.
 | Many threads? | Put the client in an `Arc<Mutex<_>>`. No call waits for anything, so the lock is held for a short time. Do not hold it while you send, wait or work |
 | A send failed? | Call `on_send_failed` with the `seq` of the request, and the client backs off. If you do not know that it failed, do nothing: the request times out (`with_request_timeout`). A lost message is harmless |
 | A client restarted? | Give it a new identifier, or a first `seq` above all those that it used before: `with_first_seq`, for example with the wall clock in nanoseconds |
-| An allocator restarted? | Create a new `Allocator`, and keep its learning mode |
+| An allocator restarted? | Create a new `Allocator`, and keep its learning mode. Or save its leases: see below |
 | Which format? | Yours. The feature `serde` derives `Serialize` and `Deserialize` on the messages |
 
 ## A machine that is full
@@ -158,6 +158,23 @@ shows it with a balancer, and
 [the design](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/machine-limit.md)
 says what to measure and how often.
 
+## Leases that survive a restart
+
+A new allocator learns for one lease length, and a new client gets nothing until
+then. If that is too long, save the leases:
+
+1. Implement `LeaseStorage` for your database: an `async` `load` and `save`. Its
+   documentation has the contract, and `testing::lease_storage` checks it (feature
+   `testing`).
+2. Use a `StoredAllocator` in place of the `Allocator`, and `load` each resource. It
+   saves what changed before it answers.
+3. Decide what a failure means. By default nothing is answered that is not saved, and
+   nothing starts that is not loaded. Your storage can say otherwise, at each call.
+
+[`examples/stored_leases.rs`](https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/stored_leases.rs)
+shows a restart with and without a storage. The rules are in
+[failover.md](https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/failover.md#stored-leases).
+
 ## What it does not do
 
 - **No transport.** You send the messages. The feature `serde` makes them
@@ -171,7 +188,8 @@ says what to measure and how often.
 - **No measure of a machine, and no move of work.** You give the usage, and you
   get a report for your balancer.
 - **No guess of the demand.** You say what a client wants, with `set_wants`.
-- **No storage.** The allocator keeps its state in memory.
+- **No database.** The allocator keeps its state in memory. To save it, you
+  implement a storage: see below.
 
 ## Features
 
