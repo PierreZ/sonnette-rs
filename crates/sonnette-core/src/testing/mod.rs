@@ -8,12 +8,14 @@
 //! Source: `docs/design/api.md`, "Conformance suites".
 
 mod algorithm;
+mod fallback_policy;
 mod lease_store;
 mod local_limiter;
 mod quantity;
 mod timestamp;
 
 pub use algorithm::algorithm;
+pub use fallback_policy::fallback_policy;
 pub use lease_store::lease_store;
 #[cfg(test)]
 pub(crate) use local_limiter::Admissions;

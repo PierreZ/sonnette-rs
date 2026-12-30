@@ -9,6 +9,7 @@
 
 mod algorithm;
 mod config;
+mod fallback;
 mod id;
 mod limit;
 mod limiter;
@@ -22,6 +23,7 @@ mod weights;
 
 pub use algorithm::{Algorithm, Claim, FairShare, NoAlgorithm, ProportionalShare, Static};
 pub use config::{ConfigError, ResourceConfig};
+pub use fallback::{Expired, FallbackPolicy, Optimistic, Pessimistic, SafeCapacity};
 pub use id::Id;
 pub use limit::Limit;
 pub use limiter::{LocalLimiter, TokenBucket};
