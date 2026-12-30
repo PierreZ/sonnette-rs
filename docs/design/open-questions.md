@@ -150,6 +150,8 @@ Doorman rejects that kind of change because it slows convergence
 | The DRF citations | Section numbers are those of the technical report UCB/EECS-2011-18, not of the NSDI 2011 paper |
 | How DynamoDB uses the hash ring of GAC servers | The paper only says that the servers are part of an independent hash ring |
 | How DynamoDB computes a router's share, how long a token lives, what a router does without GAC | Not in §4.2. sonnette takes these from Doorman |
+| OQ-S26 | A client restarts under the same identifier and counts its `seq` from zero again. A late response to its previous life can carry the `seq` that it now waits for. What prevents that? | The program: it gives the first `seq` (`ClientConfig::with_first_seq`), above all those used before, or a new identifier. The default is zero | The client would count an old lease from its new request, which breaks I2. The core has no memory across a restart and no randomness, so only the program can tell the two lives apart. In Doorman each start has a new identifier (client.go:106-115) and gRPC pairs the response with its request |
+| OQ-S27 | A release is late, and arrives after the client added the same (tenant, resource) again and got a new lease. The allocator then frees a lease that is in use | As Doorman: a release has no `seq` and frees what is there. The program must not add again while a release can still arrive; to pause, it sets `wants` to zero | server.go:699-705 has the same gap, and design.md:397-412 does not name it. A `seq` in the release would close it, but the allocator would have to keep the last `seq` of each lease |
 
 ## 3. Where the brief and the sources differ
 

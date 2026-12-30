@@ -288,9 +288,10 @@ learning mode).
 
 ```rust
 impl Client {
-    pub fn new(id: C, config: ClientConfig) -> Self;
+    pub fn new(id: C, config: ClientConfig<D, F, P, L>) -> Self;
     /// Starts to use a (tenant, resource). Asks for capacity at the next poll.
-    pub fn add(&mut self, now: I, tenant: T, resource: R, wants: Q);
+    /// False, with no change, if it is used already.
+    pub fn add(&mut self, now: I, tenant: T, resource: R, wants: Q) -> bool;
     pub fn set_wants(&mut self, now: I, tenant: &T, resource: &R, wants: Q);
     /// Stops using it. Returns the release to send.
     pub fn remove(&mut self, now: I, tenant: &T, resource: &R) -> Option<Release>;
@@ -305,18 +306,37 @@ impl Client {
     pub fn try_acquire(&mut self, now: I, tenant: &T, resource: &R, n: Q) -> bool;
     /// All or nothing over several resources.
     pub fn try_acquire_all(&mut self, now: I, tenant: &T, needs: &[(R, Q)]) -> bool;
-    /// What the client holds now: the lease, or the fallback limit.
-    pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Limit<Q>;
+    /// The limit in force: that of the lease, or of the fallback.
+    pub fn limit(&mut self, now: I, tenant: &T, resource: &R) -> Option<Limit<Q>>;
+    /// The lease alone, if there is one that has not expired.
+    pub fn lease(&self, now: I, tenant: &T, resource: &R) -> Option<Lease<Q, I>>;
 }
 
-pub struct Lease { pub tenant: T, pub resource: R, pub capacity: Q,
-                   pub expiry: I, pub refresh_interval: D }
+pub struct Lease<Q, I> { pub capacity: Q, pub expiry: I, pub refresh_interval: D }
+
+impl Default for ClientConfig { … } // SafeCapacity, DoormanRefresh, TokenBucket
+impl ClientConfig {
+    pub fn with_fallback(self, fallback: F2) -> ClientConfig<D, F2, P, L>;
+    pub fn with_refresh(self, refresh: P2) -> ClientConfig<D, F, P2, L>;
+    pub fn with_limiter(self, limiter: L2) -> ClientConfig<D, F, P, L2>;
+    pub fn with_request_timeout(self, request_timeout: D) -> Self; // default: 5 s
+    pub fn with_max_clock_drift(self, parts_per_million: u32) -> Self; // default: 50 000
+    pub fn with_first_seq(self, first_seq: u64) -> Self; // default: 0
+}
 ```
 
-`ClientConfig` holds the fallback policy, the refresh policy, the limiter
-factory, `max_clock_drift` and the request timeout.
+The limiter of the configuration is a prototype: each (tenant, resource)
+gets a clone of it. So a limiter needs `Clone`, and the type of a client can
+be written down, which a closure would prevent. The drift is in parts per
+million because there is no `f64` (D5). For something that the
+client does not use, `limit` and `lease` answer `None` and `try_acquire`
+refuses. `next_poll` and `lease` take `&self` and do not record
+the time that they are given.
 
-Source: client.go:128-140 (`Ask`, `Release`, `Capacity`), 216-278, 313-396.
+`with_first_seq` is for a client that restarts under the same identifier
+(OQ-S26).
+
+Source: client.go:128-140 (`Ask`, `Release`, `Capacity`), 216-304, 313-396.
 
 The brief suggested `on_leases(now, leases)` and a `Lease` with an expiry
 in the message. Here the message carries durations and the client computes

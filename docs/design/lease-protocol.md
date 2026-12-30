@@ -134,11 +134,16 @@ trait decides ([api.md](api.md)); this is the default.
 | `wants` changed a lot since the last request | At once, but never less than `floor` after the last request, and never before the end of the wait after a failure (design.md:386-391; OQ-S5 for "a lot", OQ-S25) |
 
 A request **fails** when the program reports that it could not be sent, or
-when no response with its `seq` arrives within the request timeout (D11:
-Doorman learns this from its RPC library).
+when no response with its `seq` arrives before the end of the request timeout
+(D11: Doorman learns this from its RPC library). The wait after a timeout
+counts from the end of that timeout, whenever the program calls.
 
 The client has at most one request that waits for an answer. It ignores a
-response whose `seq` is not the one that it waits for (D4).
+response whose `seq` is not the one that it waits for (D4), so also one that
+arrives after the request timeout. What is added while a request waits is
+asked for as soon as that request is answered or has failed; a grant for it
+in the answer to the older request is ignored. A client that uses nothing
+sends no request.
 
 Doorman's server is meant to ignore a second request for a resource within
 5 s (design.md:391, 516-518), but the Go server does not do it. sonnette
@@ -150,7 +155,8 @@ Source: design.md:281, 283-291, 393-395.
 
 The client looks at the expiry each time it is asked to admit work or to
 produce a request. Past the expiry, it drops the lease and the
-`FallbackPolicy` gives the limit to use until a new grant arrives:
+`FallbackPolicy` gives the limit to use until a new grant arrives. That limit
+counts from the expiry, not from the moment when the client looks:
 
 | Mode | Limit after expiry | Meant for | Source |
 |---|---|---|---|
