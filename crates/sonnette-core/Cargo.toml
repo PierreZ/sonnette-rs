@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-# `Serialize` and `Deserialize` on the messages and the configuration.
+# `Serialize` and `Deserialize` on the messages.
 serde = ["dep:serde"]
 # The conformance suites of the traits, as public functions.
 testing = []
@@ -21,6 +21,7 @@ serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
