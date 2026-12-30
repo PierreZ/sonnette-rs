@@ -103,6 +103,7 @@ pub fn must_reach_on_ring(level: Level) -> Vec<&'static str> {
 pub fn must_reach_on_tree(level: Level) -> Vec<&'static str> {
     let mut names = must_reach(level);
     names.extend(moves::TREE);
+    names.retain(|name| !needs_storage(name));
     if matches!(level, Level::Network | Level::Top) {
         names.extend([event::NODE_CUT, moves::NODE_EXPIRED]);
     }
@@ -118,5 +119,11 @@ pub fn must_reach_on_ring_tree(level: Level) -> Vec<&'static str> {
     let mut names = must_reach_on_tree(level);
     names.extend(moves::RING);
     names.extend(moves::RING_TREE);
+    names.retain(|name| !needs_storage(name));
     names
+}
+
+/// The shapes with a tree have no storage.
+fn needs_storage(name: &str) -> bool {
+    moves::STORAGE.contains(&name) || [moves::TAKEN_OVER, moves::LOST].contains(&name)
 }

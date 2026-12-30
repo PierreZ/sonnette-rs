@@ -1,8 +1,8 @@
 # The simulation
 
 `crates/sonnette-sim` runs the whole library under moonpool: one allocator, or
-several on a ring or in a tree, and many clients, on a simulated network and simulated clocks, from one
-seed. It is never published. It is the only crate that knows moonpool.
+several on a ring, in a tree or both, and many clients, on a simulated network and simulated clocks,
+from one seed. It is never published. It is the only crate that knows moonpool.
 
 ## moonpool, as Paros uses it
 
@@ -71,7 +71,7 @@ directly (`journal-sim/src/campaign.rs:230-254` shows how Paros calls it).
 
 | Group | Count | What it runs |
 |---|---|---|
-| `allocator` | 1, or 2 to 4 on a ring, or a whole tree | An `Allocator`, or a `Node` below the root of a tree. It is created new at each boot, so each boot starts in learning mode. On half of the seeds without a tree it is a `StoredAllocator`: "Stored leases", below |
+| `allocator` | 1, or 2 to 4 on a ring, or a whole tree, or a ring with a tree below | An `Allocator`, or a `Node` below the root of a tree. It is created new at each boot, so each boot starts in learning mode. On half of the seeds without a tree it is a `StoredAllocator`: "Stored leases", below |
 | `client` | 3 to 8, drawn per seed | A `Client` each, created new at each boot, with the same identifier and a new first `seq` (OQ-S26) |
 
 The processes hold nothing on a disk of their own, so the fault engine may take any of them at any
@@ -142,7 +142,7 @@ the reasons of a refusal occur.
 ## The ring
 
 The shape `Ring` has two to four allocators ([ring.md](ring.md)), and clients that are
-`RingClient`s. The other shapes have one allocator and plain `Client`s. The workload is that
+`RingClient`s. The steady and the mixed shape have one allocator and plain `Client`s. The workload is that
 of the mixed shape, on top of these (`ring.rs`):
 
 - The seed draws the ring key of each resource, the same one for a group.
@@ -220,13 +220,27 @@ In the event stream, `Granted` is the decision. With a storage the client can on
 the grant after `ResponseSent`. A load gives each lease, and then `ResourceLoaded` with the
 term, the version of the list, and whether it is complete.
 
+## The ring and the tree together
+
+The shape `RingTree` has two to four roots on a ring and two to six nodes below them
+([ring.md](ring.md), "With a tree"), in two or three levels. It is the two shapes above at once,
+with nothing of its own but this:
+
+- A node right below the roots is a `RingNode`, and a machine there is a `RingClient`. Those lower
+  down are a `Node` and a `Client`, and know nothing of the ring.
+- Only the roots and those right below them get the lists.
+- The lists that travel within the safe time are mostly safe for the machines at the bottom too.
+  Some are safe only for those that ask the roots.
+- A split cuts a node from one of the roots, or a root from all that asks it.
+- There is no storage: a node with stored leases does not exist.
+
 ## Workloads
 
-There are five shapes of run (`workload::Shape`). In the **steady** one nothing
+There are six shapes of run (`workload::Shape`). In the **steady** one nothing
 changes, below or above the capacity. In the **mixed** one the seed draws a
 script before the run starts (`script.rs`): about half of the moves below, in
 an order of its own, close enough that they overlap. The **ring** and the **tree** are the mixed one on
-several allocators, and **Doorman** has a script of its own. A move that lasts keeps
+several allocators, the **ring tree** has both, and **Doorman** has a script of its own. A move that lasts keeps
 its tenant or its resource for itself, so that what it restores at its end is
 right.
 
@@ -314,6 +328,7 @@ The others speak during the whole run.
 | `expiry` | I4 | The client keeps admitting on an expired lease; a pessimistic client admits at the safe capacity |
 | `limit` | I5 | The token bucket never drops tokens above its size |
 | `learning` | I6 | Learning mode grants a share to a client with no `has`; learning mode ends at once |
+| `claim` | I6.5 | A node does not tell its new root what it holds |
 | `fair` | I7, I9 | The algorithm gives a tenant on two machines two shares; a client never refreshes early |
 | `answer` | I10, I11.1 to I11.4 | A refusal by the machine still charges the tenant |
 | `relief` | I11.5 | The budget is halved once and not again |
@@ -369,6 +384,12 @@ In a tree, `fair` needs three rounds for each level, in which every node asks to
 allocators have to run. It compares the machines of each tenant together, and then each machine.
 `above` reads the clock of the node, because T1 is about that one.
 
+With both, the rules of a ring are about the roots and those that ask them, and the capacity
+of a resource is that of its owner. `fair` waits for every node and for the owner, and not for
+the other roots. `move` has a bound for each level: below a node, a machine may lose its lease a
+little earlier. It counts the lease of a node only while a machine below uses it, because a node
+lets go of the rest.
+
 The report has the longest time with two owners that clients asked, the slowest list
 that did no harm and the fastest one that did, both as a part of the safe time.
 
@@ -421,8 +442,12 @@ grant because it had no lease; a grant that was cut to the lease of its node; an
 shortfall. With restarts, the root and a node started again, and a node gave back in
 learning mode what a child held.
 
+A campaign on both asks for all of a ring and of a tree, and for these: a node with leases of
+two roots; a list within the safe time of the machines at the bottom; and a resource that moved
+while a node was listening after its start.
+
 `must_reach(level)` has the list of each level, `must_reach_on_ring` that of a ring,
-`must_reach_on_tree` that of a tree, and `moves::reached` finds in
+`must_reach_on_tree` that of a tree, `must_reach_on_ring_tree` that of both, and `moves::reached` finds in
 the event stream what a run did.
 
 ## Running it

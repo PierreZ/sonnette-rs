@@ -111,7 +111,7 @@ if machine.should_rebalance() {
 <li><b>A tree</b> spreads one resource with too many clients for one allocator, as in <a href="papers/doorman.html#tree">Doorman</a>. A <a href="api/sonnette/type.Node.html"><code>Node</code></a> gets its capacity as a lease from the allocator above it. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/tree.rs">Example</a>, <a href="https://github.com/PierreZ/sonnette-rs/blob/main/docs/design/tree.md">design</a></li>
 <li><b>Both together</b> serve many resources with many clients: the roots of the trees form a ring, and a <a href="api/sonnette/type.RingNode.html"><code>RingNode</code></a> asks the root of each resource.</li>
 </ul>
-<p class="soft">The ring and the tree are tested in simulation. Still to come: the simulation of both together.</p>
+<p class="soft">The ring, the tree and both together are tested in simulation, with crashes, lost messages and clocks that drift.</p>
 
 <h2 id="storage">Leases that survive a restart</h2>
 <p>An allocator keeps its state in memory. After a restart it learns the leases from its clients, and a new client gets nothing for one lease length. If that is too long, implement <a href="api/sonnette/trait.LeaseStorage.html"><code>LeaseStorage</code></a> for your database and use a <a href="api/sonnette/struct.StoredAllocator.html"><code>StoredAllocator</code></a>: it saves what changed before it answers. <a href="https://github.com/PierreZ/sonnette-rs/blob/main/crates/sonnette/examples/stored_leases.rs">stored_leases</a> shows a restart with and without it.</p>

@@ -2,7 +2,7 @@
 
 The ring is built and simulated (#72, #73, #74, #75).
 The tree is built and simulated (#77, #78, #79, #80).
-Both together are built (`RingNode`), but for their simulation (#81).
+Both together are built (`RingNode`) and simulated (#117, #81).
 This file compares them. The designs are in [ring.md](ring.md) and
 [tree.md](tree.md).
 
