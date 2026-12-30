@@ -195,13 +195,19 @@ much `wants` changed since the last request. The default is the table of
 
 ```rust
 pub trait LocalLimiter<Q, I: Timestamp> {
+    /// Until the first call, the limiter admits nothing.
     fn set_limit(&mut self, now: I, limit: Limit<Q>);
     fn try_acquire(&mut self, now: I, n: Q) -> bool;
-    /// The earliest time at which `n` could be acquired, if ever. For a
-    /// caller that wants to wait (Doorman's `Wait`, ratelimiter.go:214-228).
+    /// The earliest time at which `n` could be acquired, if ever: `now`
+    /// exactly when `try_acquire` would admit it now. For a caller that wants to wait (Doorman's `Wait`, ratelimiter.go:214-228).
     fn next_available(&self, now: I, n: Q) -> Option<I>;
 }
 ```
+
+A limiter may admit less than its limit, never more. `TokenBucket<Q, I>` is
+the default: `TokenBucket::default()` holds one second of tokens and
+`TokenBucket::with_window(window)` another amount. Both start empty
+(OQ-S23), and neither needs the time.
 
 ## The messages
 
@@ -317,7 +323,7 @@ a weight of zero.
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
 | `fallback_policy` | A `Rate` is never above `wants` for a policy that declares itself bounded |
 | `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |
-| `local_limiter` | Over any interval, the admitted amount is at most the burst plus the rate times the length; a limit of zero admits nothing; `next_available` is consistent with `try_acquire` |
+| `local_limiter` | Over any interval, the admitted amount is at most the largest burst plus the integral of the rate; a rate of zero admits nothing; a refused call takes nothing; `next_available` is consistent with `try_acquire`; a time that goes back adds nothing |
 
 ## Later work
 

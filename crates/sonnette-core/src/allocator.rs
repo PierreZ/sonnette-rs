@@ -214,7 +214,7 @@ where
     /// configured. The leases that have expired do not count.
     ///
     /// Source: Doorman resource.go:190-204 (`Status`);
-    /// `docs/design/open-questions.md`, OQ-S23.
+    /// `docs/design/open-questions.md`, OQ-S24.
     #[must_use]
     pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus<Q>> {
         let now = now.max(self.now);

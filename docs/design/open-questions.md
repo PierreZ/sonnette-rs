@@ -138,7 +138,8 @@ Doorman rejects that kind of change because it slows convergence
 | OQ-S20 | Directory layout | `crates/sonnette-core`, `crates/sonnette`, `crates/sonnette-sim` | The brief's layout with the new names. Paros nests one level deeper because it has many crates |
 | OQ-S21 | `rust-version` | The pinned toolchain version | The brief says so |
 | OQ-S22 | Examples | Each published crate has at least one runnable example | Pierre asked for examples for both `sonnette-core` and `sonnette` (project chat) |
-| OQ-S23 | Does the status of a resource count leases that have expired but are not cleaned yet? | No. `status` skips them and changes nothing | Doorman's `Status` sums the store as it is (resource.go:190-204), up to one cleaning late. The caller gives the time, so the exact answer is available |
+| OQ-S23 | Does a new token bucket start full or empty? | Empty, also after a limit of `Unlimited` | Sources: nothing. A full one would let a client that restarts admit a burst that the allocator never granted |
+| OQ-S24 | Does the status of a resource count leases that have expired but are not cleaned yet? | No. `status` skips them and changes nothing | Doorman's `Status` sums the store as it is (resource.go:190-204), up to one cleaning late. The caller gives the time, so the exact answer is available |
 
 ### Not confirmed in a source
 
