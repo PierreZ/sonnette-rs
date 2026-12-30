@@ -174,7 +174,8 @@ pub trait FallbackPolicy<Q> { fn limit(&self, expired: &Expired<Q>) -> Limit<Q>;
 `Pessimistic`, `Optimistic`, `SafeCapacity`
 ([lease-protocol.md](lease-protocol.md)). `Unlimited` exists for a custom
 policy that turns the limit off when the allocator is away
-(configuration.md, "safe_capacity": the value −1).
+(configuration.md, "safe_capacity": the value −1). `SafeCapacity` can give more
+than `wants`: the table does not cap it.
 
 ### `RefreshPolicy`
 
@@ -322,7 +323,7 @@ a weight of zero.
 | `timestamp` | Adding then measuring gives the duration back; order agrees with addition |
 | `algorithm` | The share never exceeds `wants`; for one that respects the capacity, the shares of all claims add up to the capacity at most; reordering the claims moves a share by the rounding only (at most as many units as there are claims); pure |
 | `lease_store` | `sum_has`, `sum_wants` and `len` agree with the content after any sequence of calls; `clean` removes exactly the expired leases; `for_each` is in key order |
-| `fallback_policy` | A `Rate` is never above `wants` for a policy that declares itself bounded |
+| `fallback_policy` | The same arguments give the same limit; for a policy that the caller of the suite declares bounded, the limit is a `Rate` that is never above `wants` |
 | `refresh_policy` | The next request is never in the past of the last one; a failure never shortens the wait below the backoff |
 | `local_limiter` | Over any interval, the admitted amount is at most the largest burst plus the integral of the rate; a rate of zero admits nothing; a refused call takes nothing; `next_available` is consistent with `try_acquire`; a time that goes back adds nothing |
 
