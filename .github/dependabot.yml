@@ -1,0 +1,36 @@
+# Dependabot opens one pull request a week for the crates and one for the
+# inputs of flake.nix. A major version of a crate gets its own pull request.
+#
+# The commits are `chore(deps): ...`, which `release-plz.toml` leaves out of
+# the changelog.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      crates:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    # moonpool stays at the commit that Paros uses (`[patch.crates-io]` in
+    # Cargo.toml). Move it by hand, with Paros.
+    ignore:
+      - dependency-name: "moonpool-*"
+
+  # Moves the revisions in flake.lock. The `git+https` URLs of flake.nix stay
+  # as they are.
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      flake-inputs:
+        patterns: ["*"]
