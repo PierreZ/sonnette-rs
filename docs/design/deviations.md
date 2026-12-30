@@ -142,10 +142,13 @@ than `wants` wastes capacity.
 
 **sonnette.** Each resource is configured by its identifier. A request for
 a resource that is not configured gets no grant for it (design.md:382
-describes this case for the client).
+describes this case for the client). An algorithm is a value that carries
+its own parameters, where Doorman has a kind and a list of named parameters
+(doorman.proto:131-155). There is no description (doorman.proto:188-189).
 
 **Why.** Identifiers are generic types, not strings. A project that wants
-templates builds the configuration from them.
+templates builds the configuration from them. Named parameters stand for
+types that the protocol buffer cannot express.
 
 ## D10. A token bucket that never blocks
 
@@ -213,10 +216,12 @@ refresh.
 ## D15. Time is not in whole seconds
 
 **Source.** All times and durations are whole seconds
-(doorman.proto:18). Cleaning is done once per second (design.md:513).
+(doorman.proto:18). Cleaning is done once per second (design.md:513). A
+lease length and a refresh interval are at least 1 (server.go:404-410).
 
 **sonnette.** Time is the caller's `Timestamp`, nanoseconds by default.
-The store is cleaned at each request.
+The store is cleaned at each request. A lease length and a refresh interval
+are above zero.
 
 **Why.** Generic time. DynamoDB refreshes every few seconds (ATC'22 §4.2),
 and tests and simulations want shorter leases than one second allows.

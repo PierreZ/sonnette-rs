@@ -18,7 +18,7 @@ crates/
 
 | Feature | Adds |
 |---|---|
-| `serde` | `Serialize` and `Deserialize` on the messages and the configuration |
+| `serde` | `Serialize` and `Deserialize` on the messages, not on the configuration: it holds a trait object |
 | `testing` | The conformance suites of the traits, as public functions |
 
 `sonnette` (OQ-P1) depends on `sonnette-core` only. It re-exports it,
@@ -195,6 +195,20 @@ pub trait LocalLimiter<Q, I: Timestamp> {
 }
 ```
 
+## The messages
+
+```rust
+pub struct Request<C, T, R, Q> { pub client: C, pub seq: u64, pub resources: Vec<ResourceRequest<T, R, Q>> }
+pub struct ResourceRequest<T, R, Q> { pub tenant: T, pub resource: R, pub wants: Q, pub has: Option<Q> }
+pub struct Response<T, R, Q, D> { pub seq: u64, pub grants: Vec<Grant<T, R, Q, D>> }
+pub struct Grant<T, R, Q, D> { pub tenant: T, pub resource: R, pub capacity: Q, pub lease_length: D,
+                               pub refresh_interval: D, pub safe_capacity: Option<Q> }
+pub struct Release<C, T, R> { pub client: C, pub resources: Vec<(T, R)> }
+```
+
+[lease-protocol.md](lease-protocol.md), "Messages", says what each field
+means.
+
 ## The allocator
 
 ```rust
@@ -202,8 +216,7 @@ impl Allocator {
     /// A new allocator. Every resource is in learning mode, counted from `now`.
     pub fn new(now: I, weights: W) -> Self;
     /// Adds or replaces the configuration of a resource.
-    pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig)
-        -> Result<(), ConfigError>;
+    pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, D>);
     pub fn remove_resource(&mut self, resource: &R);
     pub fn on_request(&mut self, now: I, request: &Request) -> Response;
     pub fn on_release(&mut self, now: I, release: &Release);
@@ -213,15 +226,18 @@ impl Allocator {
     pub fn status(&self, now: I, resource: &R) -> Option<ResourceStatus>;
 }
 
-pub struct ResourceConfig {
-    pub capacity: Q,
-    pub algorithm: Box<dyn Algorithm<Q>>,
-    pub lease_length: D,
-    pub refresh_interval: D,
-    pub learning_mode_duration: Option<D>, // None: the lease length
-    pub safe_capacity: Option<Q>,          // None: capacity / number of leases
+impl ResourceConfig<Q, D> {
+    pub fn new(capacity: Q, algorithm: Box<dyn Algorithm<Q>>, lease_length: D, refresh_interval: D)
+        -> Result<Self, ConfigError>;
+    pub fn with_learning_mode_duration(self, duration: D) -> Self; // default: the lease length
+    pub fn with_safe_capacity(self, capacity: Q) -> Self; // default: capacity / number of leases
+    // And one getter per field.
 }
+pub enum ConfigError { ZeroRefreshInterval, ZeroLeaseLength, LeaseShorterThanRefresh }
 ```
+
+The fields of `ResourceConfig` are private and `new` validates them, so an
+invalid configuration does not exist and `set_resource` cannot fail.
 
 Source: doorman.proto:138-190; server.go:726-811; resource.go:100-113,
 190-204 for `status` (sum of has, sum of wants, count, capacity, in

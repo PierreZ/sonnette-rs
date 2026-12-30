@@ -8,7 +8,10 @@
 //! `docs/design/deviations.md` or `docs/design/open-questions.md`.
 
 mod algorithm;
+mod config;
 mod id;
+mod limit;
+mod message;
 mod quantity;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -16,7 +19,10 @@ mod time;
 mod weights;
 
 pub use algorithm::{Algorithm, Claim, NoAlgorithm, Static};
+pub use config::{ConfigError, ResourceConfig};
 pub use id::Id;
+pub use limit::Limit;
+pub use message::{Grant, Release, Request, ResourceRequest, Response};
 pub use quantity::Quantity;
 pub use time::{Duration, Nanos, NanosDuration, Timestamp};
 pub use weights::{EqualWeights, Weights};
