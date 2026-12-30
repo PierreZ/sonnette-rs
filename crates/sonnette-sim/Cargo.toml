@@ -1,6 +1,7 @@
 [package]
 name = "sonnette-sim"
-description = "The simulation of sonnette under moonpool"
+description = "The simulation of sonnette under moonpool: one allocator and many clients on a simulated network and simulated clocks, from one seed"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +9,17 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 publish = false
+
+# `sonnette` is what is tested. `serde_json` is the encoding of the messages.
+[dependencies]
+sonnette = { workspace = true, features = ["serde"] }
+moonpool-sim.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+sonnette = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

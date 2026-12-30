@@ -1,0 +1,294 @@
+//! A client, in a process of its own.
+//!
+//! It keeps nothing on a disk: each boot has a new [`Client`] with no lease,
+//! under the same identifier.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use moonpool_sim::{
+    DatagramProvider, DatagramSocket, Process, RandomProvider, SimContext, SimRandomProvider,
+    SimulationError, SimulationResult, TimeProvider,
+};
+use sonnette::{Client, ClientConfig, Limit, Nanos, NanosDuration, Response};
+
+use crate::allocator;
+use crate::event::{ClientId, IGNORED, Key, Mode, Registry, ResourceId, TenantId, What, nanos};
+use crate::wire::{LARGEST, Message, PORT};
+
+/// The group of the clients, and the name of each process.
+pub const GROUP: &str = "client";
+
+/// The time between two moments at which work arrives, in milliseconds. A
+/// change of demand is seen at the next one.
+const WORK_EVERY: std::ops::Range<u64> = 50..500;
+
+/// The shortest sleep: a sleep on a clock that runs fast may end a little
+/// early.
+const SHORTEST: u64 = 1_000;
+
+const SECOND: u128 = 1_000_000_000;
+
+/// The process of one client.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientProcess;
+
+#[async_trait]
+impl Process for ClientProcess {
+    fn name(&self) -> &'static str {
+        GROUP
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let (registry, plan) = Registry::ready(ctx).await?;
+        let at = format!("{}:{PORT}", ctx.my_ip());
+        let socket = ctx.network().bind_udp(&at).await?;
+        let allocator = address_of_allocator(ctx)?;
+        let now = || Nanos(nanos(ctx.time().now()));
+
+        let id = ctx.client_id() as ClientId;
+        let mode = plan.modes[&id];
+        let mut member = Member::boot(now(), id, mode, registry, ctx.random().clone());
+        let mut datagram = vec![0; LARGEST];
+        loop {
+            for message in member.step(now()) {
+                if socket.send_to(&message.encode(), allocator).await.is_err()
+                    && let Message::Request(request) = message
+                {
+                    member.client.on_send_failed(now(), request.seq);
+                }
+            }
+            let wait = member.next_step(now()).0.saturating_sub(now().0);
+            let wait = Duration::from_nanos(wait.max(SHORTEST));
+            let received = moonpool_sim::select! {
+                () = ctx.shutdown().cancelled() => return Ok(()),
+                received = socket.recv_from(&mut datagram) => received?,
+                _ = ctx.time().sleep(wait) => continue,
+            };
+            if let Some(Message::Response(response)) = Message::decode(&datagram[..received.0]) {
+                member.on_response(now(), &response);
+            }
+        }
+    }
+}
+
+fn address_of_allocator(ctx: &SimContext) -> SimulationResult<SocketAddr> {
+    let machines = ctx.topology().ips_in_group(allocator::GROUP);
+    let address = machines
+        .first()
+        .and_then(|ip| format!("{ip}:{PORT}").parse().ok());
+    address.ok_or_else(|| SimulationError::InvalidState("there is no allocator".into()))
+}
+
+/// A client that does the work that the demand asks for, and writes what it
+/// does to the event stream.
+struct Member {
+    id: ClientId,
+    mode: Mode,
+    client: Client<ClientId, TenantId, ResourceId, Mode>,
+    uses: BTreeMap<Key, Use>,
+    /// When work arrives next.
+    next_work: Nanos,
+    registry: Registry,
+    random: SimRandomProvider,
+}
+
+/// What the program of a client knows of one key.
+struct Use {
+    wants: u64,
+    /// Whether the client had a lease when it last looked, or `None` before
+    /// the first look.
+    leased: Option<bool>,
+    /// The work arrived until then.
+    since: Nanos,
+    /// The part of a unit that arrived, in units × nanoseconds per second.
+    rest: u128,
+}
+
+impl Member {
+    fn boot(
+        now: Nanos,
+        id: ClientId,
+        mode: Mode,
+        registry: Registry,
+        random: SimRandomProvider,
+    ) -> Self {
+        registry.record(What::ClientBooted { client: id });
+        let config = ClientConfig::default()
+            .with_fallback(mode)
+            .with_first_seq(registry.first_seq(id));
+        Self {
+            id,
+            mode,
+            client: Client::new(id, config),
+            uses: BTreeMap::new(),
+            next_work: now,
+            registry,
+            random,
+        }
+    }
+
+    /// Does all that is due, and returns what to send.
+    fn step(&mut self, now: Nanos) -> Vec<Message> {
+        self.look(now);
+        if now >= self.next_work {
+            self.work(now);
+            let wait = NanosDuration::from_millis(self.random.random_range(WORK_EVERY));
+            self.next_work = Nanos(now.0 + wait.0);
+        }
+        // Before the poll, so that a new demand is in the request.
+        let mut messages = self.follow_demand(now);
+        if let Some(request) = self.client.poll(now) {
+            self.registry.record(What::RequestSent {
+                client: self.id,
+                seq: request.seq,
+            });
+            messages.push(Message::Request(request));
+        }
+        messages
+    }
+
+    /// When [`step`](Self::step) has something to do next.
+    fn next_step(&self, now: Nanos) -> Nanos {
+        let expiries = self.uses.keys().filter_map(|key| {
+            let lease = self.client.lease(now, &key.tenant, &key.resource)?;
+            // The lease is still valid at its expiry.
+            Some(Nanos(lease.expiry.0.saturating_add(1)))
+        });
+        let poll = self.client.next_poll(now);
+        let first = expiries.chain(poll).min();
+        first.map_or(self.next_work, |first| first.min(self.next_work))
+    }
+
+    /// Tells the client what the workload wants now. Returns the releases of
+    /// what it wants no more.
+    fn follow_demand(&mut self, now: Nanos) -> Vec<Message> {
+        let demand = self.registry.demand(self.id);
+        let mut releases = Vec::new();
+        for (key, _) in self.uses.extract_if(.., |key, _| !demand.contains_key(key)) {
+            if let Some(release) = self.client.remove(now, &key.tenant, &key.resource) {
+                self.registry.record(What::ReleaseSent { key });
+                releases.push(Message::Release(release));
+            }
+        }
+        for (key, wants) in demand {
+            if let Some(used) = self.uses.get_mut(&key) {
+                if used.wants != wants {
+                    used.wants = wants;
+                    self.client
+                        .set_wants(now, &key.tenant, &key.resource, wants);
+                }
+                continue;
+            }
+            self.client.add(now, key.tenant, key.resource, wants);
+            let used = Use {
+                wants,
+                leased: None,
+                since: now,
+                rest: 0,
+            };
+            self.uses.insert(key, used);
+        }
+        self.look(now);
+        releases
+    }
+
+    /// Records each lease that expired since the last look.
+    fn look(&mut self, now: Nanos) {
+        for (key, used) in &mut self.uses {
+            let lease = self.client.lease(now, &key.tenant, &key.resource);
+            let before = used.leased.replace(lease.is_some());
+            if lease.is_some() || before == Some(false) {
+                continue;
+            }
+            if before == Some(true) {
+                self.registry.record(What::LeaseDropped { key: *key });
+            }
+            let limit = self.client.limit(now, &key.tenant, &key.resource);
+            self.registry.record(What::FallbackEntered {
+                key: *key,
+                mode: self.mode,
+                limit: match limit.expect("the client uses the key") {
+                    Limit::Rate(rate) => Some(rate),
+                    Limit::Unlimited => None,
+                },
+            });
+        }
+    }
+
+    /// Asks the client to admit the work that arrived since the last time, in
+    /// pieces. Work that is refused does not come back.
+    fn work(&mut self, now: Nanos) {
+        for (key, used) in &mut self.uses {
+            let elapsed = now.0 - used.since.0;
+            let arrived = used.rest + u128::from(used.wants) * u128::from(elapsed);
+            used.since = now;
+            used.rest = arrived % SECOND;
+            let mut left = u64::try_from(arrived / SECOND).expect("less than 584 years of work");
+
+            let largest = (used.wants / 10).max(1);
+            let (mut admitted, mut refused) = (0, 0);
+            while left > 0 {
+                let piece = self.random.random_range(1..largest + 1).min(left);
+                left -= piece;
+                if self
+                    .client
+                    .try_acquire(now, &key.tenant, &key.resource, piece)
+                {
+                    admitted += piece;
+                } else {
+                    refused += piece;
+                }
+            }
+            let (key, leased) = (*key, used.leased == Some(true));
+            if admitted > 0 {
+                let amount = admitted;
+                self.registry.record(What::Admitted {
+                    key,
+                    amount,
+                    leased,
+                });
+            }
+            if refused > 0 {
+                let amount = refused;
+                self.registry.record(What::Refused {
+                    key,
+                    amount,
+                    leased,
+                });
+            }
+        }
+    }
+
+    fn on_response(&mut self, now: Nanos, response: &Response<TenantId, ResourceId>) {
+        self.look(now);
+        let lease =
+            |client: &Client<_, _, _, _>, key: &Key| client.lease(now, &key.tenant, &key.resource);
+        let before: Vec<_> = self
+            .uses
+            .keys()
+            .map(|key| lease(&self.client, key))
+            .collect();
+        self.client.on_response(now, response);
+        let mut applied = false;
+        for ((key, used), before) in self.uses.iter_mut().zip(before) {
+            // Two requests are never sent at the same instant, so a lease that
+            // is the same is the old one.
+            let after = lease(&self.client, key).filter(|_| lease(&self.client, key) != before);
+            let Some(after) = after else { continue };
+            applied = true;
+            used.leased = Some(true);
+            self.registry.record(What::ResponseApplied {
+                key: *key,
+                seq: response.seq,
+                capacity: after.capacity,
+                expires_in: after.expiry.0 - now.0,
+            });
+        }
+        if !applied {
+            self.registry.record(What::Count(IGNORED));
+        }
+    }
+}

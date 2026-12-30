@@ -16,7 +16,7 @@ the time and the messages in, and you get values back.
 |---|---|
 | [`sonnette`](crates/sonnette/README.md) | The library that a program depends on. Start with its README |
 | [`sonnette-core`](crates/sonnette-core/README.md) | The sans-IO core: state machines, traits, default implementations |
-| `sonnette-sim` | The simulation under moonpool. Never published |
+| [`sonnette-sim`](crates/sonnette-sim/README.md) | The simulation under moonpool. Never published |
 
 The design, and the source of each mechanism, is in
 [docs/design](docs/design/README.md).
