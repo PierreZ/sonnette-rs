@@ -53,8 +53,11 @@ pub const RESTARTED_SAVING: &str = "allocator restarted in the middle of a save"
 pub const SAVE_WRITTEN: &str = "failed save that was written";
 /// A save failed, and it had not been written.
 pub const SAVE_NOT_WRITTEN: &str = "failed save that was not written";
+/// A response left with no save since its decision: the last check was still good.
+pub const NOT_CHECKED: &str = "answer without a check of the storage";
 /// What the storage of a campaign with restarts must do.
-pub const STORAGE: [&str; 7] = [
+pub const STORAGE: [&str; 8] = [
+    NOT_CHECKED,
     STORED,
     RESTARTED_COMPLETE,
     RESTARTED_SAVING,
@@ -244,6 +247,8 @@ struct Run {
     boots: BTreeMap<AllocatorId, Boots>,
     /// The allocators with a save that runs, and those that stopped in one.
     saving: BTreeSet<AllocatorId>,
+    /// The allocators that decided something and have started no save since.
+    unchecked: BTreeSet<AllocatorId>,
     cut_off: BTreeSet<AllocatorId>,
     /// Who loaded each resource last, and what is complete at each allocator.
     holders: BTreeMap<ResourceId, AllocatorId>,
@@ -485,7 +490,11 @@ impl Run {
 
     fn follow_storage(&mut self, event: &Event) {
         match event.what {
-            What::SaveStarted { allocator } => _ = self.saving.insert(allocator),
+            What::Granted { allocator, .. } => _ = self.unchecked.insert(allocator),
+            What::SaveStarted { allocator } => {
+                self.saving.insert(allocator);
+                self.unchecked.remove(&allocator);
+            }
             What::SaveEnded { allocator, outcome } => {
                 self.saving.remove(&allocator);
                 if let SaveOutcome::Failed { is_written } = outcome {
@@ -496,7 +505,14 @@ impl Run {
                     });
                 }
             }
-            What::ResponseSent { client, seq, .. } => {
+            What::ResponseSent {
+                allocator,
+                client,
+                seq,
+            } => {
+                if self.unchecked.contains(&allocator) {
+                    self.reached.insert(NOT_CHECKED);
+                }
                 if let Some(asked) = self.asked.get_mut(&(client, seq)) {
                     asked.sent = true;
                 }

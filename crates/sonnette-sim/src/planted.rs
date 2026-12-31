@@ -55,6 +55,9 @@ pub enum Break {
     ForgetsAFailedSave,
     /// The storage says that its leases are complete, and has lost the largest one.
     LosesALease,
+    /// An allocator serves what it loaded at once, while the earlier owner may still
+    /// answer without a check.
+    NeverPauses,
     /// Work that the machine refuses still costs the tenant its quota.
     ChargesARefusal,
     /// A machine that limits hears of no other usage at its limit, so it halves its
@@ -79,6 +82,8 @@ pub enum Break {
 pub(crate) enum Needs {
     /// The allocators save their leases.
     Storage,
+    /// They do, and one check is good for as long as it can be in a run.
+    LongChecks,
     /// They keep them in memory.
     Memory,
     /// What the seed draws.
@@ -87,7 +92,7 @@ pub(crate) enum Needs {
 
 impl Break {
     /// Every one.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::NoBound,
         Self::NoDriftMargin,
         Self::CountsFromArrival,
@@ -103,6 +108,7 @@ impl Break {
         Self::AnswersBeforeTheSave,
         Self::ForgetsAFailedSave,
         Self::LosesALease,
+        Self::NeverPauses,
         Self::ChargesARefusal,
         Self::HalvesOnce,
         Self::UsesAListLate,
@@ -128,7 +134,7 @@ impl Break {
             }
             Self::ChargesARefusal => &["answer"],
             Self::HalvesOnce => &["relief"],
-            Self::UsesAListLate | Self::IgnoresAMissedList => &["owner"],
+            Self::UsesAListLate | Self::IgnoresAMissedList | Self::NeverPauses => &["owner"],
             Self::NewOwnerNeverLearns => &["move"],
             Self::ForgetsWhatItHolds => &["claim"],
             Self::OutlivesItsLease => &["above"],
@@ -150,6 +156,8 @@ impl Break {
             Self::UsesAListLate | Self::NewOwnerNeverLearns | Self::IgnoresAMissedList => {
                 &[(Shape::Ring, Level::Calm), (Shape::RingTree, Level::Calm)]
             }
+            // Without a tree: that shape has no storage.
+            Self::NeverPauses => &[(Shape::Ring, Level::Calm)],
             Self::ForgetsWhatItHolds => &[(Shape::RingTree, Level::Calm)],
             Self::OutlivesItsLease | Self::KeepsItsCapacity => {
                 &[(Shape::Tree, Level::Calm), (Shape::RingTree, Level::Calm)]
@@ -163,6 +171,7 @@ impl Break {
             Self::AnswersBeforeTheSave | Self::ForgetsAFailedSave | Self::LosesALease => {
                 Needs::Storage
             }
+            Self::NeverPauses => Needs::LongChecks,
             // A load says itself if there is a learning mode, and a storage has one
             // owner at a time.
             Self::NeverLearns | Self::NewOwnerNeverLearns | Self::IgnoresAMissedList => {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// resources (`R`), the quantity (`Q`) and the length of time (`D`).
 ///
 /// ```
-/// use sonnette::{LeaseChange, LeaseStorage, Loaded, Owned, Saved};
+/// use sonnette::{LeaseChange, LeaseStorage, Loaded, NanosDuration, Owned, Saved};
 ///
 /// struct Database;
 ///
@@ -23,9 +23,10 @@ use std::sync::Arc;
 ///         &self,
 ///         resources: &[String],
 ///         version: u64,
+///         check_validity: NanosDuration,
 ///     ) -> Result<Loaded<String, String, String>, Self::Error> {
 ///         // One transaction: take the resources over, and read their leases.
-/// #       let _ = (resources, version);
+/// #       let _ = (resources, version, check_validity);
 ///         Ok(Loaded::NotYet)
 ///     }
 ///
@@ -43,8 +44,9 @@ use std::sync::Arc;
 ///
 /// # The contract
 ///
-/// For each resource, a storage has a **term**, the highest **version** of a load,
-/// the leases, and whether it is complete ([`LeaseChange`]).
+/// For each resource, a storage has a **term**, the highest **version** and the longest
+/// **check validity** of a load, the leases, and whether it is complete
+/// ([`LeaseChange`]).
 ///
 /// 1. **A load takes over**, all of `resources` or none. It gives them a new term,
 ///    above every earlier one, in the transaction that reads their leases. From
@@ -61,6 +63,11 @@ use std::sync::Arc;
 /// 5. **A save that failed, or whose future was dropped, may have been written or
 ///    not.** But it must not be written later, after a newer save or load. If your
 ///    database can do that, number the saves and refuse an old number.
+///
+/// 6. **A load keeps the longest check validity**, that of its caller included, and
+///    returns it: an earlier owner may still answer for that long. It is always zero in a
+///    program that never calls
+///    [`with_check_validity`](crate::StoredAllocator::with_check_validity).
 ///
 /// `testing::lease_storage` checks it (feature `testing`).
 ///
@@ -85,7 +92,9 @@ pub trait LeaseStorage<C, T, R, Q = u64, D = NanosDuration> {
     type Error;
 
     /// Takes over `resources` and returns their leases. They are one resource, or
-    /// all the resources of a group. `version` is that of the list of allocators.
+    /// all the resources of a group. `version` is that of the list of allocators, and
+    /// `check_validity` is for how long the caller may answer after a save without
+    /// asking again.
     ///
     /// An error means that they do not start, as [`Loaded::NotYet`].
     ///
@@ -95,6 +104,7 @@ pub trait LeaseStorage<C, T, R, Q = u64, D = NanosDuration> {
         &self,
         resources: &[R],
         version: u64,
+        check_validity: D,
     ) -> impl Future<Output = Result<Loaded<C, T, R, Q, D>, Self::Error>>;
 
     /// Checks that the allocator still owns `owned`, and saves `changes`, which are
@@ -142,13 +152,17 @@ pub enum Loaded<C, T, R, Q = u64, D = NanosDuration> {
         /// Say `false` for a resource that was answered for without a save
         /// ([`Saved::AnswerAnyway`], or a start with no term) since its last save.
         complete: bool,
+        /// The longest check validity with which any of the resources was ever loaded,
+        /// this load included. The allocator grants nothing for twice this time.
+        check_validity: D,
     },
     /// Without data, in learning mode: for one lease length at least, clients get
     /// back what they say they have, and nothing new is granted.
     ///
     /// Learning mode is as long as the configuration of now says. If the leases
     /// were longer under an earlier configuration, configure a learning mode of
-    /// that length: the library cannot know it.
+    /// that length: the library cannot know it. The same goes for the check validity:
+    /// the allocator waits for twice its own.
     StartEmpty {
         /// The new term, if the storage answers but the data is lost. The leases
         /// are saved again from the first response on.
@@ -208,8 +222,9 @@ macro_rules! through_a_pointer {
                 &self,
                 resources: &[R],
                 version: u64,
+                check_validity: D,
             ) -> impl Future<Output = Result<Loaded<C, T, R, Q, D>, Self::Error>> {
-                (**self).load(resources, version)
+                (**self).load(resources, version, check_validity)
             }
 
             fn save(

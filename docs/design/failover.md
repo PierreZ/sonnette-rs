@@ -228,10 +228,11 @@ Two allocators must never own the same resource, because each would hand out its
 - The earlier owner finds out at its next save, before it answers. It drops the resource,
   and goes on with the others. What it answered before was saved, so the new owner has
   loaded it.
-- **An allocator checks its terms before every answer, also when there is nothing to
-  save.** An answer that changes nothing renews a lease that a new owner has already
-  loaded, and counts from that load. The renewal can last longer than that count. So the
-  allocator calls `save` with no change, and the storage only compares the terms.
+- **An allocator checks its terms before every answer, also when there is nothing to save**,
+  unless the program makes a check good for a while (below). An answer that changes nothing
+  renews a lease that a new owner has already loaded, and counts from that load. The renewal can
+  last longer than that count. So the allocator calls `save` with no change, and the storage
+  only compares the terms.
 - A save that failed or was dropped must never be written later, after a newer one.
 - **The version of the list of allocators** goes with each load ([ring.md](ring.md), OQ-S58).
   The storage keeps the highest one and refuses a load with a lower one. An allocator that
@@ -244,9 +245,9 @@ renewing leases that did not change, and never finds out. The new owner frees th
 lease length after its load and grants their capacity to others. The capacity is then out
 twice, for as long as the earlier owner is asked.
 
-**What the check costs.** Every answer with a grant waits for one round trip to the
-storage, also when nothing changed. That call reads one term for each resource that it
-answers for (for a group, each of its resources), and writes nothing.
+**What the check costs.** By default, every answer with a grant waits for one round trip to the
+storage, also when nothing changed. That call reads one term for each resource that it answers
+for (for a group, each of its resources), and writes nothing.
 
 - One request at a time: 1 000 clients that refresh every 16 s are about 63 round trips
   per second.
@@ -257,10 +258,46 @@ answers for (for a group, each of its resources), and writes nothing.
 - A client does not wait for this to admit work: it has its lease, and asks well before
   the end.
 
-**A bound in time instead** would let an owner answer from memory for a while after a
-check. It is not built: the new owner would have to count the leases for longer, and a
-client that goes back to the earlier owner in that time could still get what the new one
-has given away. [#106](https://github.com/PierreZ/sonnette-rs/issues/106) has the idea and what is open.
+### A check that is good for a while
+
+Optional (OQ-S74). With `StoredAllocator::with_check_validity(V)`, an answer whose leases did
+not change leaves without a call to the storage for `V` after the last successful save that
+named its resources. `V` is zero by default, and every answer is then checked, as above.
+
+- `V` counts from the `now` of the call that saved, which is before the save was sent. So the
+  terms were still good at that time or later.
+- A change is always saved first. "Answer anyway" and a load are no checks.
+- For a group, the check of each of its resources has to be good.
+
+**The new owner pauses.** An earlier owner can now answer for up to `V` after a load. So after
+its load the new owner grants nothing for `2V`, exactly as for a resource that is not loaded,
+and only then serves it. `2V` and not `V`, because its clock may be the faster one. The leases,
+and learning mode, count from the end of the pause: the earlier owner may have renewed them
+until then.
+
+**So two allocators never grant one resource at the same time.** This is what makes it safe for
+a client that goes back and forth between them, as behind a load balancer. To only count the
+leases for longer would not be enough: the earlier owner could still renew a grant that the new
+one has just lowered, or a lease that was released at the new one.
+
+**The allocators need not have the same `V`.** Each load brings the `V` of its caller. The
+storage keeps the longest one of each resource, and returns it with the load. It never goes down
+by itself, because the storage cannot know who still runs with the old one. To shorten the
+pause, lower it in the storage once no allocator has the longer one. If the storage has lost its
+data, nobody knows the `V` of the earlier owner, and the new one takes its own. Without a term
+nobody is locked out, with or without a pause.
+
+**What it costs.**
+
+- After each restart and each move, no grant for `2V`: a client that has a lease keeps it, and a
+  new client waits. The capacity of a client that died is held for `2V` longer.
+- So `V` has to be short next to what is left of a lease when it is refreshed. With leases of 60 s
+  that are refreshed every 16 s, a `V` of 2 s gives a pause of 4 s.
+- An owner that lost a resource finds out up to `V` later. In a ring, a resource moves with
+  a pause of `2V`.
+
+**What it saves.** With a steady demand, one round trip per `V` for each set of resources that is
+asked for, in place of one per answer or batch.
 
 ### Without learning mode
 

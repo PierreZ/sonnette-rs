@@ -31,7 +31,7 @@ use crate::oracle::Rule;
 use crate::planted::{Break, Needs};
 use crate::ring::{self, RingPlan};
 use crate::script::{self, Step};
-use crate::storage::StoragePlan;
+use crate::storage::{LONGEST_VALIDITY, StoragePlan};
 use crate::system::{CLIENTS, Findings, Judge};
 use crate::tree::{self, TreePlan, long_enough};
 use crate::{allocator, client};
@@ -400,7 +400,7 @@ impl Plan {
             planted: None,
         };
         let is_stored = match needs {
-            Needs::Storage => true,
+            Needs::Storage | Needs::LongChecks => true,
             Needs::Memory => false,
             Needs::Nothing => random.random_bool(STORED),
         };
@@ -410,7 +410,11 @@ impl Plan {
             // It fails with the processes.
             let is_safe = !level.has(Level::Restarts);
             let faults = if is_safe { Duration::ZERO } else { plan.faults };
-            plan.storage = Some(StoragePlan::draw(faults, lease, random));
+            let mut storage = StoragePlan::draw(faults, lease, random);
+            if needs == Needs::LongChecks {
+                storage.check_validity = NanosDuration(LONGEST_VALIDITY);
+            }
+            plan.storage = Some(storage);
         }
         if shape != Shape::Steady {
             plan.script = script::draw(&mut plan, random);

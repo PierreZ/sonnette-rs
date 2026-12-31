@@ -2,6 +2,7 @@
 
 use crate::harness::*;
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRng, TestRunner};
 use sonnette::prelude::*;
 use sonnette::{Drf, Load, Loaded, StoredAllocator};
 use std::collections::BTreeMap;
@@ -83,18 +84,43 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// How two allocators differ.
+#[derive(Clone, Copy, Debug)]
+struct Setup {
+    grouped: bool,
+    /// For how many seconds a check of each one is good.
+    validity: [u64; 2],
+    /// The speed of each clock, in percent of the time of the world.
+    speed: [u64; 2],
+}
+
+fn setup() -> impl Strategy<Value = Setup> {
+    let validity = || prop::sample::select(vec![0, 0, 2, 5, 20]);
+    (
+        any::<bool>(),
+        [validity(), validity()],
+        [95..=105_u64, 95..=105],
+    )
+        .prop_map(|(grouped, validity, speed)| Setup {
+            grouped,
+            validity,
+            speed,
+        })
+}
+
 /// What a client holds of one resource, as it counts it.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     capacity: u64,
-    /// When it sent the request. It uses the lease for less than one length.
+    /// When it sent the request. It uses the lease for as long as it can: the clock of the
+    /// allocator may be 5 % too fast.
     sent: u64,
 }
 
 struct World {
     now: u64,
     storage: Rc<Scripted>,
-    grouped: bool,
+    setup: Setup,
     allocators: [Tested; 2],
     /// Who has to serve, by the list.
     owner: usize,
@@ -106,16 +132,15 @@ struct World {
 }
 
 impl World {
-    fn new(grouped: bool) -> Self {
-        let storage = Rc::new(Scripted::default());
+    fn new(setup: Setup, storage: Rc<Scripted>) -> Self {
         let mut world = Self {
             now: 0,
             allocators: [
-                Self::allocator(&storage, grouped),
-                Self::allocator(&storage, grouped),
+                Self::allocator(&storage, setup, 0),
+                Self::allocator(&storage, setup, 1),
             ],
             storage,
-            grouped,
+            setup,
             owner: 0,
             loader: BTreeMap::new(),
             version: 0,
@@ -125,28 +150,35 @@ impl World {
         world
     }
 
-    fn allocator(storage: &Rc<Scripted>, grouped: bool) -> Tested {
-        let mut allocator = StoredAllocator::new(at(0), EqualWeights, Rc::clone(storage));
+    fn allocator(storage: &Rc<Scripted>, setup: Setup, which: usize) -> Tested {
+        let mut allocator = StoredAllocator::new(at(0), EqualWeights, Rc::clone(storage))
+            .with_check_validity(NanosDuration::from_secs(setup.validity[which]));
         for resource in RESOURCES {
             allocator.set_resource(at(0), resource, config(CAPACITY));
         }
-        if grouped {
+        if setup.grouped {
             allocator.set_group(RESOURCES, Box::new(Drf));
         }
         allocator
     }
 
+    /// The time of the clock of an allocator.
+    fn clock(&self, which: usize) -> Nanos {
+        Nanos(self.now * 10_000_000 * self.setup.speed[which])
+    }
+
     /// The owner loads all that it does not have. It may not know yet that it has
     /// lost something under an earlier list.
     fn load_all(&mut self) {
-        let second = self.now;
+        let clock = self.clock(self.owner);
         let owner = &mut self.allocators[self.owner];
         for resource in RESOURCES {
             if let Some(load) = owner.begin_load(&resource) {
                 self.loader
                     .extend(load.resources.iter().map(|it| (*it, self.owner)));
             }
-            assert_eq!(now(owner.load(|| at(second), &resource)), Ok(true));
+            let served = now(owner.load(|| clock, &resource)).expect("it works");
+            assert!(served || owner.starts_at(&resource).is_some());
         }
     }
 
@@ -162,18 +194,19 @@ impl World {
             }
             old.set_list_version(self.version);
         }
+        let clock = self.clock(next);
         let next_one = &mut self.allocators[next];
         next_one.set_list_version(self.version);
         for resource in RESOURCES {
             // It may have given them up earlier.
-            next_one.set_resource(at(self.now), resource, config(CAPACITY));
+            next_one.set_resource(clock, resource, config(CAPACITY));
         }
         next
     }
 
     fn held(&self, client: u8, resource: char) -> Option<u64> {
         let held = self.held.get(&(client, resource))?;
-        (self.now < held.sent + LEASE).then_some(held.capacity)
+        ((self.now - held.sent) * 105 < LEASE * 100).then_some(held.capacity)
     }
 
     fn ask(&mut self, op: &Op) {
@@ -208,23 +241,26 @@ impl World {
 
         self.now += delays[0];
         self.storage.next(fate);
-        let answer = once(self.allocators[asked].on_request(at(self.now), &request));
+        let clock = self.clock(asked);
+        let answer = once(self.allocators[asked].on_request(clock, &request));
+        if let Some(Ok(answer)) = &answer {
+            self.check_alone(asked, answer);
+        }
         // An allocator that owns nothing does not save.
         self.storage.fates.borrow_mut().clear();
         self.now += delays[1];
         if let Some((next, load)) = intruder {
             // Nothing was saved, so nobody has loaded yet.
-            let stored = self.storage.intruder.take().map(|load| {
-                now(sonnette::LeaseStorage::load(
-                    &self.storage.memory,
-                    &load.resources,
-                    load.version,
-                ))
-                .expect("it cannot fail")
-            });
+            let stored = self
+                .storage
+                .intruder
+                .take()
+                .map(|load| now(self.storage.load_now(&load)).expect("it cannot fail"));
             let loaded: Option<Loaded<_, _, _>> = self.storage.intruded.take().or(stored);
             if let (Some(load), Some(loaded)) = (load, loaded) {
-                assert!(self.allocators[next].finish_load(at(self.now), &load, loaded));
+                let clock = self.clock(next);
+                let served = self.allocators[next].finish_load(clock, &load, loaded);
+                assert!(served || self.allocators[next].starts_at(&'r').is_some());
                 self.loader
                     .extend(load.resources.iter().map(|it| (*it, next)));
             }
@@ -236,7 +272,7 @@ impl World {
         };
         for (resource, capacity) in grants(&answer) {
             // Rule 1. Later owners keep it, or have heard from the client since.
-            if intruder_free(intruded, resource, self.grouped) {
+            if intruder_free(intruded, resource, self.setup.grouped) {
                 assert_eq!(self.storage.has(resource, client, client), Some(capacity));
             }
         }
@@ -257,17 +293,19 @@ impl World {
                 self.held.retain(|key, _| key.0 != client);
                 let resources = RESOURCES.map(|resource| (client, resource)).to_vec();
                 let release = Release { client, resources };
-                self.allocators[self.owner].on_release(at(self.now), &release);
+                let clock = self.clock(self.owner);
+                self.allocators[self.owner].on_release(clock, &release);
             }
             Op::Tick(fate) => {
                 self.storage.next(fate);
-                let _ = once(self.allocators[self.owner].on_tick(at(self.now)));
+                let clock = self.clock(self.owner);
+                let _ = once(self.allocators[self.owner].on_tick(clock));
                 self.storage.fates.borrow_mut().clear();
             }
             Op::Wait(seconds) => self.now += seconds,
             Op::Restart(seconds) => {
                 self.now += seconds;
-                let mut next = Self::allocator(&self.storage, self.grouped);
+                let mut next = Self::allocator(&self.storage, self.setup, self.owner);
                 next.set_list_version(self.version);
                 self.allocators[self.owner] = next;
                 self.load_all();
@@ -277,18 +315,38 @@ impl World {
         self.load_all();
     }
 
+    /// Two allocators never grant the same resource at once: while another one still
+    /// answers, the last one that loaded it is in its pause, or has given it up.
+    fn check_alone(&self, asked: usize, answer: &Answer) {
+        if self.storage.forgets_validity.get() {
+            return;
+        }
+        for (resource, _) in grants(answer) {
+            let last = self.loader[&resource];
+            let is_served = match self.allocators[last].starts_at(&resource) {
+                Some(start) => start <= self.clock(last),
+                None => self.allocators[last].is_served(&resource),
+            };
+            assert!(
+                last == asked || !is_served,
+                "{asked} grants {resource}, and {last} serves it"
+            );
+        }
+    }
+
     /// After a load, no client uses a lease that the allocator counts as free.
     /// In learning mode it grants nothing, so nothing is free.
     fn check(&self) {
         for resource in RESOURCES {
-            let owner = self.allocators[self.loader[&resource]].allocator();
-            // Not served: it was told to give it up.
-            let status = owner.status(at(self.now), &resource);
+            let which = self.loader[&resource];
+            let (owner, clock) = (self.allocators[which].allocator(), self.clock(which));
+            // Not served: it was told to give it up, or it has not started yet.
+            let status = owner.status(clock, &resource);
             if status.is_none_or(|status| status.in_learning_mode) {
                 continue;
             }
             let mut booked = Vec::new();
-            owner.for_each_lease(at(self.now), &resource, |_, client, _| booked.push(*client));
+            owner.for_each_lease(clock, &resource, |_, client, _| booked.push(*client));
             for client in 0..CLIENTS {
                 if self.held(client, resource).is_some() {
                     assert!(
@@ -311,13 +369,41 @@ proptest! {
 
     #[test]
     fn no_lease_in_use_is_free(
-        grouped: bool,
+        setup in setup(),
         ops in prop::collection::vec(op(), 0..80),
     ) {
-        let mut world = World::new(grouped);
-        for op in &ops {
-            world.follow(op);
-            world.check();
-        }
+        run(setup, &ops, Rc::default());
     }
+}
+
+fn run(setup: Setup, ops: &[Op], storage: Rc<Scripted>) {
+    let mut world = World::new(setup, storage);
+    for op in ops {
+        world.follow(op);
+        world.check();
+    }
+}
+
+/// Without the pause, an earlier owner renews a lease that the new one frees.
+#[test]
+fn without_the_pause_a_lease_in_use_is_free() {
+    let config = Config {
+        failure_persistence: None,
+        ..Config::with_cases(20_000)
+    };
+    let rng = TestRng::deterministic_rng(config.rng_algorithm);
+    let mut runner = TestRunner::new_with_rng(config, rng);
+    let setup = setup().prop_map(|setup| Setup {
+        validity: [20, 0],
+        ..setup
+    });
+    let ops = prop::collection::vec(op(), 0..80);
+    let result = runner.run(&(setup, ops), |(setup, ops)| {
+        let storage = Rc::new(Scripted::default());
+        storage.forgets_validity.set(true);
+        run(setup, &ops, storage);
+        Ok(())
+    });
+    let why = result.expect_err("no lease was free").to_string();
+    assert!(why.contains("that is free"), "{why}");
 }

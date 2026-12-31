@@ -187,7 +187,7 @@ In `sonnette`, because it is asynchronous. Optional: only `StoredAllocator` uses
 pub trait LeaseStorage<C, T, R, Q = u64, D = NanosDuration> {
     type Error;
     /// Takes over a resource, or all the resources of a group. An error: not yet.
-    fn load(&self, resources: &[R], version: u64)
+    fn load(&self, resources: &[R], version: u64, check_validity: D)
         -> impl Future<Output = Result<Loaded<C, T, R, Q, D>, Self::Error>>;
     /// Checks the terms, and saves. An error: the allocator does not answer.
     fn save(&self, owned: &[Owned<R>], changes: &[LeaseChange<C, T, R, Q, D>])
@@ -195,7 +195,9 @@ pub trait LeaseStorage<C, T, R, Q = u64, D = NanosDuration> {
 }
 pub struct Owned<R> { pub resource: R, pub term: u64 }
 pub enum Loaded<C, T, R, Q, D> {
-    Leases { term: u64, leases: Vec<(R, SavedLease<C, T, Q, D>)>, complete: bool },
+    Leases { term: u64, leases: Vec<(R, SavedLease<C, T, Q, D>)>, complete: bool,
+             /// The longest one that the resources were ever loaded with.
+             check_validity: D },
     StartEmpty { term: Option<u64> },
     NotYet,
 }
@@ -382,6 +384,8 @@ pub struct StoredAllocator<C, T, R, S, W = EqualWeights, Q = u64, I = Nanos> { â
 impl StoredAllocator {
     pub fn new(now: I, weights: W, storage: S) -> Self;
     pub fn ignoring_marks(self) -> Self;
+    /// Zero by default. A load is then followed by a pause of twice this time.
+    pub fn with_check_validity(self, validity: D) -> Self;
     /// The version of the list of allocators (ring.md). It only goes up. After `give_up`.
     pub fn set_list_version(&mut self, version: u64);
     // As `Allocator`: set_resource, remove_resource, set_group, remove_group,
@@ -391,11 +395,13 @@ impl StoredAllocator {
 
     pub async fn load(&mut self, clock: impl Fn() -> I, resource: &R) -> Result<bool, S::Error>;
     /// The same in three steps, to answer for other resources during the load.
-    pub fn begin_load(&self, resource: &R) -> Option<Load<R>>;
-    pub fn finish_load(&mut self, now: I, load: &Load<R>, loaded: Loaded) -> bool;
+    pub fn begin_load(&self, resource: &R) -> Option<Load<R, D>>;
+    pub fn finish_load(&mut self, now: I, load: &Load<R, D>, loaded: Loaded) -> bool;
     /// The loads that are due.
-    pub fn loads(&self) -> Vec<Load<R>>;
+    pub fn loads(&self) -> Vec<Load<R, D>>;
     pub fn is_served(&self, resource: &R) -> bool;
+    /// The end of the pause of a resource that is loaded and not served yet.
+    pub fn starts_at(&self, resource: &R) -> Option<I>;
 
     /// On an error, send no response.
     pub async fn on_request(&mut self, now: I, request: &Request) -> Result<Response, S::Error>;
@@ -406,7 +412,7 @@ impl StoredAllocator {
     pub fn allocator(&self) -> &Allocator<C, T, R, Q, I, W>;
     pub fn storage(&self) -> &S;
 }
-pub struct Load<R> { pub resources: Vec<R>, pub version: u64 }
+pub struct Load<R, D> { pub resources: Vec<R>, pub version: u64, pub check_validity: D }
 ```
 
 The time of a load is read after it, because the leases count from then. A load does

@@ -5,7 +5,10 @@ use crate::core::{
     Allocator, LeaseChange, ParentLease, Request, ResourceConfig, Response, SavedLease,
     SavedResource,
 };
-use crate::{EqualWeights, GroupAlgorithm, Id, Nanos, Quantity, Release, Timestamp, Weights};
+use crate::{
+    Duration, EqualWeights, GroupAlgorithm, Id, Nanos, NanosDuration, Quantity, Release, Timestamp,
+    Weights,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An [`Allocator`](crate::Allocator) whose leases survive a restart, in a
@@ -22,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 ///   writes nothing, but **it still waits for one round trip**: the storage says whether
 ///   the resource is still owned. Without this, an allocator that was replaced would go
 ///   on renewing leases whose capacity the new one gives to others.
+///   [`with_check_validity`](Self::with_check_validity) makes one check good for a while.
 /// - **So decide requests in batches.** Collect those that arrive during a save, and pass
 ///   them to the next [`on_requests`](Self::on_requests). The number of round trips then
 ///   does not grow with the number of clients.
@@ -67,12 +71,16 @@ where
     storage: S,
     version: u64,
     ignores_marks: bool,
+    check_validity: I::Duration,
     /// The resources that are configured and not served.
     waiting: BTreeMap<R, ResourceConfig<Q, I::Duration>>,
     /// The term of each resource that this allocator owns. One that is served and
     /// not in here started without a term. One that is in here and not served was
     /// removed, and the storage does not know it yet.
-    terms: BTreeMap<R, Held>,
+    terms: BTreeMap<R, Held<I>>,
+    /// The resources that are loaded, while an earlier owner may still answer.
+    /// They are in `waiting` too.
+    starting: BTreeMap<R, Starting<C, T, Q, I>>,
     /// Only for resources with a term.
     unsaved: BTreeMap<R, Unsaved<C, T, Q, I::Duration>>,
     /// The version of the list under which this allocator lost or gave up a
@@ -82,11 +90,21 @@ where
 
 /// What a load gave.
 #[derive(Clone, Copy, Debug)]
-struct Held {
+struct Held<I> {
     term: u64,
+    /// A time before the last save that found this term to be the current one.
+    checked: Option<I>,
     /// The version of the list of the load. The one of now may be higher, and give
     /// back what another allocator had in between.
     version: u64,
+}
+
+/// What was loaded of a resource that is not served yet.
+#[derive(Debug)]
+struct Starting<C, T, Q, I: Timestamp> {
+    /// No earlier owner answers from then on.
+    at: I,
+    saved: SavedResource<C, T, Q, I::Duration>,
 }
 
 /// The load of one resource, or of the resources of one group, that a program has to
@@ -95,11 +113,13 @@ struct Held {
 /// Source: `docs/design/failover.md`, "One owner per resource".
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Load<R> {
+pub struct Load<R, D = NanosDuration> {
     /// What to pass to [`LeaseStorage::load`].
     pub resources: Vec<R>,
     /// What to pass to [`LeaseStorage::load`].
     pub version: u64,
+    /// What to pass to [`LeaseStorage::load`].
+    pub check_validity: D,
 }
 
 /// What the storage may not have of one resource: the latest change of each lease.
@@ -196,8 +216,10 @@ where
             storage,
             version: 0,
             ignores_marks: false,
+            check_validity: I::Duration::ZERO,
             waiting: BTreeMap::new(),
             terms: BTreeMap::new(),
+            starting: BTreeMap::new(),
             unsaved: BTreeMap::new(),
             lost: BTreeMap::new(),
         }
@@ -213,6 +235,28 @@ where
     #[must_use]
     pub fn ignoring_marks(mut self) -> Self {
         self.ignores_marks = true;
+        self
+    }
+
+    /// Makes one check of the storage good for `validity`: during this time after a save,
+    /// a response whose leases did not change leaves without asking the storage. What
+    /// changed is always saved first. Zero by default: the storage is asked before every
+    /// response with a grant.
+    ///
+    /// **The cost is a pause at each load.** An earlier owner may still answer for this
+    /// time, so the next one grants nothing for twice the longest validity that the
+    /// resource was ever loaded with. Twice, because the two clocks may differ. Clients
+    /// keep their leases meanwhile. So choose a time that is short next to what is left
+    /// of a lease at a refresh: a second or two, for leases of a minute.
+    ///
+    /// The storage keeps the longest one. To shorten the pause after a lower validity,
+    /// lower it in the storage too, once no allocator runs with the higher one.
+    ///
+    /// Source: `docs/design/failover.md`, "A check that is good for a while";
+    /// `docs/design/deviations.md`, D33.
+    #[must_use]
+    pub fn with_check_validity(mut self, validity: I::Duration) -> Self {
+        self.check_validity = validity;
         self
     }
 
@@ -243,6 +287,7 @@ where
     /// Source: Doorman server.go:188-219; `docs/design/failover.md`, "How a resource
     /// starts".
     pub fn set_resource(&mut self, now: I, resource: R, config: ResourceConfig<Q, I::Duration>) {
+        self.start_due(now);
         if self.is_served(&resource) {
             self.allocator.set_resource(now, resource, config);
         } else {
@@ -265,6 +310,7 @@ where
         resource: &R,
         lease: ParentLease<Q, I>,
     ) -> bool {
+        self.start_due(now);
         self.allocator
             .set_parent_lease(now, tenant, resource, lease)
     }
@@ -279,6 +325,13 @@ where
         self.waiting.remove(resource);
         self.allocator.remove_resource(resource);
         self.note_changes();
+        if self.starting.remove(resource).is_some() {
+            // Its leases are only in the storage.
+            let cleared = LeaseChange::Cleared {
+                resource: resource.clone(),
+            };
+            self.note_change(cleared);
+        }
     }
 
     /// Stops serving a resource that another allocator serves from now on, with all
@@ -368,8 +421,18 @@ where
         self.allocator.has_resource(resource)
     }
 
+    /// When a resource that is loaded will be served, if it is not yet: after the pause of
+    /// [`with_check_validity`](Self::with_check_validity). The first call with a time from
+    /// then on starts it.
+    ///
+    /// Source: `docs/design/failover.md`, "A check that is good for a while".
+    pub fn starts_at(&self, resource: &R) -> Option<I> {
+        self.starting.get(resource).map(|starting| starting.at)
+    }
+
     /// Loads one resource, with all its group, and returns whether it is served now.
-    /// Does nothing if it is served and owned already.
+    /// Does nothing if it is served and owned already. After a load with a pause it is not
+    /// served yet: see [`starts_at`](Self::starts_at).
     ///
     /// `clock` is read after the load, because the leases count from then.
     ///
@@ -383,7 +446,10 @@ where
     /// Source: `docs/design/failover.md`, "How a resource starts".
     pub async fn load(&mut self, clock: impl Fn() -> I, resource: &R) -> Result<bool, S::Error> {
         if let Some(load) = self.begin_load(resource) {
-            let loaded = self.storage.load(&load.resources, load.version).await?;
+            let loading = self
+                .storage
+                .load(&load.resources, load.version, load.check_validity);
+            let loaded = loading.await?;
             self.finish_load(clock(), &load, loaded);
         }
         Ok(self.is_served(resource))
@@ -396,7 +462,7 @@ where
     /// among them before the version of the list goes up.
     ///
     /// Source: `docs/design/failover.md`, "How a resource starts".
-    pub fn loads(&self) -> Vec<Load<R>> {
+    pub fn loads(&self) -> Vec<Load<R, I::Duration>> {
         let resources: BTreeSet<&R> = self
             .waiting
             .keys()
@@ -420,25 +486,27 @@ where
     /// Have one load of a resource at a time. It is safe to drop one.
     ///
     /// `None` if there is nothing to load: a resource of the group is not configured,
-    /// or it is served and owned, or another allocator took it over and the version of
+    /// or it is loaded and owned, or another allocator took it over and the version of
     /// the list is still the same.
     ///
     /// Source: `docs/design/failover.md`, "One owner per resource".
-    pub fn begin_load(&self, resource: &R) -> Option<Load<R>> {
+    pub fn begin_load(&self, resource: &R) -> Option<Load<R, I::Duration>> {
         let resources = self.allocator.group(resource);
         let is_due = |it: &R| {
             let is_free = self.lost.get(it).is_none_or(|lost| *lost < self.version);
             let served = self.is_served(it) && !self.terms.contains_key(it);
-            is_free && (served || self.waiting.contains_key(it))
+            let waits = self.waiting.contains_key(it) && !self.starting.contains_key(it);
+            is_free && (served || waits)
         };
         resources.iter().all(is_due).then_some(Load {
             resources,
             version: self.version,
+            check_validity: self.check_validity,
         })
     }
 
     /// Starts to serve what was loaded, as the storage said. Returns whether it is
-    /// served now.
+    /// served now: not yet if there is a pause first ([`starts_at`](Self::starts_at)).
     ///
     /// **Read `now` after the load**: the leases and learning mode count from it, and
     /// the earlier owner may have granted until the load.
@@ -450,7 +518,7 @@ where
     pub fn finish_load(
         &mut self,
         now: I,
-        load: &Load<R>,
+        load: &Load<R, I::Duration>,
         loaded: Loaded<C, T, R, Q, I::Duration>,
     ) -> bool {
         let Some(first) = load.resources.first() else {
@@ -465,14 +533,16 @@ where
         }
         // It serves already, without a term.
         let was_served = self.is_served(first);
-        let (term, leases, complete) = match loaded {
+        let own = load.check_validity;
+        let (term, leases, complete, validity) = match loaded {
             Loaded::Leases {
                 term,
                 leases,
                 complete,
-            } => (Some(term), leases, complete),
+                check_validity,
+            } => (Some(term), leases, complete, own.max(check_validity)),
             Loaded::StartEmpty { term: None } if was_served => return true,
-            Loaded::StartEmpty { term } => (term, Vec::new(), false),
+            Loaded::StartEmpty { term } => (term, Vec::new(), false, own),
             Loaded::NotYet => return was_served,
         };
         // What it granted without a term is not in the storage, whatever the mark.
@@ -491,21 +561,36 @@ where
                 saved.leases.push(lease);
             }
         }
+        // The clock of the earlier owner may be slower.
+        let at = now.saturating_add(validity.mul_ratio(2, 1));
         for (resource, saved) in saved {
             self.stop(resource);
-            let Some(config) = self.waiting.remove(resource) else {
-                continue;
-            };
             if let Some(term) = term {
-                let version = load.version;
-                self.terms.insert(resource.clone(), Held { term, version });
+                let held = Held {
+                    term,
+                    checked: None,
+                    version: load.version,
+                };
+                self.terms.insert(resource.clone(), held);
             }
             self.lost.remove(resource);
-            self.allocator
-                .take_over(now, resource.clone(), config, saved);
+            self.starting
+                .insert(resource.clone(), Starting { at, saved });
+        }
+        self.start_due(now);
+        self.is_served(first)
+    }
+
+    /// Serves the resources whose pause is over at `now`. Their leases count from now: an
+    /// earlier owner may have renewed them during the pause.
+    fn start_due(&mut self, now: I) {
+        let due = self.starting.extract_if(.., |_, it| it.at <= now);
+        for (resource, Starting { saved, .. }) in due.collect::<Vec<_>>() {
+            if let Some(config) = self.waiting.remove(&resource) {
+                self.allocator.take_over(now, resource, config, saved);
+            }
         }
         self.note_changes();
-        true
     }
 
     /// As [`on_requests`](Self::on_requests), for one request.
@@ -521,8 +606,9 @@ where
         now: I,
         request: &Request<C, T, R, Q>,
     ) -> Result<Response<T, R, Q, I::Duration>, S::Error> {
+        self.start_due(now);
         let mut response = self.allocator.on_request(now, request);
-        self.save_before(std::slice::from_mut(&mut response))
+        self.save_before(now, std::slice::from_mut(&mut response))
             .await?;
         Ok(response)
     }
@@ -552,11 +638,12 @@ where
         R: 'a,
         Q: 'a,
     {
+        self.start_due(now);
         let requests = requests.into_iter();
         let mut responses: Vec<_> = requests
             .map(|request| self.allocator.on_request(now, request))
             .collect();
-        self.save_before(&mut responses).await?;
+        self.save_before(now, &mut responses).await?;
         Ok(responses)
     }
 
@@ -565,6 +652,7 @@ where
     ///
     /// Source: Doorman server.go:663-708.
     pub fn on_release(&mut self, now: I, release: &Release<C, T, R>) {
+        self.start_due(now);
         self.allocator.on_release(now, release);
         self.note_changes();
     }
@@ -580,15 +668,17 @@ where
     ///
     /// That of the storage. The changes are saved again with the next call.
     pub async fn on_tick(&mut self, now: I) -> Result<(), S::Error> {
+        self.start_due(now);
         self.allocator.on_tick(now);
         self.note_changes();
-        self.save(BTreeSet::new()).await
+        self.save(now, BTreeSet::new()).await
     }
 
     /// Saves all that is behind these responses, and takes out the grants of the
     /// resources that turn out to be lost.
     async fn save_before(
         &mut self,
+        now: I,
         responses: &mut [Response<T, R, Q, I::Duration>],
     ) -> Result<(), S::Error> {
         self.note_changes();
@@ -597,8 +687,11 @@ where
         let answered = granted
             .into_iter()
             .flat_map(|resource| self.allocator.group(resource));
-        let answered = answered.collect();
-        self.save(answered).await?;
+        let answered: BTreeSet<R> = answered.collect();
+        if self.unsaved.is_empty() && answered.iter().all(|it| self.is_checked(now, it)) {
+            return Ok(());
+        }
+        self.save(now, answered).await?;
         for response in responses {
             response
                 .grants
@@ -607,9 +700,20 @@ where
         Ok(())
     }
 
+    /// Whether a response at `now` needs no check that this resource is still owned. One
+    /// without a term has nothing to check.
+    fn is_checked(&self, now: I, resource: &R) -> bool {
+        self.terms.get(resource).is_none_or(|held| {
+            // A clock that went back says nothing.
+            held.checked.is_some_and(|checked| {
+                checked <= now && now < checked.saturating_add(self.check_validity)
+            })
+        })
+    }
+
     /// Checks that `answered` is still owned, and saves what is not saved. Resources
-    /// that are lost are not served any more after it.
-    async fn save(&mut self, answered: BTreeSet<R>) -> Result<(), S::Error> {
+    /// that are lost are not served any more after it. `now` is a time before the call.
+    async fn save(&mut self, now: I, answered: BTreeSet<R>) -> Result<(), S::Error> {
         loop {
             // A lost resource has no term any more, so each turn has fewer.
             let named: BTreeSet<&R> = answered.iter().chain(self.unsaved.keys()).collect();
@@ -630,6 +734,11 @@ where
             // future is dropped here.
             match self.storage.save(&owned, &changes).await? {
                 Saved::Done => {
+                    for Owned { resource, .. } in &owned {
+                        if let Some(held) = self.terms.get_mut(resource) {
+                            held.checked = Some(now);
+                        }
+                    }
                     for resource in std::mem::take(&mut self.unsaved).into_keys() {
                         // The storage knows now that it was removed.
                         if !self.is_served(&resource) {
@@ -675,17 +784,22 @@ where
         }
         self.terms.remove(resource);
         self.unsaved.remove(resource);
+        self.starting.remove(resource);
     }
 
     /// Moves the changes of the allocator to those that are not saved.
     fn note_changes(&mut self) {
         for change in self.allocator.take_changes() {
-            // Without a term there is nothing to save under.
-            if self.terms.contains_key(change.resource()) {
-                let resource = change.resource().clone();
-                let unsaved = self.unsaved.entry(resource).or_insert_with(Unsaved::new);
-                unsaved.add(change);
-            }
+            self.note_change(change);
+        }
+    }
+
+    fn note_change(&mut self, change: LeaseChange<C, T, R, Q, I::Duration>) {
+        // Without a term there is nothing to save under.
+        if self.terms.contains_key(change.resource()) {
+            let resource = change.resource().clone();
+            let unsaved = self.unsaved.entry(resource).or_insert_with(Unsaved::new);
+            unsaved.add(change);
         }
     }
 }

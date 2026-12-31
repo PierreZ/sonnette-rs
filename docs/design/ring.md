@@ -411,9 +411,11 @@ jump over lists there and in the tests of the library, and `Ring::moves` notices
 
 A program can bring a storage ([failover.md](failover.md), "Stored leases"). With it the window closes:
 
-- The new owner **loads** the resource. This takes it over: a later save by the old owner
-  fails, and the old owner checks before each answer. What it answered before was saved,
-  so the new owner has it. Complete books need no learning mode.
+- The new owner **loads** the resource. This takes it over: a later save by the old owner fails,
+  and the old owner checks before each answer. If a check is good for a time `V`, the new owner
+  grants nothing for `2V` after the load ([failover.md](failover.md), "A check that is good for
+  a while"). What it answered before was saved, so the new owner has it. Complete books need no
+  learning mode.
 - The old owner needs no new list to stop. Its next save tells it.
 - An outcome of the storage that lets an allocator answer without a save, or start without
   a term, opens the window again. The rules above then apply.

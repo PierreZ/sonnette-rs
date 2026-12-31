@@ -3,7 +3,7 @@
 use sonnette::prelude::*;
 use sonnette::{LeaseChange, LeaseStorage, Load, Loaded, MemoryStorage, Owned, Saved};
 use sonnette::{Response, StoredAllocator};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::pin::pin;
@@ -33,6 +33,7 @@ pub fn now<T>(future: impl Future<Output = T>) -> T {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Broken;
 
+type Memory = Result<Loaded<u8, u8, char>, std::convert::Infallible>;
 type LoadResult = Result<Loaded<u8, u8, char>, Broken>;
 
 /// What happens to a save.
@@ -61,11 +62,33 @@ pub struct Scripted {
     pub intruded: RefCell<Option<Loaded<u8, u8, char>>>,
     /// The changes of each save, whatever became of it.
     pub saves: RefCell<Vec<Vec<LeaseChange<u8, u8, char>>>>,
+    /// A bug: a load does not say that an earlier owner may still answer.
+    pub forgets_validity: Cell<bool>,
 }
 
 impl Scripted {
     pub fn next(&self, fate: Fate) {
         self.fates.borrow_mut().push_back(fate);
+    }
+
+    /// Loads from the memory, without the script.
+    pub fn load_now(&self, load: &Load<char>) -> impl Future<Output = Memory> {
+        self.read_memory(&load.resources, load.version, load.check_validity)
+    }
+
+    async fn read_memory(
+        &self,
+        resources: &[char],
+        version: u64,
+        check_validity: NanosDuration,
+    ) -> Memory {
+        let mut loaded = self.memory.load(resources, version, check_validity).await;
+        if let Ok(Loaded::Leases { check_validity, .. }) = &mut loaded
+            && self.forgets_validity.get()
+        {
+            *check_validity = NanosDuration(0);
+        }
+        loaded
     }
 
     pub fn next_load(&self, loaded: LoadResult) {
@@ -86,19 +109,21 @@ impl Scripted {
     }
 }
 
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "it stands for a real storage"
-)]
 impl LeaseStorage<u8, u8, char> for Scripted {
     type Error = Broken;
 
-    async fn load(&self, resources: &[char], version: u64) -> Result<Loaded<u8, u8, char>, Broken> {
+    async fn load(
+        &self,
+        resources: &[char],
+        version: u64,
+        check_validity: NanosDuration,
+    ) -> Result<Loaded<u8, u8, char>, Broken> {
         let scripted = self.loads.borrow_mut().pop_front();
-        match scripted {
-            Some(loaded) => loaded,
-            None => Ok(now(self.memory.load(resources, version)).expect("it cannot fail")),
+        if let Some(loaded) = scripted {
+            return loaded;
         }
+        let loaded = self.read_memory(resources, version, check_validity);
+        Ok(loaded.await.expect("it cannot fail"))
     }
 
     async fn save(
@@ -107,7 +132,7 @@ impl LeaseStorage<u8, u8, char> for Scripted {
         changes: &[LeaseChange<u8, u8, char>],
     ) -> Result<Saved<char>, Broken> {
         if let Some(load) = self.intruder.take() {
-            let loaded = now(self.memory.load(&load.resources, load.version));
+            let loaded = now(self.load_now(&load));
             *self.intruded.borrow_mut() = loaded.ok();
         }
         self.saves.borrow_mut().push(changes.to_vec());

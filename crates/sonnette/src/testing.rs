@@ -63,6 +63,7 @@ pub async fn lease_storage<C, T, R, Q, D, S>(
     new().await.a_load_takes_over().await;
     new().await.a_group_is_loaded_as_a_whole().await;
     new().await.an_older_list_is_refused().await;
+    new().await.the_longest_validity_stays().await;
     new().await.a_dropped_save_is_not_written_later().await;
 }
 
@@ -133,6 +134,7 @@ where
                 term,
                 leases,
                 complete,
+                ..
             } => (term, leases, complete),
             Loaded::StartEmpty { term: Some(term) } => (term, Vec::new(), false),
             other => panic!("a load of {resources:?} did not take them over: {other:?}"),
@@ -158,7 +160,7 @@ where
     }
 
     async fn load(&self, resources: &[R], version: u64) -> u64 {
-        let loaded = self.storage.load(resources, version).await;
+        let loaded = self.storage.load(resources, version, D::ZERO).await;
         self.check(resources, loaded.expect("a load must work"))
     }
 
@@ -325,13 +327,46 @@ where
         self.load(std::slice::from_ref(&r), 2).await;
         let term = self.load(std::slice::from_ref(&r), 2).await;
         for resources in [vec![r.clone()], vec![s.clone(), r.clone()]] {
-            let loaded = self.storage.load(&resources, 1).await;
+            let loaded = self.storage.load(&resources, 1, D::ZERO).await;
             let is_refused = matches!(loaded, Err(_) | Ok(Loaded::NotYet));
             assert!(is_refused, "a load with an older list: {loaded:?}");
         }
         // It changed nothing.
         self.save(&[self.owned(0, term)], &[]).await;
         self.load(std::slice::from_ref(&r), 3).await;
+    }
+
+    /// Loads `resources`, and checks which validity comes back.
+    async fn load_validity(&self, resources: &[R], seconds: u64, expected: u64) {
+        let nanos = |seconds: u64| D::from_nanos(u128::from(seconds) * 1_000_000_000);
+        let loaded = self.storage.load(resources, 0, nanos(seconds)).await;
+        match loaded.expect("a load must work") {
+            Loaded::Leases { check_validity, .. } => {
+                assert_eq!(
+                    check_validity,
+                    nanos(expected),
+                    "the longest check validity of {resources:?}"
+                );
+            }
+            // It returns none, and the allocator uses its own.
+            Loaded::StartEmpty { term: Some(_) } => {}
+            other @ (Loaded::StartEmpty { term: None } | Loaded::NotYet) => {
+                panic!("a load of {resources:?} did not take them over: {other:?}")
+            }
+        }
+    }
+
+    async fn the_longest_validity_stays(self) {
+        let [r, s] = self.resources.clone();
+        self.load_validity(std::slice::from_ref(&r), 0, 0).await;
+        self.load_validity(std::slice::from_ref(&r), 3, 3).await;
+        self.load_validity(std::slice::from_ref(&r), 1, 3).await;
+        self.load_validity(std::slice::from_ref(&s), 2, 2).await;
+        // An owner of the group may have been that of any of them.
+        self.load_validity(&[r.clone(), s.clone()], 0, 3).await;
+        self.load_validity(&[r.clone(), s.clone()], 5, 5).await;
+        self.load_validity(std::slice::from_ref(&r), 0, 5).await;
+        self.load_validity(std::slice::from_ref(&s), 0, 5).await;
     }
 
     async fn a_dropped_save_is_not_written_later(mut self) {

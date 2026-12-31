@@ -27,15 +27,18 @@ struct Record<C, T, Q, D> {
     term: u64,
     /// The highest version of a load.
     version: u64,
+    /// The longest one of a load.
+    check_validity: D,
     complete: bool,
     leases: BTreeMap<(T, C), SavedLease<C, T, Q, D>>,
 }
 
-impl<C, T, Q, D> Record<C, T, Q, D> {
+impl<C, T, Q, D: Duration> Record<C, T, Q, D> {
     fn new() -> Self {
         Self {
             term: 0,
             version: 0,
+            check_validity: D::ZERO,
             complete: false,
             leases: BTreeMap::new(),
         }
@@ -84,19 +87,28 @@ impl<C: Id, T: Id, R: Id, Q: Quantity, D: Duration> MemoryStorage<C, T, R, Q, D>
         record.map_or_else(Vec::new, |it| it.leases.values().cloned().collect())
     }
 
-    fn take_over(&self, resources: &[R], version: u64) -> Loaded<C, T, R, Q, D> {
+    fn take_over(
+        &self,
+        resources: &[R],
+        version: u64,
+        mut check_validity: D,
+    ) -> Loaded<C, T, R, Q, D> {
         let mut records = self.lock();
         let known = || resources.iter().filter_map(|it| records.get(it));
         if known().any(|record| record.version > version) {
             return Loaded::NotYet;
         }
         let term = 1 + known().map(|record| record.term).max().unwrap_or(0);
+        for record in known() {
+            check_validity = check_validity.max(record.check_validity);
+        }
         let mut leases = Vec::new();
         let mut complete = true;
         for resource in resources {
             let record = records.entry(resource.clone()).or_insert_with(Record::new);
             record.term = term;
             record.version = version;
+            record.check_validity = check_validity;
             complete &= record.complete;
             let saved = record.leases.values().cloned();
             leases.extend(saved.map(|lease| (resource.clone(), lease)));
@@ -105,6 +117,7 @@ impl<C: Id, T: Id, R: Id, Q: Quantity, D: Duration> MemoryStorage<C, T, R, Q, D>
             term,
             leases,
             complete,
+            check_validity,
         }
     }
 
@@ -155,8 +168,9 @@ impl<C: Id, T: Id, R: Id, Q: Quantity, D: Duration> LeaseStorage<C, T, R, Q, D>
         &self,
         resources: &[R],
         version: u64,
+        check_validity: D,
     ) -> Result<Loaded<C, T, R, Q, D>, Infallible> {
-        Ok(self.take_over(resources, version))
+        Ok(self.take_over(resources, version, check_validity))
     }
 
     async fn save(

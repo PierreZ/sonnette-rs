@@ -385,6 +385,7 @@ fn a_load_that_is_out_of_date_does_nothing() {
         term,
         leases: vec![saved(1, 70)],
         complete: true,
+        check_validity: NanosDuration(0),
     };
     // Its group changed.
     allocator.set_group(['r', 's'], Box::new(Drf));
@@ -416,6 +417,7 @@ fn restart_after_answer_anyway(complete: bool) -> (Option<u64>, Option<u64>) {
         term: 7,
         leases: Vec::new(),
         complete,
+        check_validity: NanosDuration(0),
     }));
     let mut second = loaded(&storage, &['r'], 102);
     storage.next(Fate::Anyway { written: false });
@@ -493,7 +495,7 @@ fn a_load_runs_while_the_others_are_answered() {
     let mut allocator = allocator(&storage, &['r', 's']);
     assert_eq!(now(allocator.load(|| at(100), &'r')), Ok(true));
     let load = allocator.begin_load(&'s').expect("it is not loaded");
-    let loaded = now(storage.memory.load(&load.resources, load.version));
+    let loaded = now(storage.load_now(&load));
     assert_eq!(ask(&mut allocator, 105, 1, 80, None), Some(80));
     assert!(allocator.finish_load(at(110), &load, loaded.expect("it cannot fail")));
     assert_eq!(allocator.loads(), []);
@@ -505,7 +507,8 @@ fn a_start_without_data_learns_and_locks_the_others_out() {
     let mut old = loaded(&storage, &['r'], 100);
     ask(&mut old, 101, 1, 100, None);
     // The leases are lost, and the storage gave a term.
-    let Ok(Loaded::Leases { term, .. }) = now(storage.memory.load(&['r'], 0)) else {
+    let Ok(Loaded::Leases { term, .. }) = now(storage.memory.load(&['r'], 0, NanosDuration(0)))
+    else {
         panic!("it did not load");
     };
     storage.next_load(Ok(Loaded::StartEmpty { term: Some(term) }));
@@ -687,4 +690,128 @@ fn a_loaded_node_grants_once_its_parent_has_answered() {
     assert_eq!(grants(&answer), []);
     assert!(allocator.set_parent_lease(at(102), 1, &'r', lease(50)));
     assert_eq!(ask(&mut allocator, 103, 1, 80, None), Some(50));
+}
+
+// A check that is good for a while.
+
+const VALIDITY: u64 = 2;
+
+/// As `allocator`, with a check that is good for `validity` seconds.
+fn trusting(storage: &Rc<Scripted>, resources: &[char], validity: u64) -> Tested {
+    allocator(storage, resources).with_check_validity(NanosDuration::from_secs(validity))
+}
+
+/// The same, loaded at `second` and served at the end of its pause.
+fn trusting_since(storage: &Rc<Scripted>, resources: &[char], second: u64) -> Tested {
+    let mut allocator = trusting(storage, resources, VALIDITY);
+    let served = second + 2 * VALIDITY;
+    for resource in resources {
+        assert_eq!(now(allocator.load(|| at(second), resource)), Ok(false));
+        assert_eq!(allocator.starts_at(resource), Some(at(served)));
+    }
+    assert_eq!(now(allocator.on_tick(at(served))), Ok(()));
+    storage.take_saves();
+    allocator
+}
+
+#[test]
+fn a_check_is_good_for_its_validity() {
+    let storage = complete(&['r', 's']);
+    let mut allocator = trusting_since(&storage, &['r', 's'], 100);
+    let saves = || storage.take_saves().len();
+    // The load is no check: nobody knows when it was.
+    assert_eq!(ask(&mut allocator, 110, 1, 40, None), Some(40));
+    assert_eq!(saves(), 1);
+    assert_eq!(ask(&mut allocator, 111, 1, 40, Some(40)), Some(40));
+    assert_eq!(saves(), 0);
+    // Not longer after an answer without a check.
+    assert_eq!(ask(&mut allocator, 112, 1, 40, Some(40)), Some(40));
+    assert_eq!(saves(), 1);
+    // A change is always saved, and so is one that failed.
+    storage.next(Fate::Fails { written: false });
+    assert_eq!(ask(&mut allocator, 113, 1, 50, Some(40)), None);
+    assert_eq!(ask(&mut allocator, 113, 1, 50, Some(40)), Some(50));
+    assert_eq!(saves(), 2);
+    assert_eq!(storage.has('r', 1, 1), Some(50));
+    // The check of one resource says nothing of another one.
+    let other = request(1, &[('s', 0, None)]);
+    now(allocator.on_request(at(114), &other)).expect("it works");
+    assert_eq!(saves(), 1);
+    // Nor does an answer that the storage did not check.
+    storage.next(Fate::Anyway { written: true });
+    assert_eq!(ask(&mut allocator, 130, 1, 60, Some(50)), Some(60));
+    assert_eq!(ask(&mut allocator, 130, 1, 60, Some(60)), Some(60));
+    assert_eq!(saves(), 2);
+    // A clock that went back says nothing.
+    assert_eq!(ask(&mut allocator, 129, 1, 60, Some(60)), Some(60));
+    assert_eq!(saves(), 1);
+}
+
+/// The client goes back and forth between the two owners.
+#[test]
+fn a_new_owner_waits_until_the_earlier_one_has_stopped() {
+    let storage = complete(&['r']);
+    let mut old = trusting_since(&storage, &['r'], 96);
+    assert_eq!(ask(&mut old, 100, 1, 100, None), Some(100));
+
+    // It would ask before every answer, and waits all the same.
+    let mut new = allocator(&storage, &['r']);
+    assert_eq!(now(new.load(|| at(100), &'r')), Ok(false));
+    assert_eq!(new.starts_at(&'r'), Some(at(104)));
+    assert_eq!(new.loads(), []);
+    let asks = request(2, &[('r', 100, None)]);
+    let answer = now(new.on_request(at(101), &asks)).expect("it works");
+    assert_eq!(answer.grants, []);
+    assert_eq!(ask(&mut old, 101, 1, 100, Some(100)), Some(100));
+    // It finds out before the new one grants anything.
+    let answer = now(old.on_request(at(102), &request(1, &[('r', 100, Some(100))])));
+    assert_eq!(answer.expect("it works").grants, []);
+
+    // The renewal of 101 is counted.
+    assert_eq!(ask(&mut new, 104, 2, 100, None), Some(0));
+    assert_eq!(new.starts_at(&'r'), None);
+    assert_eq!(ask(&mut new, 103 + LEASE, 2, 100, None), Some(0));
+    assert_eq!(ask(&mut new, 105 + LEASE, 2, 100, None), Some(100));
+}
+
+#[test]
+fn what_happens_during_the_pause_counts() {
+    let storage = complete(&['r']);
+    let mut first = trusting_since(&storage, &['r'], 96);
+    assert_eq!(ask(&mut first, 100, 1, 100, None), Some(100));
+
+    // Given up: another one may have it now.
+    let mut allocator = trusting(&storage, &['r'], VALIDITY);
+    assert_eq!(now(allocator.load(|| at(110), &'r')), Ok(false));
+    assert_eq!(allocator.give_up(&'r').len(), 1);
+    now(allocator.on_tick(at(120))).expect("it works");
+    assert!(!allocator.is_served(&'r'));
+
+    // A new configuration.
+    let mut allocator = trusting(&storage, &['r'], VALIDITY);
+    assert_eq!(now(allocator.load(|| at(110), &'r')), Ok(false));
+    allocator.set_resource(at(111), 'r', config(130));
+    assert_eq!(ask(&mut allocator, 114, 2, 100, None), Some(30));
+
+    // Removed: the storage forgets the leases, with the term of the load.
+    let mut allocator = trusting(&storage, &['r'], VALIDITY);
+    assert_eq!(now(allocator.load(|| at(120), &'r')), Ok(false));
+    allocator.remove_resource(&'r');
+    now(allocator.on_tick(at(121))).expect("it works");
+    assert_eq!(storage.has('r', 1, 1), None);
+    now(allocator.on_tick(at(130))).expect("it works");
+    assert!(!allocator.is_served(&'r'));
+}
+
+/// The storage cannot tell how long an earlier owner answers.
+#[test]
+fn a_start_without_data_waits_for_its_own_validity() {
+    let storage = complete(&['r']);
+    storage.next_load(Ok(Loaded::StartEmpty { term: Some(5) }));
+    let mut allocator = trusting(&storage, &['r'], VALIDITY);
+    assert_eq!(now(allocator.load(|| at(100), &'r')), Ok(false));
+    // The term is not one of this storage, so ask for nothing.
+    storage.next(Fate::Anyway { written: false });
+    assert_eq!(now(allocator.on_tick(at(104))), Ok(()));
+    assert!(learns(&allocator, 104 + LEASE - 1, 'r'));
 }
