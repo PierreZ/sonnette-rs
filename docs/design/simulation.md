@@ -210,6 +210,10 @@ faults of a database around it:
 - It answers with an error, and never "answer anyway" or a start without a term. Both put a
   capacity out twice by design.
 
+On half of these seeds a check of the storage is good for a while, between 0.5 and 3 s, and each
+load is followed by a pause of twice that. The event `ResourceLoaded` comes at its end, when the
+allocator starts to serve.
+
 The allocator goes on answering during a load, and tries one that failed again after a
 second. The requests that arrive during a save are decided together after it. It
 reads its clock after the load.
@@ -428,6 +432,7 @@ The last column is how many of 60 seeds the judge refused, on 2026-12-30.
 | `AnswersBeforeTheSave` | The process sends its answers, and saves after that | Mixed, Restarts | `books` | 22 |
 | `ForgetsAFailedSave` | The storage never writes what was in a save that failed | Mixed, Restarts | `books` | 33 |
 | `LosesALease` | A complete load without its largest lease | Mixed, Restarts | `books`, `lease` | 55, 36 |
+| `NeverPauses` | A check is good for 3 s, and a new owner serves at once after its load | Ring, Calm | `owner` | 1 |
 | `ChargesARefusal` | Work that the machine refuses is taken from the quotas | Mixed, Calm | `answer` | 36 |
 | `HalvesOnce` | A machine that limits hears of no other usage at its limit | Mixed, Calm | `relief` | 39 |
 | `UsesAListLate` | A client uses a new list after its next answer, and so does a node | Ring, Calm | `owner` | 43 |
@@ -442,9 +447,10 @@ The last column is how many of 60 seeds the judge refused, on 2026-12-30.
 | `KeepsItsCapacity` | A node keeps its capacity when its parent gives it less | Tree, Calm | `shortfall` | 52 |
 | | | RingTree, Calm | `shortfall` | 54 |
 
-Two of them need a run whose allocators have a storage or have none, so the plan has that one.
+Some of them need a run whose allocators have a storage or have none, so the plan has that one.
 `move` speaks only about calm moves with a fast list, so its bug takes the most seeds: it was red in
-31 of 300 on the ring, and in 14 of 300 with a tree below. A bug with two rows must be caught in both.
+31 of 300 on the ring, and in 14 of 300 with a tree below. `NeverPauses` is rare too, 11 of 150 in a second run: the
+earlier owner has to be asked again within the 3 s, with nothing to save. A bug with two rows must be caught in both.
 
 ## Moves that a campaign must reach
 
@@ -478,6 +484,7 @@ With stored leases, at the levels with restarts:
 - an allocator restarted with complete leases, and in the middle of a save
 - a save failed and had been written, and one had not; a response was withheld
 - a load failed
+- a response left without a check of the storage
 
 A campaign on a ring also asks for these: an allocator joined, left and got another weight;
 a resource moved, and a group; a process skipped a list; an allocator that skipped one started a

@@ -28,6 +28,10 @@ const QUICK: Range<u64> = MILLI..20 * MILLI;
 /// And a slow one: also longer than the request timeout of a client.
 const SLOW: Range<u64> = SECOND / 2..10 * SECOND;
 
+/// The longest check validity of a run. A pause is twice as long, and has to end before
+/// the clients lose their leases.
+pub(crate) const LONGEST_VALIDITY: u64 = 3 * SECOND;
+
 /// The storage of a run.
 #[derive(Clone, Debug)]
 pub struct StoragePlan {
@@ -39,6 +43,9 @@ pub struct StoragePlan {
     /// Every call that starts in one of these times fails. From the start of
     /// the run.
     pub outages: Vec<Range<NanosDuration>>,
+    /// For how long an allocator may answer after a save without asking again. Zero:
+    /// it asks before every answer.
+    pub check_validity: NanosDuration,
 }
 
 impl StoragePlan {
@@ -49,6 +56,7 @@ impl StoragePlan {
             failing: 0,
             slow: 0,
             outages: Vec::new(),
+            check_validity: NanosDuration(0),
         }
     }
 
@@ -56,6 +64,9 @@ impl StoragePlan {
     /// run, with leases of `lease` nanoseconds.
     pub(crate) fn draw(faults: Duration, lease: u64, random: &impl RandomProvider) -> Self {
         let mut plan = Self::sound();
+        if random.random_bool(0.5) {
+            plan.check_validity = NanosDuration(random.random_range(SECOND / 2..LONGEST_VALIDITY));
+        }
         if !faults.is_zero() {
             plan.failing = random.random_range(5..35);
             plan.slow = random.random_range(5..35);
@@ -160,6 +171,7 @@ impl LeaseStorage<ClientId, TenantId, ResourceId> for Storage {
         &self,
         resources: &[ResourceId],
         version: u64,
+        check_validity: NanosDuration,
     ) -> Result<Loaded<ClientId, TenantId, ResourceId>, Failed> {
         let fate = self.fate(2 * self.plan.failing);
         self.wait(fate.waits[0]).await?;
@@ -168,7 +180,7 @@ impl LeaseStorage<ClientId, TenantId, ResourceId> for Storage {
         let mut loaded = Loaded::NotYet;
         if !fate.fails || fate.is_written {
             let records = self.registry.records();
-            let Ok(records) = records.load(resources, version).await;
+            let Ok(records) = records.load(resources, version, check_validity).await;
             loaded = records;
         }
         self.wait(fate.waits[1]).await?;

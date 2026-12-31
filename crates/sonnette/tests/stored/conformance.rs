@@ -2,7 +2,7 @@
 
 use crate::harness::{now, once};
 use sonnette::testing::lease_storage;
-use sonnette::{LeaseChange, LeaseStorage, Loaded, MemoryStorage, Owned, Saved};
+use sonnette::{LeaseChange, LeaseStorage, Loaded, MemoryStorage, NanosDuration, Owned, Saved};
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,6 +49,9 @@ enum Fault {
     ForgetsToClear,
     /// The version of the list does not matter.
     AnyVersion,
+    /// It returns the check validity of this load, or of the one before.
+    NewValidity,
+    OldValidity,
     /// It loses the number of clients, or the length.
     OneClient,
     ShortLease,
@@ -66,25 +69,33 @@ impl LeaseStorage<u8, u8, char> for Faulty {
         &self,
         resources: &[char],
         version: u64,
+        mut check_validity: NanosDuration,
     ) -> Result<Loaded<u8, u8, char>, Infallible> {
         let version = match self.fault {
             Fault::AnyVersion => u64::MAX,
             _ => version,
         };
+        if self.fault == Fault::OldValidity {
+            check_validity = NanosDuration(0);
+        }
         let one_complete = resources.iter().any(|it| {
-            let loaded = now(self.memory.load(&[*it], version));
+            let loaded = now(self.memory.load(&[*it], version, check_validity));
             matches!(loaded, Ok(Loaded::Leases { complete: true, .. }))
         });
         let taken = match self.fault {
             Fault::HalfTakeover if resources.len() > 1 => &resources[..1],
             _ => resources,
         };
-        let mut loaded = self.memory.load(taken, version).await?;
+        let mut loaded = self.memory.load(taken, version, check_validity).await?;
         if let Loaded::Leases {
-            leases, complete, ..
+            leases,
+            complete,
+            check_validity: longest,
+            ..
         } = &mut loaded
         {
             match self.fault {
+                Fault::NewValidity => *longest = check_validity,
                 Fault::HalfLoad => leases.truncate(1),
                 Fault::OneComplete => *complete = one_complete,
                 Fault::AlwaysComplete => *complete = true,
@@ -113,7 +124,7 @@ impl LeaseStorage<u8, u8, char> for Faulty {
                         if self.fault == Fault::OneClient {
                             lease.clients = std::num::NonZeroU64::MIN;
                         } else {
-                            lease.lease_length = sonnette::NanosDuration::from_secs(60);
+                            lease.lease_length = NanosDuration::from_secs(60);
                         }
                     }
                 }
@@ -180,6 +191,8 @@ fn each_broken_storage_is_refused() {
         Fault::NeverComplete,
         Fault::ForgetsToClear,
         Fault::AnyVersion,
+        Fault::NewValidity,
+        Fault::OldValidity,
         Fault::OneClient,
         Fault::ShortLease,
     ] {
@@ -203,8 +216,9 @@ fn a_late_save_is_refused() {
             &self,
             resources: &[char],
             version: u64,
+            check_validity: NanosDuration,
         ) -> Result<Loaded<u8, u8, char>, Infallible> {
-            self.memory.load(resources, version).await
+            self.memory.load(resources, version, check_validity).await
         }
 
         async fn save(

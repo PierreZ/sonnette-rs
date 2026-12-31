@@ -117,7 +117,8 @@ async fn serve(
         loads.start(&server);
         let mut loaded = None;
         if inbox.messages.is_empty() {
-            let wait = Duration::from_nanos(tick.saturating_sub(now().0));
+            let wake = server.next_start().map_or(tick, |start| start.0.min(tick));
+            let wait = Duration::from_nanos(wake.saturating_sub(now().0));
             let next = async {
                 moonpool_sim::select! {
                     loaded = loads.next() => Some(loaded),
@@ -134,6 +135,7 @@ async fn serve(
             return Ok(End::Off);
         }
         // Before any decision, so that a change counts from its instant.
+        server.start_due(now());
         server.follow_settings(now());
         server.follow_list(now());
         if let Some((load, loaded)) = loaded {
@@ -292,7 +294,11 @@ impl Loads {
                 continue;
             }
             let (storage, of) = (stored.storage().clone(), load.clone());
-            let loading = async move { storage.load(&of.resources, of.version).await };
+            let loading = async move {
+                storage
+                    .load(&of.resources, of.version, of.check_validity)
+                    .await
+            };
             self.running.insert(first, (load, Box::pin(loading)));
         }
     }
@@ -328,6 +334,8 @@ type Stored = StoredAllocator<ClientId, TenantId, ResourceId, Storage, TenantWei
 struct Server {
     id: AllocatorId,
     stored: Option<Stored>,
+    /// What is loaded, while an earlier owner may still answer.
+    starting: Vec<(Load<ResourceId>, Loaded<ClientId, TenantId, ResourceId>)>,
     allocator: Memory,
     /// The leases that the changes tell of: a second copy of the books.
     leases: BTreeMap<Key, u64>,
@@ -353,10 +361,14 @@ impl Server {
         let weights = planted::weights(&plan, settings.weights.clone());
         let mut allocator = Allocator::new(now, weights.clone());
         allocator.record_changes();
-        let stored = storage.map(|storage| StoredAllocator::new(now, weights, storage));
+        let stored = storage.map(|storage| {
+            let validity = storage.plan.check_validity;
+            StoredAllocator::new(now, weights, storage).with_check_validity(validity)
+        });
         let mut server = Self {
             id,
             stored,
+            starting: Vec::new(),
             allocator,
             leases: BTreeMap::new(),
             registry,
@@ -505,22 +517,69 @@ impl Server {
         }
     }
 
-    /// Serves what a load brought, if it is still due.
+    /// When the next pause after a load is over.
+    fn next_start(&self) -> Option<Nanos> {
+        let stored = self.stored.as_ref()?;
+        let starts = self.starting.iter();
+        let starts = starts.filter_map(|(load, _)| stored.starts_at(&load.resources[0]));
+        starts.min()
+    }
+
+    /// Serves what is loaded and whose pause is over.
+    fn start_due(&mut self, now: Nanos) {
+        for (load, loaded) in std::mem::take(&mut self.starting) {
+            let stored = self.stored.as_ref().expect("it has loaded");
+            match stored.starts_at(&load.resources[0]) {
+                // Given up during the pause.
+                None => {}
+                Some(start) if now < start => self.starting.push((load, loaded)),
+                Some(_) => {
+                    // Any call with the time starts it.
+                    let first = load.resources[0];
+                    let config = self.config(first);
+                    let stored = self.stored.as_mut().expect("it has loaded");
+                    stored.set_resource(now, first, config);
+                    self.serve(now, &load, loaded);
+                }
+            }
+        }
+    }
+
+    /// Serves what a load brought, if it is still due, at once or after a pause.
     fn finish_load(&mut self, now: Nanos, load: &Load<ResourceId>, loaded: Outcome) {
-        let allocator = self.id;
         let Some(stored) = &mut self.stored else {
             return;
         };
-        let Ok(loaded) = loaded else {
+        let Ok(mut loaded) = loaded else {
             return;
         };
-        if !stored.finish_load(now, load, loaded.clone()) {
-            return;
+        let mut load = load.clone();
+        if self.plan.planted == Some(Break::NeverPauses)
+            && let Loaded::Leases { check_validity, .. } = &mut loaded
+        {
+            *check_validity = NanosDuration(0);
+            load.check_validity = NanosDuration(0);
         }
+        if stored.finish_load(now, &load, loaded.clone()) {
+            self.serve(now, &load, loaded);
+        } else if stored.starts_at(&load.resources[0]).is_some() {
+            self.starting.push((load, loaded));
+        }
+    }
+
+    /// The twin of `stored` serves what was loaded.
+    fn serve(
+        &mut self,
+        now: Nanos,
+        load: &Load<ResourceId>,
+        loaded: Loaded<ClientId, TenantId, ResourceId>,
+    ) {
+        let allocator = self.id;
         let Loaded::Leases {
             term,
             leases,
             complete,
+            ..
         } = loaded
         else {
             unreachable!("this storage always gives a term");
@@ -620,6 +679,7 @@ impl Server {
     }
 
     fn decide_all(&mut self, now: Nanos, requests: &[Asked]) -> Vec<Answer> {
+        self.start_due(now);
         let decided = requests.iter().map(|request| self.decide(now, request));
         decided.collect()
     }
@@ -729,6 +789,7 @@ impl Server {
     }
 
     fn on_release(&mut self, now: Nanos, release: &Release<ClientId, TenantId, ResourceId>) {
+        self.start_due(now);
         if let Some(stored) = &mut self.stored {
             stored.on_release(now, release);
         }
@@ -738,6 +799,7 @@ impl Server {
     }
 
     async fn on_tick(&mut self, now: Nanos) {
+        self.start_due(now);
         self.allocator.on_tick(now);
         let changes = self.allocator.take_changes();
         self.record_freed(changes, false);

@@ -86,6 +86,7 @@ caught! {
     an_answer_before_the_save: AnswersBeforeTheSave within 200;
     a_failed_save_that_is_not_tried_again: ForgetsAFailedSave within 200;
     a_storage_that_loses_a_lease: LosesALease within 100;
+    a_start_without_a_pause: NeverPauses within 200;
     a_refusal_that_costs: ChargesARefusal within 50;
     a_budget_that_is_halved_once: HalvesOnce within 50;
     a_client_with_an_old_list: UsesAListLate within 50;

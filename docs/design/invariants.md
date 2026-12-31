@@ -77,11 +77,13 @@ restarts under the same identifier starts from a new `seq` (OQ-S26), and a
 client does not use a (tenant, resource) again while a release of it can
 still arrive (OQ-S27).
 
-With stored leases, a grant that was decided and whose response did not leave is no grant
-that a client can hold. And I2 holds across a load too: the new owner counts each lease from the
-load, which is after the grant, and an owner that was replaced answers nothing more. What
-the storage lets an allocator answer without a save is the exception: such a lease can be
-in use while the next allocator counts it as free, for one lease length at most.
+With stored leases, a grant that was decided and whose response did not leave is no grant that a
+client can hold. And I2 holds across a load too: the new owner counts each lease from the load,
+which is after the grant, and an owner that was replaced answers nothing more. If a check is
+good for a while, it can answer for that time, and the new owner serves the resource and counts
+its leases only after a pause that is longer. What the storage lets an allocator answer without
+a save is the exception: such a lease can be in use while the next allocator counts it as free,
+for one lease length at most.
 
 ## I3. What is really out, and the 106 % of the brief
 

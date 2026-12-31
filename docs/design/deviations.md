@@ -443,8 +443,8 @@ master takes everything.
 
 **Why.** Pierre asked for it on 2026-12-30: learning mode costs one lease length in which
 no new client gets anything. A synchronous store does not fit in front of a remote
-database, so the dependency is inverted. The terms, the check before each answer and the
-outcomes are additions that no paper has. They exist only with a storage.
+database, so the dependency is inverted. The terms, the check before each answer, the time
+for which one can be good and the outcomes are additions that no paper has. They exist only with a storage.
 
 ## D34. A grant is a rate, and an empty bucket asks for nothing
 
