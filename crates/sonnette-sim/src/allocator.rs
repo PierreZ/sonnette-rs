@@ -527,22 +527,30 @@ impl Server {
 
     /// Serves what is loaded and whose pause is over.
     fn start_due(&mut self, now: Nanos) {
-        for (load, loaded) in std::mem::take(&mut self.starting) {
-            let stored = self.stored.as_ref().expect("it has loaded");
-            match stored.starts_at(&load.resources[0]) {
-                // Given up during the pause.
-                None => {}
-                Some(start) if now < start => self.starting.push((load, loaded)),
-                Some(_) => {
-                    // Any call with the time starts it.
-                    let first = load.resources[0];
-                    let config = self.config(first);
-                    let stored = self.stored.as_mut().expect("it has loaded");
-                    stored.set_resource(now, first, config);
-                    self.serve(now, &load, loaded);
-                }
-            }
+        let Some(stored) = &mut self.stored else {
+            return;
+        };
+        // One that was given up during its pause has no start any more.
+        self.starting
+            .retain(|(load, _)| stored.starts_at(&load.resources[0]).is_some());
+        let is_due = |(load, _): &mut (Load<ResourceId>, _)| {
+            let start = stored.starts_at(&load.resources[0]);
+            start.is_some_and(|start| start <= now)
+        };
+        let due: Vec<_> = self.starting.extract_if(.., is_due).collect();
+        let Some((load, _)) = due.first() else {
+            return;
+        };
+        // Any call with the time starts all of them at once, so the twin takes all of
+        // them before the two are compared.
+        let first = load.resources[0];
+        let config = self.config(first);
+        let stored = self.stored.as_mut().expect("it has loaded");
+        stored.set_resource(now, first, config);
+        for (load, loaded) in due {
+            self.serve(now, &load, loaded);
         }
+        self.compare(now);
     }
 
     /// Serves what a load brought, if it is still due, at once or after a pause.
@@ -562,6 +570,7 @@ impl Server {
         }
         if stored.finish_load(now, &load, loaded.clone()) {
             self.serve(now, &load, loaded);
+            self.compare(now);
         } else if stored.starts_at(&load.resources[0]).is_some() {
             self.starting.push((load, loaded));
         }
@@ -614,7 +623,6 @@ impl Server {
         }
         // They are in the storage, or say that it is not complete.
         self.allocator.take_changes();
-        self.compare(now);
     }
 
     /// Forgets the resources that turned out at a save to have another owner, and
